@@ -21,7 +21,14 @@
           border: 1px solid var(--line); white-space: nowrap; }
   .pill.ok { color: var(--green); border-color: rgba(34,197,94,.4); }
   .pill.bad { color: var(--red); border-color: rgba(239,68,68,.4); }
-  select { width: 100%; margin-top: 8px; padding: 10px; border-radius: 12px; font-size: 15px;
+  .prow { display: flex; gap: 8px; margin-top: 8px; align-items: stretch; }
+  .mkt { display: flex; flex: 0 0 auto; padding: 3px; border-radius: 12px; background: var(--card2); border: 1px solid var(--line); }
+  .mkt button { border: 0; background: transparent; color: var(--text2); font-size: 14px; font-weight: 700;
+                padding: 0 12px; border-radius: 9px; display: flex; align-items: center; gap: 5px; }
+  .mkt button span { font-size: 11px; font-weight: 600; color: var(--muted); }
+  .mkt button.on { background: var(--green-soft); color: var(--green); box-shadow: inset 0 0 0 1px rgba(34,197,94,.45); }
+  .mkt button.on span { color: var(--green); }
+  select { flex: 1; min-width: 0; width: 100%; margin-top: 0; padding: 10px; border-radius: 12px; font-size: 15px;
            background: var(--card2); color: var(--text); border: 1px solid var(--line); }
   main { padding: 12px 12px 90px; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px; margin-bottom: 12px; }
@@ -78,7 +85,13 @@
     <div class="title">WOG — панель бота</div>
     <div class="pill" id="pill">API: …</div>
   </div>
-  <select id="pair"><option>Загрузка пар…</option></select>
+  <div class="prow">
+    <div class="mkt" id="mkt">
+      <button data-m="fx" class="on">FX <span id="cnt-fx"></span></button>
+      <button data-m="otc">OTC <span id="cnt-otc"></span></button>
+    </div>
+    <select id="pair"><option>Загрузка пар…</option></select>
+  </div>
 </header>
 
 <main>
@@ -161,21 +174,16 @@ const fmtPrice = v => v == null ? "–" : (Math.abs(v) >= 100 ? v.toFixed(3) : v
 const hhmm = iso => { const d = new Date(iso); return isNaN(d) ? "–" :
   d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }); };
 
-// ---------- пары ----------
+// ---------- пары: переключатель FX / OTC ----------
+let PAIRS = [], MARKET = "fx";
+try { MARKET = localStorage.getItem("wog_market") === "otc" ? "otc" : "fx"; } catch {}
+
 async function loadPairs() {
   try {
     const d = await api("/pairs");
     setPill(d.po === "ok" ? "Бот на связи" : "PO: " + d.po, d.po === "ok" ? "ok" : "bad");
-    const sel = $("pair"), keep = sel.value;
-    const real = d.pairs.filter(p => !p.otc), otc = d.pairs.filter(p => p.otc)
-      .sort((a, b) => (b.payout ?? -1) - (a.payout ?? -1));
-    const opt = p => `<option value="${esc(p.pair)}">${esc(p.pair)}${p.payout == null ? " — закрыта" :
-      p.payout >= 0 ? " · " + Math.round(p.payout) + "%" : ""}</option>`;
-    sel.innerHTML = `<optgroup label="Реальный рынок">${real.map(opt).join("")}</optgroup>` +
-                    `<optgroup label="OTC">${otc.map(opt).join("")}</optgroup>`;
-    const want = keep && d.pairs.some(p => p.pair === keep) ? keep : (localStorage.getItem("wog_pair") || "");
-    if (want && d.pairs.some(p => p.pair === want)) sel.value = want;
-    onPair();
+    PAIRS = d.pairs;
+    renderPairs();
   } catch (e) {
     setPill("Нет связи", "bad");
     $("sig-dir").textContent = "Нет связи с ботом"; $("sig-dir").className = "dir none";
@@ -183,9 +191,42 @@ async function loadPairs() {
   }
 }
 
+function renderPairs() {
+  const otc = MARKET === "otc";
+  document.querySelectorAll("#mkt button").forEach(b => b.classList.toggle("on", b.dataset.m === MARKET));
+  $("cnt-fx").textContent = PAIRS.filter(p => !p.otc).length || "";
+  $("cnt-otc").textContent = PAIRS.filter(p => p.otc).length || "";
+  let list = PAIRS.filter(p => p.otc === otc);
+  if (otc) list = list.sort((a, b) => (b.payout ?? -1) - (a.payout ?? -1));        // OTC — по выплате
+  const sel = $("pair"), keep = sel.value;
+  sel.innerHTML = list.length ? list.map(p => `<option value="${esc(p.pair)}">${esc(p.pair.replace(/ OTC$/, ""))}${
+      p.payout == null ? " — закрыта" : p.payout >= 0 ? " · " + Math.round(p.payout) + "%" : ""}</option>`).join("")
+    : `<option value="">Нет пар ${otc ? "OTC" : "FX"}</option>`;
+  let want = "";
+  try { want = localStorage.getItem("wog_pair_" + MARKET) || ""; } catch {}
+  if (list.some(p => p.pair === keep)) want = keep;
+  if (list.some(p => p.pair === want)) sel.value = want;
+  if (sel.value) onPair();
+}
+
+document.querySelectorAll("#mkt button").forEach(b => b.onclick = () => {
+  if (MARKET === b.dataset.m) return;
+  MARKET = b.dataset.m;
+  try { localStorage.setItem("wog_market", MARKET); } catch {}
+  renderPairs();
+});
+
 function onPair() {
   const p = $("pair").value;
-  try { localStorage.setItem("wog_pair", p); } catch {}
+  if (!p) return;
+  try { localStorage.setItem("wog_pair_" + MARKET, p); } catch {}
+  if (onPair.last !== p) {                                   // другая пара — старый сигнал убираем
+    onPair.last = p;
+    $("sig-dir").textContent = "Нажмите «Получить сигнал»"; $("sig-dir").className = "dir none";
+    $("sig-sub").textContent = p.replace(/ OTC$/, " (OTC)");
+    $("sig-grid").style.display = "none"; $("sig-reasons").innerHTML = ""; $("sig-note").textContent = "";
+    if (entryLine && series) { series.removePriceLine(entryLine); entryLine = null; }
+  }
   $("chart-title").textContent = "График M1: " + p;
   loadCandles();
 }
