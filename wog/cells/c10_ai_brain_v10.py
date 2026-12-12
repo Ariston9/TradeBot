@@ -552,9 +552,44 @@ def analyze_pair_every_candle(pair):
                 else:
                     log_signal(pair, direction, 50.0, exp, res["entry_price"],
                                dict(extra, setup=tag + "_OFF"), ts=ts)
+                    if LIVE_TRACK_OFF:                            # отсеянные — тоже по живой цене (в Telegram не идут)
+                        _track(pair, direction, exp, tag + "_OFF", ts, live_px, live_ts)
                 _LAST_FORCED[pair] = res["bar_close"]
 
     return res, None
+
+
+LIVE_TRACK_OFF = True   # отслеживать живую цену и у отсеянных сигналов (FORCED_OFF / ROUND_OFF) — для честной проверки фильтров
+
+
+def late_entry_report():
+    """print(late_entry_report()) — поздний вход против остальных сигналов, только по живой цене (result_live)."""
+    d = _read_log()
+    if "result_live" not in d.columns:
+        return "Живых результатов ещё нет."
+    d = d[d["result_live"].isin(["WIN", "LOSE"]) & d["setup"].astype(str).str.match(r"^(FORCED|ROUND)(_OFF)?$")]
+    why = d["reasons"].astype(str)
+    groups = [("Поздний вход (отсеян LATE_ENTRY)", why.str.contains("LATE_ENTRY")),
+              ("Отсеян другим фильтром", d["setup"].astype(str).str.endswith("_OFF") & ~why.str.contains("LATE_ENTRY")),
+              ("Отправленные сигналы", ~d["setup"].astype(str).str.endswith("_OFF"))]
+    lines = ["Только по живой цене. Безубыточность: 54,1% при выплате 85%, 52,1% при 92%."]
+    for name, m in groups:
+        g = d[m]
+        n, w = len(g), int((g["result_live"] == "WIN").sum())
+        if n:
+            lo, hi = _ci(w, n)
+            lines.append(f"{name}: {w}/{n} = {w / n * 100:.1f}% (95%: {lo:.1f}–{hi:.1f}%)")
+        else:
+            lines.append(f"{name}: пока нет данных")
+    if "entry_drift_atr" in d.columns:
+        x = d[d["entry_drift_atr"].notna()].copy()
+        x["b"] = pd.cut(x["entry_drift_atr"], [-99, -0.2, 0.2, 0.5, 99],
+                        labels=["цена ушла против > 0,2 ATR", "на месте (±0,2)", "ушла по сделке 0,2–0,5", "ушла по сделке > 0,5"])
+        lines.append("По сдвигу цены к моменту отправки:")
+        for b, g in x.groupby("b", observed=True):
+            n, w = len(g), int((g["result_live"] == "WIN").sum())
+            lines.append(f"  {b}: {w}/{n} = {w / n * 100:.1f}%")
+    return "\n".join(lines)
 
 
 print("✅ PATCH v10 AI Decision Brain загружен (+ нулевые уровни, + фильтр позднего входа "
