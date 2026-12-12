@@ -47,6 +47,16 @@
   .feed-row { display: grid; grid-template-columns: 52px 1fr auto; gap: 8px; align-items: center;
               padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
   .feed-row:last-child { border-bottom: 0; }
+  .feed-item { border-bottom: 1px solid var(--line); }
+  .feed-item:last-child { border-bottom: 0; }
+  .feed-item .feed-row { border-bottom: 0; cursor: pointer; }
+  .feed-det { display: none; margin: 0 0 10px; padding: 10px 12px; border-radius: 12px; background: var(--card2); font-size: 13px; }
+  .feed-item.open .feed-det { display: block; }
+  .det-grid { display: grid; grid-template-columns: auto 1fr auto; gap: 6px 10px; align-items: baseline; }
+  .det-grid .k { color: var(--muted); font-size: 12px; }
+  .det-grid .p { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .det-grid .t { color: var(--text2); font-variant-numeric: tabular-nums; text-align: right; }
+  .det-move { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); display: flex; justify-content: space-between; }
   .tag { font-size: 11px; padding: 2px 7px; border-radius: 999px; font-weight: 700; }
   .tag.WIN { background: var(--green-soft); color: var(--green); }
   .tag.LOSE { background: var(--red-soft); color: var(--red); }
@@ -119,7 +129,7 @@
   <section class="tab" id="tab-feed">
     <div class="card">
       <h3>Лента сигналов бота</h3>
-      <div class="muted small" style="margin-bottom:6px">Последние сигналы по всем парам; итог — по живой цене (result_live).</div>
+      <div class="muted small" style="margin-bottom:6px">Последние сигналы по всем парам; итог — по живой цене (result_live). Нажмите на сигнал, чтобы увидеть цены и время.</div>
       <div id="feed"><div class="muted small">Загрузка…</div></div>
     </div>
   </section>
@@ -318,17 +328,50 @@ function markEntry(s) {
 }
 
 // ---------- лента ----------
+const hms = iso => { const d = new Date(iso); return isNaN(d) ? "–" :
+  d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" }); };
+const fmtP = (v, ref) => v == null ? "–" : (+v).toFixed(Math.abs(ref ?? v) >= 100 ? 3 : 5);
+
+function feedDetail(r) {
+  const pend = r.result === "PENDING" || r.exit == null;
+  const due = r.entry_time && r.expiry ? new Date(new Date(r.entry_time).getTime() + r.expiry * 60000).toISOString() : null;
+  let move = "";
+  if (!pend && r.entry != null) {
+    const diff = r.exit - r.entry, good = r.dir === "BUY" ? diff > 0 : diff < 0;
+    const col = diff === 0 ? "var(--text2)" : good ? "var(--green)" : "var(--red)";
+    move = `<div class="det-move"><span class="muted">Движение цены</span>
+      <b style="color:${col}">${diff > 0 ? "+" : ""}${fmtP(diff, r.entry)}</b></div>`;
+  }
+  const srcIn = r.entry_src === "live" ? "по живой цене" : "закрытие сигнальной свечи";
+  const srcOut = r.exit_src === "live" ? "по живой цене" : r.exit_src === "candle" ? "по свече" : "";
+  const diffRes = r.result_candle && r.result && r.result_candle !== r.result && !pend
+    ? `<div class="muted small" style="margin-top:6px">По закрытию свечей было бы: ${esc(r.result_candle)}</div>` : "";
+  return `<div class="det-grid">
+      <span class="k">Открытие</span><span class="p">${fmtP(r.entry)}</span><span class="t">${hms(r.entry_time)}</span>
+      <span class="k">Закрытие</span><span class="p">${pend ? "—" : fmtP(r.exit, r.entry)}</span>
+        <span class="t">${pend ? (due ? "до " + hms(due) : "ждём") : hms(r.exit_time || due)}</span>
+    </div>${move}
+    <div class="muted small" style="margin-top:6px">Вход: ${srcIn}${srcOut ? " · выход: " + srcOut : ""} ·
+      ${esc(r.setup || "")} · ${esc(r.expiry)} мин${r.prob != null ? " · рейтинг " + Math.round(r.prob) : ""}</div>${diffRes}`;
+}
+
 async function loadFeed() {
   try {
     const d = await api("/feed", { n: 60 });
+    const open = new Set([...document.querySelectorAll(".feed-item.open")].map(e => e.dataset.k));
     $("feed").innerHTML = d.rows.length ? d.rows.map(r => {
       const res = ["WIN", "LOSE", "DRAW", "PENDING"].includes(r.result) ? r.result : "other";
       const resTxt = { WIN: "WIN", LOSE: "LOSE", DRAW: "Ничья", PENDING: "ждём" }[r.result] || (r.result || "–");
-      return `<div class="feed-row"><div class="muted">${hhmm(r.time)}</div>
-        <div><span class="${r.dir === "BUY" ? "b" : "s"}">${r.dir === "BUY" ? "▲" : "▼"}</span> ${esc(r.pair)}
-          <span class="muted small">· ${esc(r.expiry)} мин · ${esc(r.setup || "")}</span></div>
-        <span class="tag ${res}">${esc(resTxt)}</span></div>`;
+      const k = esc(r.time + "|" + r.pair + "|" + r.dir + "|" + r.setup);
+      return `<div class="feed-item${open.has(k) ? " open" : ""}" data-k="${k}">
+        <div class="feed-row"><div class="muted">${hhmm(r.time)}</div>
+          <div><span class="${r.dir === "BUY" ? "b" : "s"}">${r.dir === "BUY" ? "▲" : "▼"}</span> ${esc(r.pair)}
+            <span class="muted small">· ${esc(r.expiry)} мин · ${esc(r.setup || "")}</span></div>
+          <span class="tag ${res}">${esc(resTxt)}</span></div>
+        <div class="feed-det">${feedDetail(r)}</div></div>`;
     }).join("") : '<div class="muted small">Сигналов пока нет</div>';
+    document.querySelectorAll(".feed-item .feed-row").forEach(row =>
+      row.onclick = () => row.parentElement.classList.toggle("open"));
   } catch (e) { $("feed").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }
 
