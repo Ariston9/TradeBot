@@ -1,33 +1,31 @@
-<<<<<<< HEAD
-# TradeBot (Telegram + TradingView + PocketOption + WebAPI)
+# WOG Trade Bot (TradeBot)
 
-Модульная версия твоего Trade Assistant:
-- Анализ M1/M5/M15 через TradingView (tvDatafeed)
-- Сложная система индикаторов (EMA/RSI/MACD/SMC/уровни)
-- Интеграция с PocketOption (реальные OTC котировки)
-- Telegram-бот на aiogram 3.x
-- Автосканер пар и логирование сигналов в CSV
-- FastAPI WebAPI для WebApp / GitHub Pages
+Telegram-бот сигналов для Pocket Option (реальные пары и OTC) и веб-панель для Telegram.
 
-## Установка
+## Что где лежит
 
-```bash
-pip install -r requirements.txt
-```
+| Путь | Что это |
+| --- | --- |
+| `wog/cells/` | Код бота: ячейки Colab-ноутбука по порядку (c03 … c17), логика без изменений |
+| `wog/loader.py` | Выполняет ячейки по порядку в пространстве имён ноутбука |
+| `wog/cells/c16_panel_api.py` | API для панели (aiohttp) и туннель ngrok |
+| `wog/cells/c17_launch.py` | Запуск в фоне, `stop_bot()`, журнал (`show_log()`, `/log`), перезапуск (`♻️`, `/restart`) |
+| `wog/tools/` | Разовые служебные скрипты |
+| `colab/WOG_launcher.ipynb` | Ноутбук для Colab: установка → Drive → код с GitHub → запуск |
+| `app_v4.html` | Панель «📱 Открыть панель»: сигнал по паре, график PO, лента сигналов, статистика |
+| `bot/`, `po_stream/`, `app_v3.html` | Старая версия (декабрь 2025), не используется ботом WOG |
 
-Создай файл `.env` в корне (рядом с `requirements.txt`) по шаблону `.env.example`.
+## Запуск в Colab
 
-## Запуск Telegram-бота
+1. Откройте `colab/WOG_launcher.ipynb` в Colab (Файл → Открыть блокнот → GitHub).
+2. Добавьте секреты Colab: `BOT_TOKEN`, `PO_SSID`, `NGROK_AUTHTOKEN`, при желании `NGROK_DOMAIN` и `PANEL_KEY`.
+3. Ячейка 1 → «Перезапустить сеанс» → ячейки 2–5.
 
-```bash
-python -m bot.bot_main
-```
+Секреты в репозиторий не попадают: токены берутся из «Секретов» Colab, SSID хранится только на Google Диске.
 
-## Запуск API (для WebApp)
+## Панель
 
-```bash
-uvicorn api.server:app --host 0.0.0.0 --port 8000
-```
-=======
-# TradeBot
->>>>>>> 0161a999e87c575839258bc9953bbb6e8754c7fd
+Кнопка «📱 Открыть панель» открывает `https://ariston9.github.io/TradeBot/app_v4.html?api=<адрес ngrok>&key=<пароль>`.
+API работает только пока бот запущен в Colab. Только чтение: торговать через панель нельзя.
+
+Эндпоинты: `/health`, `/pairs`, `/get_signal?pair=`, `/feed?n=`, `/stats?days=`, `/candles?pair=&n=` (кроме `/health` нужен `key`).
