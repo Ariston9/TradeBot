@@ -63,8 +63,9 @@ QUANT_MIN_CONF = 0.50       # 0.50 = показывать всегда. Выше
 TRAIN_PAIRS    = ["EUR/USD", "GBP/USD", "USD/JPY", "USD/CHF", "USD/CAD",
               "AUD/USD", "AUD/CAD", "AUD/CHF", "EUR/JPY", "GBP/JPY", "GBP/CHF", "GBP/AUD",
               "EUR/GBP", "AUD/JPY", "CAD/JPY", "CAD/CHF", "CHF/JPY"]
-TRAIN_BARS     = 15000       # максимум, который отдаёт TradingView на M1 (~3.5 торговых дня)
+TRAIN_BARS     = 15000       # свечей M1 на пару из архива Pocket Option (~10 торговых дней)
 TRAIN_STEP     = 2          # брать каждую 2-ю свечу (быстрее; точность не страдает)
+QUANT_SAVE_ONLY_IF_PASS = True   # сохранять и включать модель, только если нижняя граница точности на тесте > 54,1%
 MODEL_PATH     = os.path.join(os.path.dirname(LOG_FILE), f"quant_model_h{QUANT_HORIZON}.pkl")
 
 _QUANT = {"obj": None, "otc": None}          # obj — модель реального рынка, otc — модель OTC
@@ -392,6 +393,13 @@ def fit_and_report(data, horizon=None, save=True, verbose=True, market="REAL"):
             print("ВЕРДИКТ: 🟡 преимущество над монеткой есть, но безубыточность (≈54%) не доказана.")
         else:
             print("ВЕРДИКТ: ❌ преимущество не доказано. Сигналы C торговать нельзя — только информация.")
+    passed = lo > 54.1
+    if save and not passed and QUANT_SAVE_ONLY_IF_PASS:
+        save = False
+        if verbose:
+            print("Модель НЕ сохранена и НЕ включена: проверку не прошла (QUANT_SAVE_ONLY_IF_PASS = True). "
+                  "Прежняя модель, если была, осталась без изменений.")
+    rep["saved"] = bool(save)
     trva = pd.concat([tr, va])
     final = _calibrate(clone(cands[best_name]).fit(X(trva), trva["y"]),    # для live: обучение на 80%,
                        X(te), te["y"].values)                             # калибровка на последних 20%
