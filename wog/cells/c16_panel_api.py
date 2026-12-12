@@ -1,0 +1,279 @@
+# ======================================================================
+# API ДЛЯ ПАНЕЛИ (кнопка «📱 Открыть панель» в Telegram → app_v4.html на GitHub Pages)
+#
+# Бот в Colab открывает маленький веб-сервер и публикует его через ngrok.
+# Панель берёт оттуда: список пар, сигнал по паре, ленту сигналов, статистику и свечи M1.
+# Только чтение: торговать, менять настройки или видеть SSID через API нельзя.
+#
+# Секреты Colab (значок ключа слева):
+#   NGROK_AUTHTOKEN — токен ngrok (dashboard.ngrok.com → Your Authtoken). Без него панель не работает.
+#   NGROK_DOMAIN    — ваш бесплатный постоянный домен ngrok (например xxx.ngrok-free.dev);
+#                     если не задан, берётся домен из API_URL, а если и его нет — случайный адрес.
+#   PANEL_KEY       — пароль панели (любая строка); если не задан, создаётся сам и хранится на Диске.
+# ======================================================================
+import os, json, math, time, secrets, asyncio
+from datetime import datetime, timezone
+import numpy as np
+import pandas as pd
+from aiohttp import web
+
+PANEL_ENABLED = True
+PANEL_PORT = 8000
+PANEL_PAGE = "https://ariston9.github.io/TradeBot/app_v4.html"
+PANEL_SIGNAL_CACHE_SEC = 15        # один и тот же анализ пары не чаще раза в 15 с
+PANEL_FEED_ROWS = 60
+
+
+def _secret(name):
+    try:
+        from google.colab import userdata
+        return userdata.get(name) or ""
+    except Exception:                                          # секрета нет или нет доступа
+        return os.environ.get(name, "")
+
+
+def _panel_key():
+    k = _secret("PANEL_KEY")
+    if k:
+        return k
+    path = os.path.join(_PO_DIR, "panel_key.txt")
+    try:
+        with open(path) as f:
+            k = f.read().strip()
+    except FileNotFoundError:
+        k = ""
+    if not k:
+        k = secrets.token_urlsafe(12)
+        with open(path, "w") as f:
+            f.write(k)
+    return k
+
+
+PANEL_KEY = _panel_key()
+
+
+def _panel_url():
+    """Ссылка для кнопки «📱 Открыть панель»."""
+    from urllib.parse import quote
+    return f"{PANEL_PAGE}?api={quote(str(API_URL), safe=':/')}&key={quote(PANEL_KEY)}"
+
+
+# ---------------------------- JSON -----------------------------------
+def _js(v):
+    if isinstance(v, dict):
+        return {str(k): _js(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple, set)):
+        return [_js(x) for x in v]
+    if isinstance(v, (pd.Timestamp, datetime)):
+        return v.isoformat()
+    if isinstance(v, np.generic):
+        v = v.item()
+    if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
+        return None
+    if v is pd.NaT or (not isinstance(v, (str, bytes, int, float, bool, type(None))) and pd.isna(v) is True):
+        return None
+    if isinstance(v, (str, int, float, bool, type(None))):
+        return v
+    return str(v)
+
+
+_CORS = {"Access-Control-Allow-Origin": "*",
+         "Access-Control-Allow-Headers": "ngrok-skip-browser-warning, x-key, content-type",
+         "Access-Control-Allow-Methods": "GET, OPTIONS"}
+
+
+def _ok(data, status=200):
+    return web.json_response(_js(data), status=status, headers=_CORS,
+                             dumps=lambda o: json.dumps(o, ensure_ascii=False))
+
+
+@web.middleware
+async def _panel_mw(request, handler):
+    if request.method == "OPTIONS":
+        return web.Response(status=204, headers=_CORS)
+    if request.path != "/health":
+        key = request.query.get("key") or request.headers.get("x-key", "")
+        if not secrets.compare_digest(key, PANEL_KEY):
+            return _ok({"error": "Нет доступа: откройте панель кнопкой в Telegram"}, 403)
+    try:
+        return await handler(request)
+    except web.HTTPException:
+        raise
+    except Exception as e:
+        print("⚠️ API панели:", request.path, type(e).__name__, e)
+        return _ok({"error": f"{type(e).__name__}: {str(e)[:200]}"}, 500)
+
+
+def _pair_arg(request):
+    p = (request.query.get("pair") or "").strip().replace("_", " ")
+    if p in EVERY_CANDLE_PAIRS:
+        return p
+    raise web.HTTPBadRequest(text=json.dumps({"error": f"Неизвестная пара: {p}"}, ensure_ascii=False),
+                             content_type="application/json", headers=_CORS)
+
+
+def _outcome(df):
+    """Итог по живой цене (result_live); если колонки нет — пусто."""
+    if "result_live" in df.columns:
+        return df["result_live"].astype("string").fillna("")
+    return pd.Series("", index=df.index, dtype="string")
+
+
+def _shadow_or_off(setup):
+    s = setup.astype(str)
+    return s.str.endswith("_OFF") | s.str.match(r"^FORCED_\d+M$")
+
+
+# ---------------------------- обработчики -----------------------------
+async def _h_health(request):
+    return _ok({"ok": True, "time": datetime.now(timezone.utc), "po": getattr(PO, "state", None)})
+
+
+async def _h_pairs(request):
+    rows = []
+    for p in EVERY_CANDLE_PAIRS:
+        v = await asyncio.to_thread(PO.payout, p)
+        rows.append({"pair": p, "otc": _is_otc(p), "payout": v})
+    return _ok({"pairs": rows, "min_payout": PO_MIN_PAYOUT, "po": PO.state})
+
+
+_PANEL_CACHE = {}
+
+
+async def _h_signal(request):
+    pair = _pair_arg(request)
+    hit = _PANEL_CACHE.get(pair)
+    if hit and time.time() - hit[0] < PANEL_SIGNAL_CACHE_SEC:
+        return _ok(hit[1])
+    res, err = await analyze_pair_for_user(0, pair)
+    if err or not res:
+        out = {"pair": pair, "error": err or "Нет данных"}
+    else:
+        keep = ("pair", "dir", "prob", "expiry", "entry_price", "entry_live", "setup", "grade", "agree",
+                "atr_pct", "trend_m1", "trend_m5", "trend_m15", "trend_m30", "bar_close", "age_sec", "reasons")
+        out = {k: res.get(k) for k in keep}
+        out["reasons_ru"] = [REASON_TRANSLATE_RU.get(r, r) for r in res.get("reasons", [])]
+        out["grade"] = out.get("grade") or (_grade(res["prob"]) if res.get("dir") in ("BUY", "SELL") else None)
+        out["payout"] = await asyncio.to_thread(PO.payout, pair)
+    out["updated"] = datetime.now(timezone.utc)
+    _PANEL_CACHE[pair] = (time.time(), out)
+    return _ok(out)
+
+
+async def _h_feed(request):
+    n = min(int(request.query.get("n", PANEL_FEED_ROWS)), 200)
+    df = await asyncio.to_thread(_read_log)
+    if df.empty:
+        return _ok({"rows": []})
+    df = df[df["direction"].isin(["BUY", "SELL"])]
+    if "setup" in df.columns:
+        df = df[~_shadow_or_off(df["setup"])]
+    df = df.tail(n).iloc[::-1]
+    out = _outcome(df)
+    rows = [{"time": r.get("timestamp_utc"), "pair": r.get("pair"), "dir": r.get("direction"),
+             "expiry": r.get("expiry_min"), "prob": r.get("probability"), "setup": r.get("setup"),
+             "entry": r.get("entry_live") if pd.notna(r.get("entry_live", np.nan)) else r.get("entry_price"),
+             "result": out.loc[i] or ("PENDING" if not r.get("evaluated") else "")}
+            for i, r in df.iterrows()]
+    return _ok({"rows": rows})
+
+
+def _stats_rows(d, col):
+    rows = []
+    for key, g in d.groupby(col):
+        w, n = int((g["_o"] == "WIN").sum()), int(g["_o"].isin(["WIN", "LOSE"]).sum())
+        lo, hi = _ci(w, n) if n else (0, 0)
+        rows.append({"name": str(key), "n": n, "wins": w, "winrate": round(w / n * 100, 1) if n else None,
+                     "ci_low": round(lo, 1), "ci_high": round(hi, 1),
+                     "draws": int((g["_o"] == "DRAW").sum())})
+    return sorted(rows, key=lambda r: -r["n"])
+
+
+async def _h_stats(request):
+    days = int(request.query.get("days", 7))
+    df = await asyncio.to_thread(_read_log)
+    if df.empty:
+        return _ok({"days": days, "total": None, "markets": [], "setups": [], "pairs": []})
+    df["_o"] = _outcome(df)
+    if days > 0:
+        ts = pd.to_datetime(df["timestamp_utc"], utc=True, errors="coerce")
+        df = df[ts >= pd.Timestamp.now("UTC") - pd.Timedelta(days=days)]
+    df = df[df["direction"].isin(["BUY", "SELL"]) & df["_o"].isin(["WIN", "LOSE", "DRAW"])]
+    if "setup" in df.columns:
+        df = df[~_shadow_or_off(df["setup"])]
+    else:
+        df["setup"] = "?"
+    df["market"] = np.where(df["pair"].astype(str).str.endswith(" OTC"), "OTC", "Реальный рынок")
+    df["_all"] = "Всего"
+    return _ok({"days": days, "breakeven": 54.1,
+                "total": (_stats_rows(df, "_all") or [None])[0],
+                "markets": _stats_rows(df, "market"), "setups": _stats_rows(df, "setup"),
+                "pairs": _stats_rows(df, "pair")[:20]})
+
+
+async def _h_candles(request):
+    pair = _pair_arg(request)
+    n = max(30, min(int(request.query.get("n", 120)), 300))
+    df, err = await asyncio.to_thread(_fetch, pair, "1min", n)
+    if df is None or df.empty:
+        return _ok({"pair": pair, "candles": [], "error": _err_text(err) if err else "Нет свечей"})
+    t = (pd.to_datetime(df["dt_utc"], utc=True) - pd.Timestamp("1970-01-01", tz="UTC")) // pd.Timedelta(seconds=1)
+    c = [[int(a), float(o), float(h), float(l), float(cl)]
+         for a, o, h, l, cl in zip(t, df["open"], df["high"], df["low"], df["close"])]
+    return _ok({"pair": pair, "candles": c})
+
+
+# ---------------------------- запуск ----------------------------------
+def _panel_app():
+    app = web.Application(middlewares=[_panel_mw])
+    app.router.add_route("OPTIONS", "/{tail:.*}", lambda r: web.Response(status=204, headers=_CORS))
+    app.router.add_get("/health", _h_health)
+    app.router.add_get("/pairs", _h_pairs)
+    app.router.add_get("/get_signal", _h_signal)
+    app.router.add_get("/feed", _h_feed)
+    app.router.add_get("/stats", _h_stats)
+    app.router.add_get("/candles", _h_candles)
+    return app
+
+
+async def _panel_start():
+    global _PANEL_RUNNER
+    old = globals().get("_PANEL_RUNNER")
+    if old is not None:                                        # повторный запуск ячейки: старый сервер закрываем
+        try:
+            await old.cleanup()
+        except Exception:
+            pass
+    _PANEL_RUNNER = web.AppRunner(_panel_app())
+    await _PANEL_RUNNER.setup()
+    await web.TCPSite(_PANEL_RUNNER, "0.0.0.0", PANEL_PORT).start()
+
+
+def _panel_tunnel():
+    """Публикует порт через ngrok. Возвращает публичный адрес или None."""
+    global API_URL
+    token = _secret("NGROK_AUTHTOKEN")
+    if not token:
+        print("⚠️ Панель: нет секрета NGROK_AUTHTOKEN — панель в Telegram работать не будет.")
+        return None
+    from pyngrok import ngrok, conf
+    conf.get_default().auth_token = token
+    for t in ngrok.get_tunnels():                              # старые туннели этого сеанса
+        ngrok.disconnect(t.public_url)
+    domain = _secret("NGROK_DOMAIN").replace("https://", "").strip("/")
+    if not domain and "ngrok" in str(globals().get("API_URL", "")):
+        domain = str(API_URL).replace("https://", "").strip("/")
+    kw = {"domain": domain} if domain else {}
+    tun = ngrok.connect(PANEL_PORT, "http", **kw)
+    API_URL = tun.public_url.replace("http://", "https://")
+    return API_URL
+
+
+if PANEL_ENABLED:
+    asyncio.get_event_loop().run_until_complete(_panel_start())
+    try:
+        url = _panel_tunnel()
+        if url:
+            print(f"📱 Панель: API {url} (пароль панели есть в ссылке кнопки)")
+    except Exception as e:
+        print("⚠️ Панель: ngrok не запустился:", type(e).__name__, str(e)[:200])
