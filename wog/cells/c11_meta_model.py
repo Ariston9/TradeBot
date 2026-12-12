@@ -1,18 +1,20 @@
-# Перенесено из Colab-ноутбука WOG_v9_2.ipynb (ячейка 11) без изменений логики.
+# Перенесено из Colab-ноутбука WOG_v9_2.ipynb (ячейка 11). 13.12.2026: мета-модель v2.
 # Выполняется загрузчиком wog/loader.py в общем пространстве имён ноутбука.
 
 # =====================================================================
-# META MODEL v1 — теневая модель «выиграет ли этот сигнал»
+# META MODEL v2 — теневая модель «выиграет ли этот сигнал»
 # Вставить ОТДЕЛЬНОЙ ЯЧЕЙКОЙ после PATCH v10 (c10) и до запуска бота.
 #
-# Учится на ваших же сигналах с известным результатом:
-#   • Market Memory (signals_v7_market_memory.sqlite3) — переживает очистку CSV;
-#   • все файлы signals_v7*.csv в папке TradeBot_logs (включая архивы).
-# Признаки: пара, OTC/реальная, тип сигнала (A/B, QUANT, FORCED), направление, экспирация,
-# час UTC, уверенность квант-модели в направлении сигнала, ATR, тренды M5/M15 по ходу сделки.
+# Учится на ваших сигналах из Market Memory (signals_v7_market_memory.sqlite3), у которых сохранены
+# признаки рынка. Итог: цена из Telegram (s5) → живая цена → по свечам.
+# Признаки (v2): тип сигнала, экспирация, OTC, отсеян или нет, уверенность квант-модели и ~40 признаков рынка
+# (импульс, EMA, RSI, форма свечи, тренды M5/M15, очки сетапов, запас хода), развёрнутые «по ходу сделки».
+# Модель — логистическая регрессия с сильной регуляризацией (v1 был бустинг по паре и часу: на проверке
+# по дням вперёд AUC около 0,48, т.е. хуже монетки — подгонялся под случайности конкретных дней).
 #
 # ТЕНЕВОЙ РЕЖИМ: пишет оценку meta_p (вероятность WIN) в signals_v7.csv и НИЧЕГО не блокирует.
 # Честная проверка — «по дням вперёд»: модель учится на днях до D и оценивается на дне D.
+# В отчёте есть ВЕРДИКТ: ориентироваться на meta_p можно только при «✅ различает».
 # Команды: print(meta_train()) — переобучить и показать проверку;
 #          print(meta_report()) — как meta_p сработала на живых сигналах.
 # =====================================================================
@@ -31,14 +33,25 @@ import pandas as pd
 from datetime import datetime, timezone
 
 META_ENABLED = True
+META_VERSION = 2               # v2: рыночные признаки по ходу сделки + логистическая регрессия
 META_MODEL_PATH = os.path.join(os.path.dirname(LOG_FILE), "meta_model.pkl")
-META_CSV_GLOB = os.path.join(os.path.dirname(os.path.dirname(LOG_FILE)), "**", "signals_v7*.csv")
 META_MIN_SAMPLES = 1500        # меньше — не обучаемся
 META_RETRAIN_HOURS = 24        # автоматическое переобучение раз в сутки (в фоне)
 META_EVAL_DAYS = 7             # сколько последних дней показывать в проверке «по дням вперёд»
-META_FEATURES = ["pair_c", "group_c", "sg", "expiry", "hour", "otc", "conf", "atr_pct", "t5a", "t15a"]
+META_C = 0.02                  # сила регуляризации: меньше = осторожнее модель (меньше подгонки под шум)
+META_AUC_OK = 0.53             # «различает сигналы»: AUC по дням вперёд не ниже этого и выше 0,5 в 2/3 дней
 
-_META = {"model": None, "pairs": {}, "groups": {}, "report": None, "trained_at": 0.0, "training": False}
+# Признаки рынка из Market Memory, развёрнутые «по ходу сделки»: + = движение в сторону сигнала.
+_META_DIR = ["r1", "r2", "r3", "r5", "r10", "z1", "run", "d_ema9", "d_ema21", "d_ema50", "ema_gap",
+             "rsi", "rsi_chg", "body", "cpos", "t5", "s5", "rsi5", "d5_ema21", "pos5",
+             "t15", "s15", "rsi15", "d15_ema21", "pos15", "sp_PULLBACK", "sp_REJECTION", "sp_RANGE",
+             "sp_BREAKOUT", "sp_BREAKOUT_RETEST", "sp_REVERSAL", "sp_LIQUIDITY_SWEEP"]
+META_FEATURES = (["g_forced", "g_quant", "g_round", "expiry", "otc", "off", "conf"]
+                 + [n + "_a" for n in _META_DIR]
+                 + ["wick_with", "wick_against", "room", "back", "rng", "vol_ratio", "atr_pct", "hsin", "hcos"])
+
+_META = {"model": None, "pairs": {}, "groups": {}, "report": None, "trained_at": 0.0, "training": False,
+         "version": META_VERSION, "ok": False}
 _META_LOCK = threading.Lock()
 
 
@@ -47,63 +60,52 @@ def _meta_group(setup):
     for suf in ("_2M", "_3M", "_OFF", "_RND"):
         if s.endswith(suf):
             s = s[: -len(suf)]
-    return s if s in ("QUANT", "FORCED") else ("AB" if s and s != "nan" else "NONE")
+    return s if s in ("QUANT", "FORCED", "ROUND") else ("AB" if s and s != "nan" else "NONE")
 
 
 def _meta_frame(df):
-    """Общие признаки из столбцов ts, pair, direction, expiry, setup, model_p, atr_pct, t5, t15."""
+    """Признаки мета-модели из столбцов ts, pair, direction, expiry, setup, model_p и признаков рынка (FEATURE_NAMES)."""
     df = df.copy()
     df["ts"] = pd.to_datetime(df["ts"], utc=True, errors="coerce")
     sg = np.where(df["direction"].astype(str).str.upper() == "BUY", 1.0, -1.0)
-    mp = pd.to_numeric(df["model_p"], errors="coerce")
-    df["sg"] = sg
+    num = lambda c: pd.to_numeric(df[c], errors="coerce") if c in df.columns else pd.Series(np.nan, index=df.index)
+    mp = num("model_p")
     df["conf"] = np.where(sg > 0, mp, 1.0 - mp)
-    df["t5a"] = pd.to_numeric(df["t5"], errors="coerce") * sg
-    df["t15a"] = pd.to_numeric(df["t15"], errors="coerce") * sg
-    df["atr_pct"] = pd.to_numeric(df["atr_pct"], errors="coerce")
-    df["expiry"] = pd.to_numeric(df["expiry"], errors="coerce")
-    df["hour"] = df["ts"].dt.hour
+    df["expiry"] = num("expiry")
     df["otc"] = df["pair"].astype(str).str.endswith(" OTC").astype(float)
+    setup = df["setup"].astype(str)
+    df["off"] = setup.str.endswith("_OFF").astype(float)
     df["group"] = df["setup"].map(_meta_group)
+    for g in ("forced", "quant", "round"):
+        df["g_" + g] = (df["group"] == g.upper()).astype(float)
+    for n in _META_DIR:
+        df[n + "_a"] = num(n) * sg
+    uw, lw, hi, lo = num("uw"), num("lw"), num("to_hi30"), num("to_lo30")
+    df["wick_with"] = np.where(sg > 0, uw, lw)          # тень в сторону сделки (сопротивление движению)
+    df["wick_against"] = np.where(sg > 0, lw, uw)
+    df["room"] = np.where(sg > 0, hi, lo)               # запас хода до экстремума 30 свечей по ходу сделки
+    df["back"] = np.where(sg > 0, lo, hi)
+    for n in ("rng", "vol_ratio", "atr_pct", "hsin", "hcos"):
+        df[n] = num(n)
     return df
 
 
 def _meta_dataset():
-    parts = []
-    # 1) Market Memory
+    """Только сигналы с полными признаками рынка (Market Memory). Итог там уже берётся
+    в порядке: цена из Telegram (s5) → живая цена → по свечам."""
     try:
         with _memory_connect() as con:
             m = pd.read_sql("""SELECT timestamp_utc, pair, direction, expiry_min, setup, model_p, features_json, outcome
                                FROM market_memory WHERE outcome IN ('WIN','LOSE')""", con)
-        if len(m):
-            f = pd.DataFrame([json.loads(x) for x in m["features_json"]])
-            parts.append(pd.DataFrame({"ts": m["timestamp_utc"], "pair": m["pair"], "direction": m["direction"],
-                                       "expiry": m["expiry_min"], "setup": m["setup"], "model_p": m["model_p"],
-                                       "atr_pct": f.get("atr_pct"), "t5": f.get("t5"), "t15": f.get("t15"),
-                                       "y": m["outcome"]}))
     except Exception as e:
         print("⚠️ meta: Market Memory не прочитана:", e)
-    # 2) CSV (текущий и архивы): результат по живой цене, если есть
-    for path in sorted(set(glob.glob(META_CSV_GLOB, recursive=True))):
-        try:
-            c = pd.read_csv(path, low_memory=False)
-        except Exception:
-            continue
-        if not {"timestamp_utc", "pair", "direction", "expiry_min"}.issubset(c.columns):
-            continue
-        res = c["result"] if "result" in c.columns else pd.Series(np.nan, index=c.index)
-        if "result_live" in c.columns:
-            res = c["result_live"].where(c["result_live"].isin(["WIN", "LOSE", "DRAW"]), res)
-        parts.append(pd.DataFrame({"ts": c["timestamp_utc"], "pair": c["pair"], "direction": c["direction"],
-                                   "expiry": c["expiry_min"], "setup": c.get("setup"), "model_p": c.get("model_p"),
-                                   "atr_pct": c.get("atr_pct"), "t5": c.get("trend_m5"), "t15": c.get("trend_m15"),
-                                   "y": res}))
-    if not parts:
         return pd.DataFrame()
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", FutureWarning)
-        d = pd.concat(parts, ignore_index=True)
-    d = d[d["y"].isin(["WIN", "LOSE"])]
+    if m.empty:
+        return pd.DataFrame()
+    f = pd.DataFrame([json.loads(x) for x in m["features_json"]])
+    d = pd.concat([pd.DataFrame({"ts": m["timestamp_utc"], "pair": m["pair"], "direction": m["direction"],
+                                 "expiry": m["expiry_min"], "setup": m["setup"], "model_p": m["model_p"],
+                                 "y": m["outcome"]}), f], axis=1)
     d = d.drop_duplicates(["ts", "pair", "direction", "expiry", "setup"], keep="last")
     d = _meta_frame(d).dropna(subset=["ts"]).sort_values("ts").reset_index(drop=True)
     d["win"] = (d["y"] == "WIN").astype(int)
@@ -111,22 +113,17 @@ def _meta_dataset():
     return d
 
 
-def _meta_codes(d, pairs, groups):
-    d = d.copy()
-    d["pair_c"] = d["pair"].map(pairs).astype(float)      # новая пара → NaN (модель это понимает)
-    d["group_c"] = d["group"].map(groups).astype(float)
-    return d
-
-
 def _meta_fit(tr):
-    from sklearn.ensemble import HistGradientBoostingClassifier
-    pairs = {p: i for i, p in enumerate(sorted(tr["pair"].astype(str).unique()))}
-    groups = {g: i for i, g in enumerate(sorted(tr["group"].unique()))}
-    X = _meta_codes(tr, pairs, groups)[META_FEATURES]
-    mdl = HistGradientBoostingClassifier(max_iter=150, learning_rate=0.04, max_leaf_nodes=15, l2_regularization=2.0,
-                                         min_samples_leaf=40, categorical_features=[0, 1], random_state=0)
-    mdl.fit(X, tr["win"])
-    return mdl, pairs, groups
+    """Логистическая регрессия с сильной регуляризацией: на шумных данных она подгоняется меньше,
+    чем бустинг по паре и часу (тот на проверке по дням давал AUC ниже 0,5)."""
+    from sklearn.impute import SimpleImputer
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+    mdl = make_pipeline(SimpleImputer(strategy="median", keep_empty_features=True), StandardScaler(),
+                        LogisticRegression(C=META_C, max_iter=3000))
+    mdl.fit(tr[META_FEATURES], tr["win"])
+    return mdl, {}, {}
 
 
 def _wilson(w, n, z=1.96):
@@ -140,37 +137,44 @@ def meta_train(verbose=True):
     """Проверка «по дням вперёд» + обучение на всех данных. Возвращает текстовый отчёт."""
     d = _meta_dataset()
     if len(d) < META_MIN_SAMPLES:
-        return f"Мета-модель: {len(d)} сигналов с результатом, нужно хотя бы {META_MIN_SAMPLES}."
+        return f"Мета-модель: {len(d)} сигналов с признаками и результатом, нужно хотя бы {META_MIN_SAMPLES}."
     from sklearn.metrics import roc_auc_score
     days = sorted(d["day"].unique())
-    rows, lines = [], []
+    rows, lines, aucs = [], [], []
     for day in days[-META_EVAL_DAYS:]:
         tr, te = d[d["day"] < day], d[d["day"] == day]
         if len(tr) < 800 or len(te) < 30:
             continue
-        mdl, pairs, groups = _meta_fit(tr)
-        p = mdl.predict_proba(_meta_codes(te, pairs, groups)[META_FEATURES])[:, 1]
+        mdl, _, _ = _meta_fit(tr)
+        p = mdl.predict_proba(te[META_FEATURES])[:, 1]
         te = te.assign(p=p, top=p >= np.quantile(p, 0.8))
         rows.append(te)
+        a = roc_auc_score(te["win"], p) if te["win"].nunique() > 1 else float("nan")
+        aucs.append(a)
         lines.append(f"  {day}: сигналов {len(te):>5}, все {te['win'].mean() * 100:5.1f}%, "
-                     f"верхние 20% {te[te['top']]['win'].mean() * 100:5.1f}%")
-    out = [f"Мета-модель: {len(d)} сигналов с результатом, {len(days)} дней ({days[0]} … {days[-1]})."]
+                     f"верхние 20% {te[te['top']]['win'].mean() * 100:5.1f}%, AUC {a:.3f}")
+    out = [f"Мета-модель v{META_VERSION}: {len(d)} сигналов с признаками и результатом, {len(days)} дней ({days[0]} … {days[-1]})."]
+    ok = False
     if rows:
         R = pd.concat(rows)
         tw, tn = int(R[R["top"]]["win"].sum()), int(R["top"].sum())
         auc = roc_auc_score(R["win"], R["p"]) if R["win"].nunique() > 1 else float("nan")
+        good_days = sum(1 for a in aucs if a > 0.5)
+        ok = bool(auc >= META_AUC_OK and good_days * 3 >= len(aucs) * 2)
         out += ["Проверка по дням вперёд (модель не видела проверяемый день):"] + lines
         out.append(f"  ИТОГО: все {R['win'].mean() * 100:.1f}% (n={len(R)}), верхние 20% {tw / tn * 100:.1f}% "
-                   f"(n={tn}, нижняя граница {_wilson(tw, tn):.1f}%), AUC {auc:.3f}")
-        out.append("  AUC 0.50 = не лучше монетки. Польза есть, только если верхние 20% стабильно выше «все» "
-                   "почти каждый день и нижняя граница выше 54%.")
-    mdl, pairs, groups = _meta_fit(d)
+                   f"(n={tn}, нижняя граница {_wilson(tw, tn):.1f}%), AUC {auc:.3f}, AUC > 0,5 в {good_days} из {len(aucs)} дней")
+        out.append("  ВЕРДИКТ: " + ("✅ meta_p различает сигналы (AUC ≥ %.2f и выше 0,5 в 2/3 дней)." % META_AUC_OK if ok else
+                                 "❌ meta_p пока НЕ различает сигналы надёжно — ориентироваться на неё нельзя, "
+                                 "она пишется в CSV только для наблюдения."))
+    mdl, _, _ = _meta_fit(d)
     with _META_LOCK:
-        _META.update(model=mdl, pairs=pairs, groups=groups, report="\n".join(out), trained_at=time.time())
+        _META.update(model=mdl, pairs={}, groups={}, report="\n".join(out), trained_at=time.time(),
+                     version=META_VERSION, ok=ok)
     try:
         tmp = META_MODEL_PATH + ".tmp"
         with open(tmp, "wb") as fh:
-            pickle.dump({k: _META[k] for k in ("model", "pairs", "groups", "report", "trained_at")}, fh)
+            pickle.dump({k: _META[k] for k in ("model", "pairs", "groups", "report", "trained_at", "version", "ok")}, fh)
         os.replace(tmp, META_MODEL_PATH)
     except Exception as e:
         out.append(f"⚠️ не сохранена: {e}")
@@ -180,7 +184,10 @@ def meta_train(verbose=True):
 def _meta_load():
     try:
         with open(META_MODEL_PATH, "rb") as fh:
-            _META.update(pickle.load(fh))
+            obj = pickle.load(fh)
+        if obj.get("version") != META_VERSION:          # старая модель v1 — переобучить на новых признаках
+            return False
+        _META.update(obj)
         return True
     except Exception:
         return False
@@ -204,16 +211,19 @@ def _meta_maybe_retrain():
 
 
 def meta_predict(pair, direction, expiry_min, indicators, ts=None):
-    """Вероятность WIN по мета-модели (0..1) или None."""
+    """Вероятность WIN по мета-модели (0..1) или None (нет модели или нет признаков рынка)."""
     with _META_LOCK:
-        mdl, pairs, groups = _META["model"], _META["pairs"], _META["groups"]
+        mdl = _META["model"]
     if mdl is None:
         return None
     ind = indicators or {}
-    row = pd.DataFrame([{"ts": ts or datetime.now(timezone.utc), "pair": pair, "direction": direction,
-                         "expiry": expiry_min, "setup": ind.get("setup"), "model_p": ind.get("model_p"),
-                         "atr_pct": ind.get("atr_pct"), "t5": ind.get("trend_m5"), "t15": ind.get("trend_m15")}])
-    X = _meta_codes(_meta_frame(row), pairs, groups)[META_FEATURES]
+    feats = ind.get("memory_features")
+    if not isinstance(feats, dict) or not feats:
+        return None
+    row = dict(feats)
+    row.update(ts=ts or datetime.now(timezone.utc), pair=pair, direction=direction, expiry=expiry_min,
+               setup=ind.get("setup"), model_p=ind.get("model_p"))
+    X = _meta_frame(pd.DataFrame([row]))[META_FEATURES]
     return round(float(mdl.predict_proba(X)[:, 1][0]), 4)
 
 
@@ -262,5 +272,5 @@ if not _meta_load():
         print("⚠️ Мета-модель не обучена:", e)
 else:
     print(_META.get("report") or "")
-print("✅ META MODEL v1 (тень): meta_p пишется в CSV, сигналы не блокируются. "
+print(f"✅ META MODEL v{META_VERSION} (тень): meta_p пишется в CSV, сигналы не блокируются. "
       "Команды: print(meta_train()), print(meta_report())")
