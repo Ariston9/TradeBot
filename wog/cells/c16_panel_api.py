@@ -170,11 +170,24 @@ async def _h_feed(request):
         df = df[~_shadow_or_off(df["setup"])]
     df = df.tail(n).iloc[::-1]
     out = _outcome(df)
-    rows = [{"time": r.get("timestamp_utc"), "pair": r.get("pair"), "dir": r.get("direction"),
-             "expiry": r.get("expiry_min"), "prob": r.get("probability"), "setup": r.get("setup"),
-             "entry": r.get("entry_live") if pd.notna(r.get("entry_live", np.nan)) else r.get("entry_price"),
-             "result": out.loc[i] or ("PENDING" if not r.get("evaluated") else "")}
-            for i, r in df.iterrows()]
+    def val(r, k):
+        v = r.get(k)
+        return None if v is None or (isinstance(v, float) and math.isnan(v)) or str(v) in ("", "nan", "None") else v
+
+    rows = []
+    for i, r in df.iterrows():
+        live_in = val(r, "entry_live") is not None
+        live_out = val(r, "price_live_at_expiry") is not None
+        rows.append({"time": r.get("timestamp_utc"), "pair": r.get("pair"), "dir": r.get("direction"),
+                     "expiry": r.get("expiry_min"), "prob": r.get("probability"), "setup": r.get("setup"),
+                     "entry": val(r, "entry_live") if live_in else val(r, "entry_price"),
+                     "entry_time": val(r, "entry_live_utc") if live_in else r.get("timestamp_utc"),
+                     "entry_src": "live" if live_in else "candle",
+                     "exit": val(r, "price_live_at_expiry") if live_out else val(r, "price_at_expiry"),
+                     "exit_time": val(r, "exit_live_utc") if live_out else None,
+                     "exit_src": "live" if live_out else ("candle" if val(r, "price_at_expiry") is not None else None),
+                     "result": out.loc[i] or ("PENDING" if not r.get("evaluated") else ""),
+                     "result_candle": val(r, "result")})
     return _ok({"rows": rows})
 
 
