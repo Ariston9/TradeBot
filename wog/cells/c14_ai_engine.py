@@ -1,0 +1,264 @@
+# Перенесено из Colab-ноутбука WOG_v9_2.ipynb (ячейка 14) без изменений логики.
+# Выполняется загрузчиком wog/loader.py в общем пространстве имён ноутбука.
+
+# ======================================================================
+# AI ENGINE (этап 8, режим SHADOW). Отдельная ячейка СРАЗУ ПОСЛЕ «Pocket Option Feed»
+# (и после ячейки теста сетапов, если она есть), перед «СТАБИЛЬНЫЙ ЗАПУСК ДЛЯ COLAB».
+#
+# Папку wog_ai из архива положите на Google Drive в ту же папку, где лежит signals_v7.csv.
+# SHADOW: бот работает как раньше; AI Engine на каждой свече анализируемой пары считает своё решение
+# и пишет его в ai_journal.sqlite3 с живым исходом через 1, 2 и 3 мин. В Telegram ничего не уходит.
+#
+#   print(ai_status())         # работает ли движок: сколько свечей проверено, почему нет записей
+#   print(ai_stats())          # фактическая проходимость против оценки
+#   print(ai_last())           # последние решения
+#   ai_update_rulebook()       # пересчитать книгу правил по архиву свечей (раз в неделю, при остановленном боте)
+#   ai_rollback()              # вернуть предыдущую книгу правил
+#
+# ИССЛЕДОВАНИЯ (бот сам ищет закономерности, проверяет их на независимых данных и решает, что допустить):
+#   ai_research()              # запустить исследование сейчас (в отдельном процессе, бот не тормозит; ~1–3 мин)
+#   print(ai_research_report())  # отчёт последнего исследования
+#   ai_research_rollback()     # отменить решения последнего исследования
+#   Автоматически — раз в AI_RESEARCH_EVERY_DAYS дней ночью (AI_RESEARCH_AUTO = True).
+# ======================================================================
+import os, sys, threading, importlib, subprocess, json, time
+import pandas as pd
+
+AI_ENGINE_MODE = "SHADOW"          # "SHADOW" — только журнал; "OFF" — выключить. "LIVE" — после этапа 9
+AI_DIR = os.path.join(os.path.dirname(LOG_FILE), "wog_ai")
+AI_RULEBOOK = os.path.join(AI_DIR, "rulebook.json")
+AI_JOURNAL = os.path.join(os.path.dirname(LOG_FILE), "ai_journal.sqlite3")
+AI_HISTORY_BARS = 30000             # свечей M1 (архив + живой поток): 6000 = 200 свечей M30
+AI_RESEARCH_AUTO = True            # автоматическое исследование по расписанию
+AI_RESEARCH_EVERY_DAYS = 7         # как часто
+AI_RESEARCH_HOURS_UTC = (0, 6)     # в какие часы UTC можно запускать (ночью, когда реальный рынок спит)
+
+if AI_DIR not in sys.path:
+    sys.path.insert(0, AI_DIR)
+import wog_ai
+for _m in list(sys.modules):        # при перезапуске ячейки — свежий код пакета
+    if _m.startswith("wog_ai"):
+        importlib.reload(sys.modules[_m])
+from wog_ai.ai_engine import AIEngine
+from wog_ai import model_monitor as _mm
+from wog_ai import research as _rs
+
+AI = AIEngine(AI_RULEBOOK)
+AI_J = _mm.Journal(AI_JOURNAL)
+_AI_LAST = {}
+_AI_LOCK = threading.Lock()
+_AI_CNT = {"calls": 0, "no_data": 0, "no_rule": 0, "logged": 0, "errors": 0, "last_err": "",
+           "short": {}, "top": [], "since": pd.Timestamp.now(tz="UTC")}
+
+
+def _ai_history(pair):
+    df, err = _fetch_hist(pair, "1min", AI_HISTORY_BARS)          # архив свечей + живой поток
+    if df is None:
+        return None
+    return _closed_only(df, 1)
+
+
+def _ai_shadow(pair):
+    m1 = _ai_history(pair)
+    if m1 is None or len(m1) < 1000:
+        _AI_CNT["no_data"] += 1
+        _AI_CNT["short"][pair] = 0 if m1 is None else len(m1)
+        return
+    bc = pd.Timestamp(m1["dt_utc"].iloc[-1]) + pd.Timedelta(minutes=1)
+    with _AI_LOCK:
+        if _AI_LAST.get(pair) == bc:                                # одна свеча — одно решение
+            return
+        _AI_LAST[pair] = bc
+    px, ts = _po_live_price(pair)
+    pay = PO.payout(pair)
+    res = AI.analyze(pair, m1, payout_pct=pay, live_price=px, now=pd.Timestamp.now(tz="UTC"))
+    _AI_CNT["calls"] += 1
+    imp = res.get("impulse_atr")
+    if imp == imp and imp is not None:                              # самые сильные свечи за сессию — для ai_status()
+        _AI_CNT["top"] = sorted(_AI_CNT["top"] + [(abs(imp), pair, str(res["bar_close"])[11:16])], reverse=True)[:5]
+    if res["direction"] is None:                                    # ни одно правило не сработало — в журнал не пишем
+        _AI_CNT["no_rule"] += 1
+        return
+    _AI_CNT["logged"] += 1
+    rowid = AI_J.log(res)
+    if rowid and px is not None:
+        if pair in TV_MAP:
+            PO.last_use[TV_MAP[pair][0]] = (pd.Timestamp.now(tz="UTC") + pd.Timedelta(minutes=3, seconds=10)).timestamp()
+        _mm.track(AI_J, rowid, res, _po_live_price, pd.Timestamp(ts))
+    est = "" if res["p"] is None else f"оценка {res['p'] * 100:.0f}% (L {res['lo'] * 100:.0f}%)"
+    print(f"🤖 AI [{pair}] {res['action']} {res['direction']} {res['expiry'] or '-'} мин {est} {','.join(res['reasons'])}")
+
+
+def _ai_safe(pair):
+    try:
+        _ai_shadow(pair)
+    except Exception as e:
+        _AI_CNT["errors"] += 1
+        _AI_CNT["last_err"] = f"{pair}: {type(e).__name__}: {e}"
+        print(f"⚠️ AI Engine [{pair}]:", e)
+
+
+if not getattr(analyze_pair_every_candle, "_ai_wrapped", False):
+    _apec_before_ai = analyze_pair_every_candle
+
+    def analyze_pair_every_candle(pair):
+        out = _apec_before_ai(pair)
+        if AI_ENGINE_MODE in ("SHADOW", "LIVE"):
+            threading.Thread(target=_ai_safe, args=(pair,), daemon=True).start()   # не задерживает сигнал бота
+        return out
+
+    analyze_pair_every_candle._ai_wrapped = True
+
+
+def ai_stats():
+    df = AI_J.frame()
+    txt = _mm.stats(df)
+    deg = _mm.degradation(df)
+    if deg:
+        txt += (f"\nКонтроль: последние 200 сделок {deg['acc'] * 100:.1f}% при ожидаемой нижней границе "
+                f"{deg['expected_lo'] * 100:.1f}%" + ("  ⚠️ УХУДШЕНИЕ — проверьте и при необходимости ai_rollback()" if deg["alarm"] else " — норма"))
+    age = (pd.Timestamp.now() - pd.Timestamp(os.path.getmtime(AI_RULEBOOK), unit="s")).days
+    if age >= 7:
+        txt += f"\nКнига правил обновлялась {age} дн. назад — запустите ai_update_rulebook()"
+    return txt
+
+
+def ai_status():
+    c = _AI_CNT
+    mins = max(1, int((pd.Timestamp.now(tz="UTC") - c["since"]).total_seconds() // 60))
+    lines = [f"AI Engine {wog_ai.__version__}, режим {AI_ENGINE_MODE}, работает {mins} мин",
+             f"Проверено свечей: {c['calls']} | правило сработало: {c['logged']} | без правила: {c['no_rule']}",
+             f"Мало истории (<1000 свечей M1): {c['no_data']} | ошибок: {c['errors']}"]
+    if c["short"]:
+        lines.append("  пары с короткой историей: " + ", ".join(f"{p} ({n})" for p, n in sorted(c["short"].items())))
+    if c["last_err"]:
+        lines.append("  последняя ошибка: " + c["last_err"])
+    if c["top"]:
+        lines.append("Самые сильные свечи (порог правила 2,5 ATR, реальные пары 2,0): "
+                     + ", ".join(f"{p} {t} — {v:.1f} ATR" for v, p, t in c["top"]))
+    lines.append(f"Записей в журнале всего: {len(AI_J.frame())}")
+    st = _ai_research_state()
+    lines.append(f"Исследование: последнее {st.get('last_run', 'ещё не было')[:16].replace('T', ' ')}; найденных правил в работе: "
+                 f"{len(AI.discovered.get('rules', []))}, исключений: {sum(len(v) for v in AI.discovered.get('filters', {}).values())}"
+                 + (" — идёт сейчас" if _AI_RS["running"] else ""))
+    if c["calls"] == 0 and c["no_data"] == 0 and c["errors"] == 0:
+        lines.append("⚠️ Движок ещё ни разу не вызывался: запустите ячейку AI Engine до «СТАБИЛЬНЫЙ ЗАПУСК» или нажмите пару в Telegram.")
+    return "\n".join(lines)
+
+
+def ai_last(n=10):
+    df = AI_J.frame().tail(n)
+    return df[["bar_close", "pair", "action", "direction", "expiry", "rule", "p", "lo", "r1", "r2", "r3", "reasons"]].to_string(index=False)
+
+
+def ai_update_rulebook():
+    """Новая книга по архиву свечей → сравнение с текущей → замена, если правила не ухудшились."""
+    global AI
+    cand = _mm.rulebook_from_archive(os.path.join(_PO_DIR, "candles"))
+    path = _mm.save_version(cand, os.path.join(AI_DIR, "versions"))
+    ok, cmp = _mm.compare_books(cand, AI.book)
+    print("Нижние границы (было → стало):", {r: f"{b * 100:.1f}% → {a * 100:.1f}%" for r, (b, a) in cmp.items()})
+    if ok:
+        _mm.promote(path, AI_RULEBOOK)
+        AI = AIEngine(AI_RULEBOOK)
+        print("✅ Книга правил обновлена.")
+    else:
+        print("⏸ Новая книга хуже текущей больше чем на 3 п. — оставлена старая. Файл кандидата:", path)
+
+
+def ai_rollback():
+    global AI
+    if _mm.rollback(AI_RULEBOOK):
+        AI = AIEngine(AI_RULEBOOK)
+        print("↩️ Возвращена предыдущая книга правил.")
+    else:
+        print("Предыдущей версии нет.")
+
+
+# ----------------------------- ИССЛЕДОВАНИЯ ------------------------------------------------------
+_AI_RS = globals().get("_AI_RS") or {"running": False, "log": []}
+
+
+def _ai_research_state():
+    try:
+        return json.load(open(os.path.join(AI_DIR, "research", "state.json"), encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def _ai_research_run():
+    global AI
+    cmd = [sys.executable, "-m", "wog_ai.research", "--candles", os.path.join(_PO_DIR, "candles"), "--out", AI_DIR]
+    env = dict(os.environ, PYTHONPATH=AI_DIR + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    _AI_RS.update(running=True, log=[])
+    try:
+        p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                             preexec_fn=lambda: os.nice(15))          # низкий приоритет: бот не тормозит
+        for line in p.stdout:
+            _AI_RS["log"].append(line.rstrip())
+            print("🔬", line.rstrip())
+        p.wait()
+        if p.returncode == 0:
+            AI = AIEngine(AI_RULEBOOK)                                  # новые правила и фильтры — сразу в работу
+            st = _ai_research_state()
+            print(f"🔬 Исследование завершено. Добавлено правил: {len(st.get('added', []))}, снято: {len(st.get('retired', []))}, "
+                  f"исключений: {sum(len(v) for v in st.get('filters', {}).values())}. Отчёт: print(ai_research_report())")
+        else:
+            print(f"⚠️ Исследование завершилось с ошибкой (код {p.returncode}). Последние строки:", *_AI_RS["log"][-5:], sep="\n")
+    except Exception as e:
+        print("⚠️ Исследование:", e)
+    finally:
+        _AI_RS["running"] = False
+
+
+def ai_research(wait=False):
+    """Запустить исследование сейчас. wait=True — дождаться окончания в этой ячейке."""
+    if _AI_RS["running"]:
+        print("Исследование уже идёт.")
+        return
+    th = threading.Thread(target=_ai_research_run, daemon=True)
+    th.start()
+    print("🔬 Исследование запущено в отдельном процессе (1–3 мин). Бот продолжает работать.")
+    if wait:
+        th.join()
+
+
+def ai_research_report():
+    path = _ai_research_state().get("report")
+    if not path or not os.path.exists(path):
+        return "Исследований ещё не было: ai_research()"
+    return open(path, encoding="utf-8").read()
+
+
+def ai_research_rollback():
+    global AI
+    if _rs.rollback(AI_DIR):
+        AI = AIEngine(AI_RULEBOOK)
+        print("↩️ Решения последнего исследования отменены.")
+    else:
+        print("Предыдущей версии нет.")
+
+
+def _ai_research_scheduler():
+    while True:
+        time.sleep(60)
+        try:
+            if AI_RESEARCH_AUTO and not _AI_RS["running"]:
+                last = _ai_research_state().get("last_run")
+                age = (pd.Timestamp.now(tz="UTC") - pd.Timestamp(last)).days if last else 10 ** 6
+                h = pd.Timestamp.now(tz="UTC").hour
+                if age >= AI_RESEARCH_EVERY_DAYS and AI_RESEARCH_HOURS_UTC[0] <= h < AI_RESEARCH_HOURS_UTC[1]:
+                    _ai_research_run()
+        except Exception as e:
+            print("⚠️ Планировщик исследований:", e)
+        time.sleep(1740)
+
+
+if not globals().get("_AI_RS_SCHED"):
+    _AI_RS_SCHED = threading.Thread(target=_ai_research_scheduler, daemon=True)
+    _AI_RS_SCHED.start()
+
+
+print(f"✅ AI Engine {wog_ai.__version__} подключён. Режим: {AI_ENGINE_MODE}. Книга правил: "
+      + "; ".join(f"{r} 2м {AI.book.posterior(r, 2)['p'] * 100:.0f}% (L {AI.book.posterior(r, 2)['lo'] * 100:.0f}%, n {AI.book.posterior(r, 2)['n']})"
+                  for r in AI.book.stats))
