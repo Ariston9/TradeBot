@@ -263,8 +263,16 @@ def _panel_tunnel():
     domain = _secret("NGROK_DOMAIN").replace("https://", "").strip("/")
     if not domain and "ngrok" in str(globals().get("API_URL", "")):
         domain = str(API_URL).replace("https://", "").strip("/")
-    kw = {"domain": domain} if domain else {}
-    tun = ngrok.connect(PANEL_PORT, "http", **kw)
+    v3 = getattr(conf.get_default(), "config_version", "2") == "3"   # pyngrok 9+: конфигурация «endpoints»
+    kw = ({"url": f"https://{domain}"} if v3 else {"domain": domain}) if domain else {}
+    try:
+        tun = ngrok.connect(PANEL_PORT, "http", **kw)
+    except Exception as e:
+        if not kw:
+            raise
+        print(f"⚠️ Панель: домен {domain} не подключился ({type(e).__name__}: {str(e)[:150]}). "
+              "Беру временный адрес ngrok — он меняется при каждом запуске.")
+        tun = ngrok.connect(PANEL_PORT, "http")
     API_URL = tun.public_url.replace("http://", "https://")
     return API_URL
 
