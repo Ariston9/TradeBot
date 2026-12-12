@@ -211,15 +211,42 @@ async def _h_stats(request):
                 "pairs": _stats_rows(df, "pair")[:20]})
 
 
+def _panel_candles_fallback(pair, n):
+    """Запасной путь для графика: разовый снимок history() или архив на Диске (без живого потока)."""
+    asset = TV_MAP[pair][0] if pair in TV_MAP else None
+    if asset is None:
+        return None
+    try:
+        df = _po_frame(PO._snapshot(asset)[1])
+    except Exception:
+        df = None
+    if df is None or df.empty:
+        df = PO._arch_get(asset)
+    return None if df is None or df.empty else df.tail(n)
+
+
+def _panel_secs(ts):
+    return (pd.to_datetime(ts, utc=True) - pd.Timestamp("1970-01-01", tz="UTC")) // pd.Timedelta(seconds=1)
+
+
 async def _h_candles(request):
     pair = _pair_arg(request)
     n = max(30, min(int(request.query.get("n", 120)), 300))
-    df, err = await asyncio.to_thread(_fetch, pair, "1min", n)
-    if df is None or df.empty:
-        return _ok({"pair": pair, "candles": [], "error": _err_text(err) if err else "Нет свечей"})
-    t = (pd.to_datetime(df["dt_utc"], utc=True) - pd.Timestamp("1970-01-01", tz="UTC")) // pd.Timedelta(seconds=1)
+    try:
+        df, err = await asyncio.to_thread(_fetch, pair, "1min", n)
+    except Exception as e:
+        df, err = None, f"{type(e).__name__}: {e}"
+    if df is not None and not df.empty:
+        t, src = _panel_secs(df["dt_utc"]), df
+    else:
+        src = await asyncio.to_thread(_panel_candles_fallback, pair, n)
+        if src is None:
+            msg = _err_text(err) if err else "Нет свечей"
+            print(f"⚠️ API панели: свечи {pair} — {msg}")
+            return _ok({"pair": pair, "candles": [], "error": msg})
+        t = _panel_secs(pd.Series(src.index))
     c = [[int(a), float(o), float(h), float(l), float(cl)]
-         for a, o, h, l, cl in zip(t, df["open"], df["high"], df["low"], df["close"])]
+         for a, o, h, l, cl in zip(t, src["open"], src["high"], src["low"], src["close"])]
     return _ok({"pair": pair, "candles": c})
 
 
