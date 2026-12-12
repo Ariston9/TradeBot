@@ -112,7 +112,7 @@
     <div class="card">
       <h3 id="chart-title">График M1 (котировки Pocket Option)</h3>
       <div id="chart"></div>
-      <div class="muted small" style="margin-top:6px">Время на графике — UTC. Обновляется раз в 30 с.</div>
+      <div class="muted small" id="chart-note" style="margin-top:6px">Время на графике — UTC. Обновляется раз в 30 с.</div>
     </div>
   </section>
 
@@ -251,7 +251,7 @@ async function getSignal() {
     }
     $("sig-reasons").innerHTML = (s.reasons_ru || []).slice(0, 5).map(r => `<li>${esc(r)}</li>`).join("");
     $("sig-note").textContent = has ? "Входить сразу: сигнал живёт около минуты. Рейтинг — оценка сетапа, а не вероятность выигрыша." : "";
-    if (has) markEntry(s);
+    if (has && s.pair === chartPair) markEntry(s);
   } catch (e) {
     $("sig-dir").textContent = "Ошибка"; $("sig-dir").className = "dir none";
     $("sig-sub").innerHTML = `<span class="err">${esc(e.message)}</span>`;
@@ -276,17 +276,37 @@ function initChart() {
     priceFormat: { type: "price", precision: 5, minMove: 0.00001 } });
   new ResizeObserver(() => chart.applyOptions({ width: $("chart").clientWidth })).observe($("chart"));
 }
+let chartPair = "", chartRetry = null, chartBusy = false;
 async function loadCandles() {
   if (!series) return;
   const pair = $("pair").value;
+  if (!pair) return;
+  const fresh = pair !== chartPair;                          // другая пара — старый график сразу убираем
+  if (fresh) {
+    chartPair = pair; series.setData([]);
+    if (entryLine) { series.removePriceLine(entryLine); entryLine = null; }
+    $("chart-note").textContent = "Загрузка графика…";
+  } else if (chartBusy) return;                              // прошлый запрос ещё идёт
+  clearTimeout(chartRetry);
+  chartBusy = true;
   try {
     const d = await api("/candles", { pair, n: 120 });
     if (pair !== $("pair").value) return;
-    const last = d.candles.length ? d.candles[d.candles.length - 1][4] : 1;
+    if (!d.candles.length) throw new Error("бот не отдал свечи");
+    const last = d.candles[d.candles.length - 1][4];
     const prec = Math.abs(last) >= 100 ? 3 : 5;
     series.applyOptions({ priceFormat: { type: "price", precision: prec, minMove: Math.pow(10, -prec) } });
     series.setData(d.candles.map(c => ({ time: c[0], open: c[1], high: c[2], low: c[3], close: c[4] })));
-  } catch (e) { series.setData([]); }
+    if (fresh) chart.timeScale().fitContent();
+    $("chart-note").textContent = "Время на графике — UTC. Обновляется раз в 30 с.";
+  } catch (e) {
+    if (pair !== $("pair").value) return;
+    // уже нарисованный график НЕ стираем: показываем причину и пробуем ещё раз через 5 с
+    $("chart-note").textContent = (fresh ? "График не загрузился: " : "График не обновился: ") + e.message + ". Повтор через 5 с…";
+    chartRetry = setTimeout(loadCandles, 5000);
+  } finally {
+    chartBusy = false;
+  }
 }
 function markEntry(s) {
   if (!series) return;
