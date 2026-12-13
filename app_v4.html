@@ -52,6 +52,8 @@
   .feed-item .feed-row { border-bottom: 0; cursor: pointer; }
   .feed-det { display: none; margin: 0 0 10px; padding: 10px 12px; border-radius: 12px; background: var(--card2); font-size: 13px; }
   .feed-item.open .feed-det { display: block; }
+  .det-whys { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .det-why { font-size: 12.5px; color: var(--text2); line-height: 1.45; }
   .det-grid { display: grid; grid-template-columns: auto 1fr auto; gap: 6px 10px; align-items: baseline; }
   .det-grid .k { color: var(--muted); font-size: 12px; }
   .det-grid .p { font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -342,8 +344,7 @@ function feedDetail(r) {
     move = `<div class="det-move"><span class="muted">Движение цены</span>
       <b style="color:${col}">${diff > 0 ? "+" : ""}${fmtP(diff, r.entry)}</b></div>`;
   }
-  const srcIn = r.entry_src === "live" ? "по живой цене" : "закрытие сигнальной свечи";
-  const srcOut = r.exit_src === "live" ? "по живой цене" : r.exit_src === "candle" ? "по свече" : "";
+  const why = (r.reasons_ru || []).map(t => `<div class="det-why">• ${esc(t)}</div>`).join("");
   const diffRes = r.result_candle && r.result && r.result_candle !== r.result && !pend
     ? `<div class="muted small" style="margin-top:6px">По закрытию свечей было бы: ${esc(r.result_candle)}</div>` : "";
   return `<div class="det-grid">
@@ -351,8 +352,8 @@ function feedDetail(r) {
       <span class="k">Закрытие</span><span class="p">${pend ? "—" : fmtP(r.exit, r.entry)}</span>
         <span class="t">${pend ? (due ? "до " + hms(due) : "ждём") : hms(r.exit_time || due)}</span>
     </div>${move}
-    <div class="muted small" style="margin-top:6px">Вход: ${srcIn}${srcOut ? " · выход: " + srcOut : ""} ·
-      ${esc(r.setup || "")} · ${esc(r.expiry)} мин${r.prob != null ? " · рейтинг " + Math.round(r.prob) : ""}</div>${diffRes}`;
+    ${why ? `<div class="det-whys">${why}</div>` : ""}
+    <div class="muted small" style="margin-top:6px">${esc(r.expiry)} мин${r.prob != null ? " · рейтинг " + Math.round(r.prob) : ""}</div>${diffRes}`;
 }
 
 async function loadFeed() {
@@ -371,7 +372,11 @@ async function loadFeed() {
         <div class="feed-det">${feedDetail(r)}</div></div>`;
     }).join("") : '<div class="muted small">Сигналов пока нет</div>';
     document.querySelectorAll(".feed-item .feed-row").forEach(row =>
-      row.onclick = () => row.parentElement.classList.toggle("open"));
+      row.onclick = () => {                                   // открыт только один сигнал: остальные сворачиваются
+        const item = row.parentElement, was = item.classList.contains("open");
+        document.querySelectorAll(".feed-item.open").forEach(e => e.classList.remove("open"));
+        if (!was) item.classList.add("open");
+      });
   } catch (e) { $("feed").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }
 
