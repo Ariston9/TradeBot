@@ -108,6 +108,12 @@ def fetch_timing(minutes=60):
     for r in slow.itertuples():
         lines.append(f"  ⏱ {time.strftime('%H:%M:%S', time.gmtime(r.t))} UTC {r.pair} {r.tf} ({r.n} св.): "
                      f"очередь {r.wait:.1f} с + загрузка {r.load:.1f} с")
+    opens = [r for r in list(getattr(globals().get("tv"), "open_log", [])) if r[0] >= time.time() - minutes * 60]
+    if opens:                                                   # шаги открытия новых потоков Pocket Option
+        lines.append(f"Новых потоков Pocket Option: {len(opens)}; самые долгие:")
+        for t, asset, total, marks in sorted(opens, key=lambda r: -r[2])[:5]:
+            lines.append(f"  {time.strftime('%H:%M:%S', time.gmtime(t))} UTC {asset}: {total:.1f} с = "
+                         + " + ".join(f"{k} {v:.1f}" for k, v in marks))
     return "\n".join(lines)
 
 
