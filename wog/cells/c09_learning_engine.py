@@ -12,7 +12,7 @@
 #    ячейки не создаёт рекурсию и всегда вызывает исходную функцию.
 # 2) SQLite-соединения корректно закрываются.
 # 3) Market Memory сохраняет только реальные FEATURE_NAMES из v8.
-# 4) WIN/LOSE синхронизируются с CSV; статистика CSV показывается отдельно.
+# 4) WIN/LOSE синхронизируются с CSV — только по живой цене (s5_result / result_live); статистика CSV показывается отдельно.
 # 5) Старые CSV-сигналы без memory_features НЕ превращаются в фальшивые
 #    обучающие примеры. Импортируются только строки с полным снимком признаков.
 # 6) VOID не считается ни WIN, ни LOSE.
@@ -186,9 +186,9 @@ def _memory_sync_outcomes():
                     outcome, price = s5, row.get("s5_price_at_expiry")
                 elif live in ("WIN", "LOSE", "DRAW"):
                     outcome, price = live, row.get("price_live_at_expiry")
-                else:
-                    outcome, price = str(row.get("result", "")).strip().upper(), row.get("price_at_expiry")
-                if not evaluated or outcome not in ("WIN", "LOSE", "DRAW"):
+                else:                                            # 13.12: исход по свечам (result) не берём —
+                    outcome, price = None, None                  # модели учатся только на живых результатах
+                if not evaluated and outcome is None:
                     continue
                 try:
                     expiry = int(row["expiry_min"])
@@ -202,6 +202,10 @@ def _memory_sync_outcomes():
                     price = float(price) if pd.notna(price) else None
                 except (TypeError, ValueError):
                     price = None
+                if outcome is None:                              # снять прежнюю метку «по свечам», если она была
+                    con.execute("""UPDATE market_memory SET outcome=NULL, price_at_expiry=NULL
+                        WHERE signal_key=? AND outcome IS NOT NULL""", (key,))
+                    continue
                 cur = con.execute("""UPDATE market_memory
                     SET outcome=?, price_at_expiry=?, evaluated_at=?
                     WHERE signal_key=? AND (outcome IS NULL OR outcome <> ?)""",
