@@ -112,7 +112,7 @@ def _pair_arg(request):
                              content_type="application/json", headers=_CORS)
 
 
-def _outcome(df):
+def _panel_outcome(df):
     """Итог по живой цене (result_live); если колонки нет — пусто."""
     if "result_live" in df.columns:
         return df["result_live"].astype("string").fillna("")
@@ -181,7 +181,7 @@ async def _h_feed(request):
     if "setup" in df.columns:
         df = df[~_shadow_or_off(df["setup"])]
     df = df.tail(n).iloc[::-1]
-    out = _outcome(df)
+    out = _panel_outcome(df)
     def val(r, k):
         v = r.get(k)
         return None if v is None or (isinstance(v, float) and math.isnan(v)) or str(v) in ("", "nan", "None") else v
@@ -220,7 +220,7 @@ async def _h_stats(request):
     df = await asyncio.to_thread(_read_log)
     if df.empty:
         return _ok({"days": days, "total": None, "markets": [], "setups": [], "pairs": []})
-    df["_o"] = _outcome(df)
+    df["_o"] = _panel_outcome(df)
     if days > 0:
         ts = pd.to_datetime(df["timestamp_utc"], utc=True, errors="coerce")
         df = df[ts >= pd.Timestamp.now("UTC") - pd.Timedelta(days=days)]
