@@ -342,10 +342,15 @@ ROUND_HTF_M15_BARS  = 480      # M15 за неделю (5 торговых дн�
 ROUND_HTF_TOL_ATR   = 0.1      # касание = бар подошёл к уровню ближе 0.1 ATR своего ТФ
 ROUND_HTF_MIN_HELD  = 2        # «уровень работал» = удержал цену не меньше 2 раз и чаще, чем его пробивали
 ROUND_HTF_STRONG_SLOPE = 0.3   # «сильный тренд» = тренд есть и наклон EMA21 за 5 баров ≥ 0.3 ATR
+# Что отсеивается в режиме "filter" (каждое условие отдельно):
+ROUND_HTF_BLOCK_AGAINST = True   # сигнал против сильного тренда M15/H1
+ROUND_HTF_BLOCK_BROKEN  = True   # отбой от уровня, который на M15 за неделю чаще пробивали, чем он держал
+ROUND_HTF_REQUIRE_HELD  = False  # отбой — только от уровня, который чаще удерживал цену (M5 за день или M15 за неделю);
+                                 # на пробой и поджим не действует: там «держал» — довод против пробоя
 _ROUND_HTF_COLS = ("round_htf_m5_touch", "round_htf_m5_held", "round_htf_m5_broken",
                    "round_htf_m15_touch", "round_htf_m15_held", "round_htf_m15_broken",
                    "round_htf_t15", "round_htf_s15", "round_htf_t60", "round_htf_s60",
-                   "round_htf_against", "round_htf_block")
+                   "round_htf_against", "round_htf_held", "round_htf_block")
 _ROUND_HTF_CACHE = {}
 
 REASON_TRANSLATE_RU.update({
@@ -409,7 +414,10 @@ def _round_htf(pair, rnd, raw15):
     broken_more = (out["htf_m15_broken"] or 0) > (out["htf_m15_held"] or 0)
     rebound = rnd["why"] in ("ROUND_FAKEOUT", "ROUND_REJECT", "ROUND_FADE")
     out["htf_against"] = bool(against)
-    out["htf_block"] = bool(against or (rebound and broken_more))   # отбой от уровня, который неделю чаще пробивали
+    out["htf_held"] = bool(held_ok)
+    out["htf_block"] = bool((ROUND_HTF_BLOCK_AGAINST and against)
+                            or (ROUND_HTF_BLOCK_BROKEN and rebound and broken_more)
+                            or (ROUND_HTF_REQUIRE_HELD and rebound and not held_ok))
     rs = []
     if against:
         rs.append("ROUND_HTF_AGAINST")
