@@ -165,6 +165,24 @@ def _entry_drift_atr(res, direction, live_px):
 # разбирается по свечам M1 (ОТСКОК или ПРОБОЙ) и:
 #   • C-сигнал по перевесу индикаторов: очки уровня добавляются к перевесу (ROUND_WEIGHT) и могут изменить направление;
 #   • сетапы A/B и квант-модель: направление не меняется, в причинах отмечается «уровень за» или «уровень против».
+# 13.12.2026: _price_digits из c07 ошибалась на котировках меньше 0.001 (LBP/USD 0.000013, IRR/USD 0.000024):
+# уже при 0 знаках «все цены целые» (разница < 0.001), и уровень выходил 100.0. Исправленная версия заменяет
+# прежнюю для всех ячеек (нулевые уровни и признаки квант-модели): перебор знаков начинается с первой значащей цифры.
+def _price_digits(cl):
+    """Знаков после запятой у котировки: 3 для JPY/NOK, 5 для EUR/USD, 9 для LBP/USD 0.000013053."""
+    x = np.asarray(cl[-30:], dtype=float)
+    x = x[np.isfinite(x) & (x > 0)]
+    if not len(x):
+        return 5
+    d0 = max(0, -int(math.floor(math.log10(float(x.min())))))       # 0.000013 → начинаем с 5 знаков
+    for d in range(d0, 12):
+        if np.all(np.abs(x * 10 ** d - np.round(x * 10 ** d)) < 1e-3):
+            return d
+    return max(5, d0)
+
+
+ROUND_MIN_PRICE  = 0.01    # котировки дешевле (KES/USD, YER/USD, IRR/USD, LBP/USD) уровнями «00» не разбираются:
+                           # при пределе ROUND_MAX_DIGITS = 5 шаг «00» = 0.001 больше самой цены
 ROUND_ENABLED    = True    # учитывать нулевые уровни
 ROUND_WEIGHT     = 1      # вес очков уровня в перевесе индикаторов (перевес обычно 1–13, очки уровня 3–7)
 ROUND_BLOCK_AGAINST = False  # True = не давать C-сигнал (квант / перевес) против уровня; сейчас только отметка
@@ -193,7 +211,7 @@ def _round_signal(d1):
     if len(d1) < ROUND_LOOK + 25:
         return None
     atr = float(d1["atr"].iloc[-2])
-    if not atr > 0:
+    if not atr > 0 or float(d1["close"].iloc[-1]) < ROUND_MIN_PRICE:
         return None
     n = ROUND_LOOK + 1
     o, h, l, cl = (d1[k].values[-n:].astype(float) for k in ("open", "high", "low", "close"))
@@ -437,7 +455,7 @@ def _round_extra(d1):
     if len(d1) < n + 20:
         return []
     atr = float(d1["atr"].iloc[-2])
-    if not atr > 0:
+    if not atr > 0 or float(d1["close"].iloc[-1]) < ROUND_MIN_PRICE:
         return []
     o, h, l, cl = (d1[k].values.astype(float) for k in ("open", "high", "low", "close"))
     c = cl[-1]
