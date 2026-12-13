@@ -7,7 +7,7 @@
 # выполнены). Ничего из старого кода удалять не нужно: эта ячейка
 # переопределяет нужные функции, а все хендлеры/запуск подхватят новые.
 # ======================================================================
-import os, time, json, math, threading, asyncio
+import os, time, json, math, threading, asyncio, collections
 import numpy as np
 import pandas as pd
 import warnings
@@ -51,7 +51,10 @@ if not os.path.exists(LOG_FILE):
     os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
     pd.DataFrame(columns=_LOG_COLS).to_csv(LOG_FILE, index=False)
 
-TV_LOCK = threading.Lock()        # tvdatafeed не потокобезопасен
+TV_LOCK = threading.Lock()        # tvdatafeed не потокобезопасен: одна очередь на все пары (нужна только для TradingView)
+_PAIR_LOCKS, _PAIR_LOCKS_GUARD = {}, threading.Lock()
+FETCH_SLOW_SEC = 5                # 13.12: запрос свечей дольше этого — строка «⏱» в консоли
+_FETCH_T = collections.deque(maxlen=2000)   # время запросов свечей: fetch_timing()
 CSV_LOCK = threading.RLock()      # защита CSV от гонки (запись сигнала vs оценка результата)
 _DECISION_LOCK = threading.Lock()
 _HTF_CACHE, _LAST_LOGGED = {}, {}
@@ -63,11 +66,49 @@ def _err_text(err):
     return err.get("error", str(err)) if isinstance(err, dict) else str(err)
 
 
+def _data_lock(pair):
+    """13.12: у Pocket Option — своя очередь на каждую пару (ожидание потока одной пары не держит другие).
+    У TradingView — одна общая TV_LOCK, как раньше."""
+    if not hasattr(globals().get("tv"), "_live"):
+        return TV_LOCK
+    with _PAIR_LOCKS_GUARD:
+        return _PAIR_LOCKS.setdefault(pair, threading.RLock())
+
+
+def _fetch_note(pair, interval, n, wait, load):
+    """Запоминает, сколько запрос ждал очереди и сколько грузился; медленные печатает."""
+    _FETCH_T.append((time.time(), threading.current_thread().name, pair, interval, n, wait, load))
+    if wait + load > FETCH_SLOW_SEC:
+        print(f"⏱ {pair} {interval} ({n} св.): очередь {wait:.1f} с, загрузка {load:.1f} с")
+
+
 def _fetch(pair, interval, n):
-    with TV_LOCK:
+    t0 = time.monotonic()
+    with _data_lock(pair):
+        t1 = time.monotonic()
         df, err = get_tv_series(pair, interval, n)
         time.sleep(TV_DELAY)
+    _fetch_note(pair, interval, n, t1 - t0, time.monotonic() - t1)
     return df, err
+
+
+def fetch_timing(minutes=60):
+    """print(fetch_timing()) — сколько запросы свечей ждали очереди и грузились за последние N минут."""
+    rows = [r for r in list(_FETCH_T) if r[0] >= time.time() - minutes * 60]
+    if not rows:
+        return f"За {minutes} мин запросов свечей не было."
+    d = pd.DataFrame(rows, columns=["t", "thread", "pair", "tf", "n", "wait", "load"])
+    d["total"] = d["wait"] + d["load"]
+    d["kind"] = np.where(d["n"] > 300, "архив/история", "анализ")
+    lines = [f"Запросов свечей за {minutes} мин: {len(d)}; дольше {FETCH_SLOW_SEC} с: {int((d['total'] > FETCH_SLOW_SEC).sum())}"]
+    for k, g in d.groupby("kind"):
+        lines.append(f"  {k}: n={len(g)} | очередь медиана {g['wait'].median():.1f} с, макс {g['wait'].max():.1f} с"
+                     f" | загрузка медиана {g['load'].median():.1f} с, макс {g['load'].max():.1f} с")
+    slow = d.sort_values("total", ascending=False).head(5)
+    for r in slow.itertuples():
+        lines.append(f"  ⏱ {time.strftime('%H:%M:%S', time.gmtime(r.t))} UTC {r.pair} {r.tf} ({r.n} св.): "
+                     f"очередь {r.wait:.1f} с + загрузка {r.load:.1f} с")
+    return "\n".join(lines)
 
 
 def _closed_only(df, tf_min, now=None):

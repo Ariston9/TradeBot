@@ -116,9 +116,22 @@ def evaluate_pending_signals():
         lt.clear()
 
 
+# 13.12: свой пул потоков для анализа пар. Общий пул asyncio в Colab — всего 6 потоков на всё
+# (CSV, выплаты, панель); пары, ждущие поток Pocket Option, занимали его целиком.
+ANALYZE_THREADS = 16
+if getattr(globals().get("_ANALYZE_POOL"), "_max_workers", None) != ANALYZE_THREADS:
+    from concurrent.futures import ThreadPoolExecutor
+    _ANALYZE_POOL = ThreadPoolExecutor(max_workers=ANALYZE_THREADS, thread_name_prefix="wog-analyze")
+
+
 async def analyze_pair_for_user(user_id: int, pair: str):
     fn = analyze_pair_every_candle if SIGNAL_MODE == "EVERY_CANDLE" else analyze_pair_sync
-    return await asyncio.to_thread(fn, pair)
+    t0 = time.monotonic()
+    out = await asyncio.get_running_loop().run_in_executor(_ANALYZE_POOL, fn, pair)
+    dt = time.monotonic() - t0
+    if dt > FETCH_SLOW_SEC:
+        print(f"⏱ анализ {pair}: {dt:.1f} с")
+    return out
 
 
 def stats_forced_breakdown(min_n=30):
