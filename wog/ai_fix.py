@@ -18,6 +18,8 @@ import pandas as pd
 GAP_WINDOW = 60          # как живой фильтр: разрыв в последних 60 свечах M1
 MIN_STABILITY = 60       # правило лучше монетки не меньше чем в 60% недель
 WEEK_MIN_N = 30          # неделя учитывается, если в ней ≥ 30 сделок правила
+# Исследование по всему архиву (2,3 млн свечей) не помещалось в память Colab вместе с ботом (код −9):
+# research_days в apply() ограничивает его последними N днями.
 
 
 def gap_mask(t):
@@ -41,8 +43,8 @@ def _stability_weeks(self, name, h, min_n=WEEK_MIN_N):
     return float(100 * (wk["w"] / wk["n"] > 0.5).mean())
 
 
-def apply(split_markets=True):
-    """Подменяет правила, расчёт устойчивости и сбор данных исследования. Повторный вызов безопасен."""
+def apply(split_markets=True, research_days=None):
+    """Подменяет правила, расчёт устойчивости и признаки для исследования. Повторный вызов безопасен."""
     from wog_ai import ensemble_engine as ee, ai_engine as ae, signal_filter as sf, research as rs
 
     if split_markets and "IF25" in ee.RULES:
@@ -55,20 +57,22 @@ def apply(split_markets=True):
     ee.RuleBook.stability = _stability_weeks
     sf.MIN_STABILITY = MIN_STABILITY
 
-    if not getattr(rs.build_research_data, "_gapfix", False):
-        orig = rs.build_research_data
+    if not getattr(rs.build_features, "_gapfix", False):
+        bf = rs.build_features
 
-        def build_research_data(candles_dir, min_rows=1500, log=print):
-            D = orig(candles_dir, min_rows=min_rows, log=log)
-            gap = np.zeros(len(D), bool)
-            for _, idx in D.groupby("asset", sort=False).indices.items():
-                gap[idx] = gap_mask(D["t"].values[idx])
-            log(f"Разрывы в архиве: из исследования убрано {int(gap.sum())} свечей из {len(D)} "
-                f"(в последних {GAP_WINDOW} строках был пропуск данных)")
-            return D[~gap].reset_index(drop=True)
+        def build_features(c, *args, **kw):
+            """Признаки одной пары для исследования: без свечей с разрывом в окне и во float32.
+            Фильтр — сразу по каждой паре, а не после склейки всего архива: иначе в памяти две копии данных.
+            float32 — вдвое меньше памяти (исследование по всему архиву падало из-за её нехватки, код −9)."""
+            F = bf(c, *args, **kw)
+            keep = ~gap_mask(F.index)
+            if research_days and len(F):                      # только последние N дней архива (память)
+                keep &= np.asarray(F.index >= F.index.max() - pd.Timedelta(days=research_days))
+            F = F[keep]
+            return F.astype({col: "float32" for col in F.select_dtypes("float64").columns})
 
-        build_research_data._gapfix = True
-        rs.build_research_data = build_research_data
+        build_features._gapfix = True
+        rs.build_features = build_features
 
 
 def rulebook_from_archive(candles_dir, discovered=None, min_rows=1500, log=print):

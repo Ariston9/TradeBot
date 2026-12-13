@@ -29,6 +29,7 @@ AI_DIR = os.path.join(os.path.dirname(LOG_FILE), "wog_ai")
 AI_RULEBOOK = os.path.join(AI_DIR, "rulebook.json")
 AI_JOURNAL = os.path.join(os.path.dirname(LOG_FILE), "ai_journal.sqlite3")
 AI_HISTORY_BARS = 6000              # свечей M1 (архив + живой поток): 6000 = 200 свечей M30. 13.12: было 30000 — лишняя задержка входа
+AI_RESEARCH_DAYS = 45              # 13.12: исследование — по последним N дням архива (весь архив не помещался в память, код −9)
 AI_SPLIT_MARKETS = True            # 13.12: IF25 — отдельная статистика для OTC (IF25_OTC) и реальных пар (IF25_REAL)
 AI_RESEARCH_AUTO = True            # автоматическое исследование по расписанию
 AI_RESEARCH_EVERY_DAYS = 7         # как часто
@@ -225,8 +226,8 @@ def _ai_research_state():
 
 def _ai_research_run():
     global AI
-    code = ("import sys, wog.ai_fix as f; f.apply(split_markets=%r); from wog_ai import research as r; "
-            "r.research_cycle(sys.argv[1], sys.argv[2])" % AI_SPLIT_MARKETS)    # 13.12: с теми же исправлениями, что и бот
+    code = ("import sys, wog.ai_fix as f; f.apply(split_markets=%r, research_days=%r); from wog_ai import research as r; "
+            "r.research_cycle(sys.argv[1], sys.argv[2])" % (AI_SPLIT_MARKETS, AI_RESEARCH_DAYS))    # 13.12: с теми же исправлениями, что и бот
     cmd = [sys.executable, "-c", code, os.path.join(_PO_DIR, "candles"), AI_DIR]
     repo = os.path.dirname(os.path.dirname(os.path.abspath(_aifix.__file__)))
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([AI_DIR, repo, os.environ.get("PYTHONPATH", "")]))
