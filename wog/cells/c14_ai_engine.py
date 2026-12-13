@@ -28,7 +28,8 @@ AI_ENGINE_MODE = "SHADOW"          # "SHADOW" — только журнал; "OF
 AI_DIR = os.path.join(os.path.dirname(LOG_FILE), "wog_ai")
 AI_RULEBOOK = os.path.join(AI_DIR, "rulebook.json")
 AI_JOURNAL = os.path.join(os.path.dirname(LOG_FILE), "ai_journal.sqlite3")
-AI_HISTORY_BARS = 30000             # свечей M1 (архив + живой поток): 6000 = 200 свечей M30
+AI_HISTORY_BARS = 6000              # свечей M1 (архив + живой поток): 6000 = 200 свечей M30. 13.12: было 30000 — лишняя задержка входа
+AI_SPLIT_MARKETS = True            # 13.12: IF25 — отдельная статистика для OTC (IF25_OTC) и реальных пар (IF25_REAL)
 AI_RESEARCH_AUTO = True            # автоматическое исследование по расписанию
 AI_RESEARCH_EVERY_DAYS = 7         # как часто
 AI_RESEARCH_HOURS_UTC = (0, 6)     # в какие часы UTC можно запускать (ночью, когда реальный рынок спит)
@@ -42,13 +43,34 @@ for _m in list(sys.modules):        # при перезапуске ячейки
 from wog_ai.ai_engine import AIEngine
 from wog_ai import model_monitor as _mm
 from wog_ai import research as _rs
+from wog_ai import ensemble_engine as _ee
+import wog.ai_fix as _aifix                                      # 13.12: исправления поверх пакета (wog/ai_fix.py)
+importlib.reload(_aifix)
+_aifix.apply(split_markets=AI_SPLIT_MARKETS)
 
-AI = AIEngine(AI_RULEBOOK)
+
+def _ai_make():
+    """AI Engine с книгой правил: её статистика (пересчитанная без разрывов) главнее старой статистики исследования.
+    Правила без статистики в книге не участвуют, пока не выполнен ai_update_rulebook()."""
+    eng = AIEngine(AI_RULEBOOK)
+    base = _ee.RuleBook.load(AI_RULEBOOK)
+    for attr in ("stats", "daily", "draws"):
+        getattr(eng.book, attr).update(getattr(base, attr, {}))
+    missing = [r for r in eng.book.rules if r not in eng.book.stats]
+    eng.book.rules = {k: v for k, v in eng.book.rules.items() if k in eng.book.stats}
+    if missing:
+        print(f"⚠️ AI Engine: нет статистики для {', '.join(missing)} — выполните ai_update_rulebook() (бот можно не останавливать)")
+    return eng
+
+
+AI = _ai_make()
+if "delay_sec" not in _mm.COLS:                                 # 13.12: через сколько секунд после закрытия свечи был вход
+    _mm.COLS.append("delay_sec")
 AI_J = _mm.Journal(AI_JOURNAL)
 _AI_LAST = {}
 _AI_LOCK = threading.Lock()
 _AI_CNT = {"calls": 0, "no_data": 0, "no_rule": 0, "logged": 0, "errors": 0, "last_err": "",
-           "short": {}, "top": [], "since": pd.Timestamp.now(tz="UTC")}
+           "short": {}, "top": [], "since": pd.Timestamp.now(tz="UTC"), "delays": []}
 
 
 def _ai_history(pair):
@@ -73,6 +95,9 @@ def _ai_shadow(pair):
     pay = PO.payout(pair)
     res = AI.analyze(pair, m1, payout_pct=pay, live_price=px, now=pd.Timestamp.now(tz="UTC"))
     _AI_CNT["calls"] += 1
+    if ts is not None:                                              # задержка входа после закрытия свечи
+        res["delay_sec"] = round((pd.Timestamp(ts) - bc).total_seconds(), 1)
+        _AI_CNT["delays"] = (_AI_CNT["delays"] + [res["delay_sec"]])[-500:]
     imp = res.get("impulse_atr")
     if imp == imp and imp is not None:                              # самые сильные свечи за сессию — для ai_status()
         _AI_CNT["top"] = sorted(_AI_CNT["top"] + [(abs(imp), pair, str(res["bar_close"])[11:16])], reverse=True)[:5]
@@ -133,6 +158,9 @@ def ai_status():
         lines.append("  пары с короткой историей: " + ", ".join(f"{p} ({n})" for p, n in sorted(c["short"].items())))
     if c["last_err"]:
         lines.append("  последняя ошибка: " + c["last_err"])
+    if c["delays"]:
+        lines.append(f"Задержка входа после закрытия свечи: медиана {pd.Series(c['delays']).median():.1f} с, "
+                     f"макс {max(c['delays']):.1f} с (книга правил считает вход по открытию следующей свечи)")
     if c["top"]:
         lines.append("Самые сильные свечи (порог правила 2,5 ATR, реальные пары 2,0): "
                      + ", ".join(f"{p} {t} — {v:.1f} ATR" for v, p, t in c["top"]))
@@ -152,15 +180,24 @@ def ai_last(n=10):
 
 
 def ai_update_rulebook():
-    """Новая книга по архиву свечей → сравнение с текущей → замена, если правила не ухудшились."""
+    """Новая книга по архиву свечей → сравнение с текущей → замена, если правила не ухудшились.
+    13.12: без свечей с разрывом в окне; найденные исследованием правила пересчитываются вместе с книгой."""
     global AI
-    cand = _mm.rulebook_from_archive(os.path.join(_PO_DIR, "candles"))
+    cand = _aifix.rulebook_from_archive(os.path.join(_PO_DIR, "candles"), discovered=AI.discovered)
     path = _mm.save_version(cand, os.path.join(AI_DIR, "versions"))
-    ok, cmp = _mm.compare_books(cand, AI.book)
-    print("Нижние границы (было → стало):", {r: f"{b * 100:.1f}% → {a * 100:.1f}%" for r, (b, a) in cmp.items()})
+    base_rules = [r for r in _ee.RULES if r in cand.stats]
+    ok, cmp = _mm.compare_books(cand, AI.book, rules=base_rules)
+    print("Нижние границы, встроенные правила (было → стало):", {r: f"{b * 100:.1f}% → {a * 100:.1f}%" for r, (b, a) in cmp.items()})
+    for r in cand.stats:
+        best = max((1, 2, 3), key=lambda h: cand.posterior(r, h)["lo"])
+        q = cand.posterior(r, best)
+        old = AI.book.posterior(r, best) if r in AI.book.stats else None
+        print(f"  {r}: {best} мин — {q['raw'] * 100:.1f}% на {q['n']} сделках, нижняя граница {q['lo'] * 100:.1f}%"
+              + (f" (было {old['raw'] * 100:.1f}% на {old['n']})" if old else " (новое)")
+              + (f", устойчивость {cand.stability(r, best):.0f}/100" if cand.stability(r, best) is not None else ""))
     if ok:
         _mm.promote(path, AI_RULEBOOK)
-        AI = AIEngine(AI_RULEBOOK)
+        AI = _ai_make()
         print("✅ Книга правил обновлена.")
     else:
         print("⏸ Новая книга хуже текущей больше чем на 3 п. — оставлена старая. Файл кандидата:", path)
@@ -169,7 +206,7 @@ def ai_update_rulebook():
 def ai_rollback():
     global AI
     if _mm.rollback(AI_RULEBOOK):
-        AI = AIEngine(AI_RULEBOOK)
+        AI = _ai_make()
         print("↩️ Возвращена предыдущая книга правил.")
     else:
         print("Предыдущей версии нет.")
@@ -188,8 +225,11 @@ def _ai_research_state():
 
 def _ai_research_run():
     global AI
-    cmd = [sys.executable, "-m", "wog_ai.research", "--candles", os.path.join(_PO_DIR, "candles"), "--out", AI_DIR]
-    env = dict(os.environ, PYTHONPATH=AI_DIR + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    code = ("import sys, wog.ai_fix as f; f.apply(split_markets=%r); from wog_ai import research as r; "
+            "r.research_cycle(sys.argv[1], sys.argv[2])" % AI_SPLIT_MARKETS)    # 13.12: с теми же исправлениями, что и бот
+    cmd = [sys.executable, "-c", code, os.path.join(_PO_DIR, "candles"), AI_DIR]
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(_aifix.__file__)))
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([AI_DIR, repo, os.environ.get("PYTHONPATH", "")]))
     _AI_RS.update(running=True, log=[])
     try:
         p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -199,7 +239,7 @@ def _ai_research_run():
             print("🔬", line.rstrip())
         p.wait()
         if p.returncode == 0:
-            AI = AIEngine(AI_RULEBOOK)                                  # новые правила и фильтры — сразу в работу
+            AI = _ai_make()                                  # новые правила и фильтры — сразу в работу
             st = _ai_research_state()
             print(f"🔬 Исследование завершено. Добавлено правил: {len(st.get('added', []))}, снято: {len(st.get('retired', []))}, "
                   f"исключений: {sum(len(v) for v in st.get('filters', {}).values())}. Отчёт: print(ai_research_report())")
@@ -233,7 +273,7 @@ def ai_research_report():
 def ai_research_rollback():
     global AI
     if _rs.rollback(AI_DIR):
-        AI = AIEngine(AI_RULEBOOK)
+        AI = _ai_make()
         print("↩️ Решения последнего исследования отменены.")
     else:
         print("Предыдущей версии нет.")
