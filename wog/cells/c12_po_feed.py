@@ -14,7 +14,7 @@
 # • Ограничения Pocket Option: ~5,5 ч истории и ~10 потоков. Поэтому живой поток M1 только у
 #   анализируемых пар (топ по выплате), M5/M15 строятся из M1, архив по всем парам копится на Диске.
 # ======================================================================
-import asyncio, threading, time, os, re, inspect, warnings, json, hashlib, contextvars
+import asyncio, threading, time, os, re, inspect, warnings, json, hashlib, contextvars, collections
 import pandas as pd
 from google.colab import userdata
 from BinaryOptionsToolsV2.pocketoption import PocketOptionAsync
@@ -369,6 +369,24 @@ class _POFeed:
         self.store.pop(asset, None)
 
     def _live(self, asset):
+        t0, marks = time.time(), []                              # 13.12: сколько занял каждый шаг открытия потока
+        try:
+            return self._live_steps(asset, t0, marks)
+        finally:
+            if marks:
+                total = time.time() - t0
+                log = getattr(self, "open_log", None)
+                if log is None:
+                    log = self.open_log = collections.deque(maxlen=300)
+                log.append((time.time(), asset, total, list(marks)))
+                if total > globals().get("FETCH_SLOW_SEC", 5):
+                    print(f"⏱ поток {asset}: {total:.1f} с — " + ", ".join(f"{k} {v:.1f} с" for k, v in marks))
+
+    def _live_steps(self, asset, t0, marks):
+        def mark(name, since):
+            marks.append((name, time.time() - since))
+            return time.time()
+
         self.last_use[asset] = time.time()
         if self.fail_until.get(asset, 0) > time.time() and asset not in self.store:
             return None
@@ -389,29 +407,41 @@ class _POFeed:
                     self.tasks[asset] = self._run(self._spawn(asset), 10)
                     self.errors.pop(asset, None)
             if busy:
-                return self._snapshot(asset)                     # все потоки заняты: разовый снимок через history()
+                t = time.time()
+                snap = self._snapshot(asset)                     # все потоки заняты: разовый снимок через history()
+                mark("снимок history (потоки заняты)", t)
+                return snap
+            t = time.time()
             wait_until = time.time() + (PO_TIMEOUT if st is None else 15)
             while asset not in self.store and asset not in self.errors and time.time() < wait_until:
                 time.sleep(0.2)
+            mark("первый ответ потока" if asset in self.store else "поток не ответил", t)
             if asset not in self.store:
                 self.fail_until[asset] = time.time() + 300
                 self._close(asset)
         st = self.store.get(asset)
         if st is not None and not self._fresh(st):              # поток отдал старую историю (бывает в первом ответе)
+            t = time.time()
             end = time.time() + 8
             while time.time() < end and not self._fresh(self.store.get(asset) or st):
                 time.sleep(0.2)
             st = self.store.get(asset)
+            t = mark("ожидание свежей свечи", t)
             if st is None or not self._fresh(st):
-                return self._snapshot(asset)                     # свежие свечи через history()
+                snap = self._snapshot(asset)                     # свежие свечи через history()
+                mark("снимок history (свежей нет)", t)
+                return snap
         task = self.tasks.get(asset)
         if st is not None and (self.checked.get(asset) is not task or asset in self.bad):
+            t = time.time()
             end = time.time() + 6                                # новый поток: ждём второй ответ (первый бывает неверным)
             while self.nupd.get(asset, 0) < 2 and time.time() < end and asset in self.store:
                 time.sleep(0.2)
             st = self.store.get(asset) or st
+            t = mark("второй ответ" if self.nupd.get(asset, 0) >= 2 else "второй ответ (не дождались)", t)
             self.checked[asset] = task                           # и один раз сверяем цены с history()
             snap = self._verify(asset, st)
+            mark("сверка с history", t)
             if snap is not None:
                 return snap
         return st
@@ -588,6 +618,8 @@ if getattr(_old_po, "_ver", 0) != _PO_FEED_VERSION:              # новая в
     if hasattr(_old_po, "loop"):
         _old_po.loop.call_soon_threadsafe(_old_po.loop.stop)
     PO = _POFeed()
+else:
+    PO.__class__ = _POFeed                                       # та же версия: новый код методов без переподключения
 tv = PO                                                          # все функции бота теперь читают Pocket Option
 
 # ---------------------- список пар: реальные + OTC --------------------
