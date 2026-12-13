@@ -160,6 +160,18 @@ async def _h_signal(request):
     return _ok(out)
 
 
+def _panel_reasons(raw):
+    """Причины сигнала из CSV (JSON-список кодов) → русский текст, как в Telegram."""
+    if not raw:
+        return []
+    try:
+        codes = json.loads(raw) if isinstance(raw, str) else list(raw)
+    except Exception:
+        codes = [str(raw)]
+    tr = globals().get("REASON_TRANSLATE_RU", {})
+    return [tr.get(c, c) for c in codes if c]
+
+
 async def _h_feed(request):
     n = min(int(request.query.get("n", PANEL_FEED_ROWS)), 200)
     df = await asyncio.to_thread(_read_log)
@@ -187,7 +199,8 @@ async def _h_feed(request):
                      "exit_time": val(r, "exit_live_utc") if live_out else None,
                      "exit_src": "live" if live_out else ("candle" if val(r, "price_at_expiry") is not None else None),
                      "result": out.loc[i] or ("PENDING" if not r.get("evaluated") else ""),
-                     "result_candle": val(r, "result")})
+                     "result_candle": val(r, "result"),
+                     "reasons_ru": _panel_reasons(val(r, "reasons"))})
     return _ok({"rows": rows})
 
 
