@@ -406,7 +406,6 @@ class _POFeed:
                 if not busy:
                     self.tasks[asset] = self._run(self._spawn(asset), 10)
                     self.errors.pop(asset, None)
-                    self._prefetch(asset)                        # history для сверки — сразу, пока ждём поток
             if busy:
                 t = time.time()
                 snap = self._snapshot(asset)                     # все потоки заняты: разовый снимок через history()
@@ -441,11 +440,24 @@ class _POFeed:
             st = self.store.get(asset) or st
             t = mark("второй ответ" if self.nupd.get(asset, 0) >= 2 else "второй ответ (не дождались)", t)
             self.checked[asset] = task                           # и один раз сверяем цены с history()
-            snap = self._verify(asset, st)
-            mark("сверка с history", t)
-            if snap is not None:
-                return snap
+            if asset in self.bad:                                # цены уже расходились: сверка до ответа, как раньше
+                snap = self._verify(asset, st)
+                mark("сверка с history", t)
+                if snap is not None:
+                    return snap
+            else:                                                # 13.12: обычно — в фоне, ответ не ждёт брокера
+                threading.Thread(target=self._verify_bg, args=(asset, st), daemon=True, name="po-verify").start()
         return st
+
+    def _verify_bg(self, asset, st):
+        """Сверка нового потока с history() в фоне. За 05–13.12 она 792 раза из 799 оставила поток
+        (ошибалась history) и 7 раз взяла history. Если расхождение найдено — пара помечается,
+        и следующие запросы по ней сверяются до ответа."""
+        try:
+            if self._verify(asset, st) is not None:
+                print(f"⚠️ {asset}: цены нового потока расходятся с history — следующие запросы по паре возьмут history")
+        except Exception:
+            pass
 
     def _log_first(self, asset, closed, forming):
         """Пишет в po_price_check.log, если первый ответ потока разошёлся со вторым больше чем на 3 ATR."""
@@ -570,26 +582,11 @@ class _POFeed:
         need = (now // 60) * 60 - 60 - (60 if now % 60 < 3 else 0)
         return max(ts) >= need
 
-    def _prefetch(self, asset):
-        """13.12: запрос history() параллельно с открытием потока — сверка цен потом не ждёт брокера."""
-        pf = getattr(self, "pref", None)
-        if pf is None:
-            pf = self.pref = {}
-        pf[asset] = (time.time(), asyncio.run_coroutine_threadsafe(self._history(asset), self.loop))
-
     def _snapshot(self, asset):
         """Свечи без живого потока (когда все потоки заняты): history(), кэш до конца текущей минуты."""
         ts, rows = self.snap.get(asset, (0, None))
         if rows is None or int(ts // 60) != int(time.time() // 60):
-            pt, fut = (getattr(self, "pref", None) or {}).pop(asset, (0, None))
-            rows = None
-            if fut is not None and int(pt // 60) == int(time.time() // 60):   # заранее запрошенная, той же минуты
-                try:
-                    rows = fut.result(120)
-                except Exception:
-                    rows = None
-            if rows is None:
-                rows = self._run(self._history(asset), 120)
+            rows = self._run(self._history(asset), 120)
             self._archive(asset, rows)
             ts = time.time()
             self.snap[asset] = (ts, rows)
