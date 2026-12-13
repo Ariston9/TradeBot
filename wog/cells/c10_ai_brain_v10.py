@@ -433,6 +433,8 @@ def _round_htf(pair, rnd, raw15):
 ROUND_EXTRA_MODE = "journal"    # "off" — не считать; "journal" — только журнал; "signal" — в режиме ROUND_ONLY,
                                 # если классического сценария у уровня нет, сигнал даёт первый из новых
 ROUND_EXTRA_SCENARIOS = ["ROUND_RETEST", "ROUND_SQUEEZE", "ROUND_MAGNET", "ROUND_CORRIDOR"]   # порядок = приоритет
+ROUND_EXTRA_PRIORITY = "classic"   # "classic" — сначала классический сценарий уровня (ложный пробой, отбой, затухание,
+                                   # пробой, поджим), новый — только если классического нет; "extra" — сначала новый
 ROUND_MAGNET_MIN_ATR, ROUND_MAGNET_MAX_ATR, ROUND_MAGNET_APPROACH_ATR = 0.5, 2.0, 0.5
 ROUND_RETEST_MAX_MIN, ROUND_RETEST_TOL_ATR = 10, 0.15
 ROUND_SQUEEZE_BARS, ROUND_SQUEEZE_RANGE_ATR, ROUND_SQUEEZE_GAP_ATR = 5, 1.5, 0.3
@@ -746,10 +748,11 @@ def analyze_pair_every_candle(pair):
     warns = [r for r in res["reasons"]
              if r in ("OUT_OF_SESSION", "LOW_VOLATILITY", "SPIKE", "COOLDOWN")]
     if ROUND_ONLY:                                                 # сигнал только от нулевого уровня
-        if rnd:
-            direction, lean, passes, tag, why = rnd["dir"], rnd["score"], True, "ROUND", rnd["why"]
-        elif ROUND_EXTRA_MODE == "signal" and rx:                  # новый сценарий, если классического нет
+        use_extra = ROUND_EXTRA_MODE == "signal" and rx and (not rnd or ROUND_EXTRA_PRIORITY == "extra")
+        if use_extra:                                              # новый сценарий (см. ROUND_EXTRA_PRIORITY)
             direction, lean, passes, tag, why = rx[0]["dir"], None, True, "ROUND", rx[0]["why"]
+        elif rnd:
+            direction, lean, passes, tag, why = rnd["dir"], rnd["score"], True, "ROUND", rnd["why"]
         else:
             direction, lean, passes, tag, why = None, None, False, "ROUND", "NO_ROUND_LEVEL"
     elif p_up is not None:
@@ -777,7 +780,7 @@ def analyze_pair_every_candle(pair):
     filt_why = {"QUANT": "QUANT_FILTERED", "ROUND": "NO_ROUND_LEVEL"}.get(tag, "FORCED_FILTERED")
     if passes and ROUND_BLOCK_AGAINST and rnd and not rcols["round_agree"]:
         passes, filt_why = False, "ROUND_BLOCKED"
-    if (passes and ROUND_HTF_MODE == "filter" and tag == "ROUND" and rnd
+    if (passes and ROUND_HTF_MODE == "filter" and tag == "ROUND" and rnd and why == rnd["why"]
             and (rnd.get("htf") or {}).get("htf_block")):
         passes, filt_why = False, "ROUND_HTF_BLOCKED"
     drift = _entry_drift_atr(res, direction, live_px)            # поздний вход
@@ -789,7 +792,7 @@ def analyze_pair_every_candle(pair):
     if passes:
         res.update(dir=direction,
                    expiry=_c_expiry(tag),
-                   setup=tag, reasons=([] if (tag == "ROUND" and rnd) else [why]) + rn + warns)
+                   setup=tag, reasons=([] if (tag == "ROUND" and rnd and why == rnd["why"]) else [why]) + rn + warns)
     else:
         res.update(dir="NONE", expiry=None, setup=None, reasons=[filt_why])
 
