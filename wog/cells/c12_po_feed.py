@@ -406,6 +406,7 @@ class _POFeed:
                 if not busy:
                     self.tasks[asset] = self._run(self._spawn(asset), 10)
                     self.errors.pop(asset, None)
+                    self._prefetch(asset)                        # history для сверки — сразу, пока ждём поток
             if busy:
                 t = time.time()
                 snap = self._snapshot(asset)                     # все потоки заняты: разовый снимок через history()
@@ -569,11 +570,26 @@ class _POFeed:
         need = (now // 60) * 60 - 60 - (60 if now % 60 < 3 else 0)
         return max(ts) >= need
 
+    def _prefetch(self, asset):
+        """13.12: запрос history() параллельно с открытием потока — сверка цен потом не ждёт брокера."""
+        pf = getattr(self, "pref", None)
+        if pf is None:
+            pf = self.pref = {}
+        pf[asset] = (time.time(), asyncio.run_coroutine_threadsafe(self._history(asset), self.loop))
+
     def _snapshot(self, asset):
         """Свечи без живого потока (когда все потоки заняты): history(), кэш до конца текущей минуты."""
         ts, rows = self.snap.get(asset, (0, None))
         if rows is None or int(ts // 60) != int(time.time() // 60):
-            rows = self._run(self._history(asset), 120)
+            pt, fut = (getattr(self, "pref", None) or {}).pop(asset, (0, None))
+            rows = None
+            if fut is not None and int(pt // 60) == int(time.time() // 60):   # заранее запрошенная, той же минуты
+                try:
+                    rows = fut.result(120)
+                except Exception:
+                    rows = None
+            if rows is None:
+                rows = self._run(self._history(asset), 120)
             self._archive(asset, rows)
             ts = time.time()
             self.snap[asset] = (ts, rows)
