@@ -307,11 +307,105 @@ REASON_TRANSLATE_RU.update({
 })
 
 
+# ====================== НУЛЕВЫЕ УРОВНИ НА СТАРШИХ ТАЙМФРЕЙМАХ (13.12.2026) ======================
+# К разбору уровня по M1 добавляется:
+#   • история уровня: сколько раз цена касалась его на M5 за день и на M15 за неделю, сколько раз уровень
+#     удержал цену (отбой: бар коснулся и закрылся на прежней стороне) и сколько раз его пробили;
+#   • тренд M15 и H1: идёт ли сигнал против сильного тренда (например, отбой вниз при сильном росте M15).
+# Проверка на архиве 13.12 (77 тыс. сигналов уровней на реальных парах, 41 тыс. на OTC, подбор/проверка/тест):
+# ни один из этих признаков не изменил результат (везде 47–51%). Поэтому по умолчанию — только отметка в Telegram
+# и запись в CSV (round_htf_*), сигналы не меняются. "filter" включает отсев — сначала проверить по result_live.
+ROUND_HTF_ENABLED   = True     # считать историю уровня и тренд старших ТФ
+ROUND_HTF_MODE      = "note"   # "note" = только отметка и запись; "filter" = не давать ROUND-сигнал при block=True
+ROUND_HTF_M5_BARS   = 288      # M5 за сутки
+ROUND_HTF_M15_BARS  = 480      # M15 за неделю (5 торговых дней)
+ROUND_HTF_TOL_ATR   = 0.1      # касание = бар подошёл к уровню ближе 0.1 ATR своего ТФ
+ROUND_HTF_MIN_HELD  = 2        # «уровень работал» = удержал цену не меньше 2 раз и чаще, чем его пробивали
+ROUND_HTF_STRONG_SLOPE = 0.3   # «сильный тренд» = тренд есть и наклон EMA21 за 5 баров ≥ 0.3 ATR
+_ROUND_HTF_COLS = ("round_htf_m5_touch", "round_htf_m5_held", "round_htf_m5_broken",
+                   "round_htf_m15_touch", "round_htf_m15_held", "round_htf_m15_broken",
+                   "round_htf_t15", "round_htf_s15", "round_htf_t60", "round_htf_s60",
+                   "round_htf_against", "round_htf_block")
+_ROUND_HTF_CACHE = {}
+
+REASON_TRANSLATE_RU.update({
+    "ROUND_HTF_HELD": "Уровень раньше чаще удерживал цену, чем его пробивали (M5 за день / M15 за неделю)",
+    "ROUND_HTF_BROKEN": "На M15 за неделю уровень чаще пробивали, чем он держал",
+    "ROUND_HTF_AGAINST": "⚠️ Сигнал против сильного тренда M15/H1",
+    "ROUND_HTF_BLOCKED": "Сигнал уровня отсеян: старшие ТФ против",
+})
+
+
+def _round_htf_bars(pair, interval, n, ttl):
+    """Свечи старшего ТФ для истории уровня. Свой кэш: общий кэш _get_closed хранит другое число свечей."""
+    key, now_m = (pair, interval, n), time.monotonic()
+    hit = _ROUND_HTF_CACHE.get(key)
+    if hit and now_m - hit[0] < ttl:
+        return hit[1]
+    df, err = _fetch(pair, interval, n)
+    if df is None or df.empty:
+        return None
+    df = _closed_only(df, _TF_MIN[interval])
+    _ROUND_HTF_CACHE[key] = (now_m, df)
+    return df
+
+
+def _level_history(df, L, kind):
+    """(касаний, удержаний, пробоев) уровня L по закрытым барам df. kind: resistance — цена под уровнем, support — над."""
+    if df is None or len(df) < 20:
+        return None, None, None
+    d = _prep(df)
+    tol = ROUND_HTF_TOL_ATR * float(d["atr"].iloc[-1])
+    hi, lo, cl = d["high"].values, d["low"].values, d["close"].values
+    touch = (hi >= L - tol) & (lo <= L + tol)
+    held = touch & ((cl < L) if kind == "resistance" else (cl > L))
+    return int(touch.sum()), int(held.sum()), int((touch & ~held).sum())
+
+
+def _trend_slope(d):
+    t, s = _htf_trend(d)
+    return int(t), round(float(s), 2)
+
+
+def _round_htf(pair, rnd, raw15):
+    L, kind = rnd["level"], rnd["kind"]
+    sgn = 1 if rnd["dir"] == "BUY" else -1
+    m5 = _round_htf_bars(pair, "5min", ROUND_HTF_M5_BARS, ttl=300)
+    m15w = _round_htf_bars(pair, "15min", ROUND_HTF_M15_BARS, ttl=900)
+    out = {}
+    out["htf_m5_touch"], out["htf_m5_held"], out["htf_m5_broken"] = _level_history(m5, L, kind)
+    out["htf_m15_touch"], out["htf_m15_held"], out["htf_m15_broken"] = _level_history(m15w, L, kind)
+    out["htf_t15"], out["htf_s15"] = _trend_slope(_prep(raw15))
+    h1 = None
+    if m15w is not None and len(m15w) >= 240:
+        h1 = m15w.set_index(pd.to_datetime(m15w["dt_utc"], utc=True)).resample("60min", label="left", closed="left").agg(
+            {"open": "first", "high": "max", "low": "min", "close": "last", "dt_utc": "count"})
+        h1 = h1[h1["dt_utc"] == 4].drop(columns="dt_utc").reset_index().rename(columns={"index": "dt_utc"})
+    out["htf_t60"], out["htf_s60"] = _trend_slope(_prep(h1)) if h1 is not None and len(h1) >= 60 else (0, 0.0)
+    strong = lambda t, s: t == -sgn and abs(s) >= ROUND_HTF_STRONG_SLOPE
+    against = strong(out["htf_t15"], out["htf_s15"]) or strong(out["htf_t60"], out["htf_s60"])
+    held_ok = any((h or 0) >= ROUND_HTF_MIN_HELD and (h or 0) > (b or 0)        # держал чаще, чем пробивали
+                  for h, b in ((out["htf_m5_held"], out["htf_m5_broken"]), (out["htf_m15_held"], out["htf_m15_broken"])))
+    broken_more = (out["htf_m15_broken"] or 0) > (out["htf_m15_held"] or 0)
+    rebound = rnd["why"] in ("ROUND_FAKEOUT", "ROUND_REJECT", "ROUND_FADE")
+    out["htf_against"] = bool(against)
+    out["htf_block"] = bool(against or (rebound and broken_more))   # отбой от уровня, который неделю чаще пробивали
+    rs = []
+    if against:
+        rs.append("ROUND_HTF_AGAINST")
+    if held_ok:
+        rs.append("ROUND_HTF_HELD")
+    elif rebound and broken_more:
+        rs.append("ROUND_HTF_BROKEN")
+    out["reasons"] = rs
+    return out
+
+
 def _round_note(rnd, direction):
     """Причины для Telegram и колонки CSV: что говорит нулевой уровень про сигнал direction."""
     cols = dict.fromkeys(("round_dir", "round_why", "round_agree", "round_score", "round_level",
                           "round_kind", "round_tests", "round_zeros", "round_imp", "round_sig_atr",
-                          "round_streak", "round_fading", "round_strong"))
+                          "round_streak", "round_fading", "round_strong") + _ROUND_HTF_COLS)
     if not rnd or direction not in ("BUY", "SELL"):
         return [], cols
     agree = rnd["dir"] == direction
@@ -320,6 +414,9 @@ def _round_note(rnd, direction):
                 round_imp=rnd["imp"], round_sig_atr=rnd["sig_atr"], round_streak=rnd["streak"],
                 round_fading=rnd["fading"], round_strong=rnd["strong"])
     rs = [rnd["why"] if agree else "ROUND_AGAINST"]
+    htf = rnd.get("htf") or {}
+    cols.update({k: htf.get(k[6:]) for k in _ROUND_HTF_COLS})          # round_htf_* → ключи без «round_»
+    rs += htf.get("reasons", [])
     if rnd["strong"]:
         rs.append("ROUND_IMPULSE")
     elif rnd["fading"]:
@@ -415,6 +512,11 @@ def analyze_pair_every_candle(pair):
     res = _decide(pair, raw1, raw5, raw15, now=now, enforce_fresh=True)
     rnd = (_round_signal(_prep(raw1)) if (ROUND_ENABLED or ROUND_ONLY) and res.get("bar_close") is not None
            else None)
+    if rnd and ROUND_HTF_ENABLED:                                   # история уровня и тренд старших ТФ
+        try:
+            rnd["htf"] = _round_htf(pair, rnd, raw15)
+        except Exception as e:
+            print(f"⚠️ уровни на старших ТФ ({pair}):", e)
     res["round"] = rnd
     live_px, live_ts = globals().get("_po_live_price", lambda p: (None, None))(pair)   # текущая цена из потока
     res["entry_live"] = live_px
@@ -512,6 +614,9 @@ def analyze_pair_every_candle(pair):
     filt_why = {"QUANT": "QUANT_FILTERED", "ROUND": "NO_ROUND_LEVEL"}.get(tag, "FORCED_FILTERED")
     if passes and ROUND_BLOCK_AGAINST and rnd and not rcols["round_agree"]:
         passes, filt_why = False, "ROUND_BLOCKED"
+    if (passes and ROUND_HTF_MODE == "filter" and tag == "ROUND" and rnd
+            and (rnd.get("htf") or {}).get("htf_block")):
+        passes, filt_why = False, "ROUND_HTF_BLOCKED"
     drift = _entry_drift_atr(res, direction, live_px)            # поздний вход
     late = LATE_ENTRY_MAX_ATR is not None and drift is not None and drift > LATE_ENTRY_MAX_ATR
     if passes and late:
