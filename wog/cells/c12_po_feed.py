@@ -47,7 +47,7 @@ _PO_DIR = os.path.dirname(LOG_FILE)                      # папка TradeBot_l
 os.makedirs(os.path.join(_PO_DIR, "candles"), exist_ok=True)
 TV_DELAY = 0.0
 
-_PO_FEED_VERSION = 14   # 14: исправление времени свечей (сдвиг сервера +2 ч), бывший PATCH PO TIME
+_PO_FEED_VERSION = 15   # 15: потоки пар открываются параллельно (13.12); 14: исправление времени свечей (сдвиг сервера +2 ч)
 _PO_SSID_FILE = os.path.join(_PO_DIR, ".po_ssid.json")    # SSID из /ssid (переживает перезапуск Colab)
 
 
@@ -161,6 +161,7 @@ class _POFeed:
         self.client, self.store, self.tasks, self.errors = None, {}, {}, {}
         self.last_use, self.fail_until, self.pay = {}, {}, ({}, 0.0)
         self.arch, self.saved, self.alock, self.snap = {}, {}, threading.Lock(), {}
+        self.slock = threading.Lock()                            # 13.12: выбор/открытие потока — по одному (лимит потоков)
         self.checked, self.bad = {}, set()                     # сверка нового потока с history()
         self.frows = {}                                          # сколько свечей в файле архива
         self.nupd, self.first = {}, {}                           # номер ответа потока; первый ответ — для сверки
@@ -374,15 +375,21 @@ class _POFeed:
         task, st = self.tasks.get(asset), self.store.get(asset)
         stale = st is not None and time.time() - st[0] > 180
         if task is None or task.done() or stale:
-            self._close(asset)
-            active = [a for a, t in self.tasks.items() if not t.done()]
-            if len(active) >= PO_MAX_STREAMS:                    # лимит: закрываем самый давно не нужный поток
-                idle = sorted(active, key=lambda a: self.last_use.get(a, 0))[0]
-                if time.time() - self.last_use.get(idle, 0) < 120:
-                    return self._snapshot(asset)                 # все потоки заняты: разовый снимок через history()
-                self._close(idle)
-            self.tasks[asset] = self._run(self._spawn(asset), 10)
-            self.errors.pop(asset, None)
+            busy = False
+            with getattr(self, "slock", self.alock):             # пары открывают потоки по очереди, ждут ответа — параллельно
+                self._close(asset)
+                active = [a for a, t in self.tasks.items() if not t.done()]
+                if len(active) >= PO_MAX_STREAMS:                # лимит: закрываем самый давно не нужный поток
+                    idle = sorted(active, key=lambda a: self.last_use.get(a, 0))[0]
+                    if time.time() - self.last_use.get(idle, 0) < 120:
+                        busy = True
+                    else:
+                        self._close(idle)
+                if not busy:
+                    self.tasks[asset] = self._run(self._spawn(asset), 10)
+                    self.errors.pop(asset, None)
+            if busy:
+                return self._snapshot(asset)                     # все потоки заняты: разовый снимок через history()
             wait_until = time.time() + (PO_TIMEOUT if st is None else 15)
             while asset not in self.store and asset not in self.errors and time.time() < wait_until:
                 time.sleep(0.2)
