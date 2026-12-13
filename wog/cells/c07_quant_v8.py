@@ -95,7 +95,9 @@ _LEVEL_FEATURES = ["rnd_up", "rnd_dn", "rnd10_up", "rnd10_dn", "lv_up", "lv_up_n
 _STAT_FEATURES = ["ac1_30", "ac1_60", "ac2_60", "vr5_60", "rz1", "z5", "rng_z", "anom10",
                   "skew60", "kurt60", "tail60", "up60"]
 _M30_FEATURES = ["t30", "s30", "rsi30", "d30_ema21", "pos30"]       # M30 (из M15): тренд, наклон, RSI, отрыв от EMA21, позиция
-QUANT_FEATURES = FEATURE_NAMES + _LEVEL_FEATURES + _STAT_FEATURES + _M30_FEATURES   # квант-модель; Learning Engine и память — FEATURE_NAMES
+_SETUP_EXTRA = ["BREAKOUT_FADE", "IMPULSE_FADE"]   # 13.12: сетапы, которых не было в признаках (только в квант-модели)
+QUANT_FEATURES = (FEATURE_NAMES + _LEVEL_FEATURES + _STAT_FEATURES + _M30_FEATURES
+                  + ["sp_" + n for n in _SETUP_EXTRA])   # квант-модель; Learning Engine и память — FEATURE_NAMES
 
 
 # ------------------------- УРОВНИ: КРУГЛЫЕ И НЕСКОЛЬКО S/R ------------
@@ -301,8 +303,9 @@ def _features(raw1, raw5, raw15):
         f.update(t30=0.0, s30=0.0, rsi30=0.0, d30_ema21=0.0, pos30=0.0)
     f.update(_level_features(d1, d5, d15, atr))
     f.update(_stat_features(d1, atr))
-    ctx = {"d1": d1, "d5": d5, "d15": d15, "t5": t5, "t15": t15, "s15": s15}
-    for name in _SETUP_ORDER:                      # очки всех 7 сетапов, со знаком (BUY +, SELL −)
+    t1, s1 = _htf_trend(d1)                        # 13.12: без t1 сетап RANGE падал с ошибкой и признак всегда был 0
+    ctx = {"d1": d1, "d5": d5, "d15": d15, "t1": t1, "s1": s1, "t5": t5, "t15": t15, "s15": s15}
+    for name in _SETUP_ORDER + _SETUP_EXTRA:       # очки сетапов, со знаком (BUY +, SELL −)
         try:
             r = _SETUP_FUNCS[name](ctx)
         except Exception:
@@ -400,9 +403,9 @@ def fit_and_report(data, horizon=None, save=True, verbose=True, market="REAL"):
             print("Модель НЕ сохранена и НЕ включена: проверку не прошла (QUANT_SAVE_ONLY_IF_PASS = True). "
                   "Прежняя модель, если была, осталась без изменений.")
     rep["saved"] = bool(save)
-    trva = pd.concat([tr, va])
-    final = _calibrate(clone(cands[best_name]).fit(X(trva), trva["y"]),    # для live: обучение на 80%,
-                       X(te), te["y"].values)                             # калибровка на последних 20%
+    # 13.12: сохраняется ровно та модель, чья точность в отчёте (обучение 60%, калибровка 20%, тест 20%).
+    # Раньше она переобучалась на 80% и калибровалась на тестовых 20% — сохранённая модель на чистых данных не проверялась.
+    final = model
     if save:
         path = _model_path(market, horizon)                              # свой файл на рынок и горизонт
         os.makedirs(os.path.dirname(path), exist_ok=True)
