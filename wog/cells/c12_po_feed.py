@@ -29,6 +29,7 @@ PO_MAX_STREAMS   = 8        # пар у автосканера (живых по�
 PO_ARCHIVE_EVERY = 30       # сбор архива по всем парам раз в N минут (история PO ~5,5 ч, так что без потерь)
 PO_ARCHIVE_ROWS  = 200000   # предел архива на пару: ~70 суток M1, ~5,5 МБ; старые свечи удаляются
 PO_TIMEOUT       = 60       # сколько ждать первый ответ Pocket Option, сек
+PO_REVERIFY_SEC  = 300      # пара с расхождением потока и history сверяется не чаще раза в N секунд (13.12)
 PO_PAYOUT_TTL    = 30       # как часто обновлять выплаты, сек
 PO_ADMIN_IDS     = {SIGNAL_CHAT_ID}   # кому можно /ssid и /po и кому приходят уведомления о связи
 PO_ALERT_AFTER   = 6        # уведомить, если данных от Pocket Option нет N минут
@@ -311,7 +312,10 @@ class _POFeed:
         return _po_fix("history", list(await self._call(name, asset, 60) or []))[0]
 
     def refresh_archive(self, asset):
-        return self._archive(asset, self._run(self._history(asset), 120))
+        rows = self._run(self._history(asset), 120)
+        if asset in getattr(self, "hist_wrong", ()):             # 13.12: history этой пары сдвинута — в архив не пишем
+            return 0
+        return self._archive(asset, rows)
 
     def _collector(self):
         """Фон: раз в PO_ARCHIVE_EVERY минут пополняет архив по всем парам бота через history()."""
@@ -432,7 +436,11 @@ class _POFeed:
                 mark("снимок history (свежей нет)", t)
                 return snap
         task = self.tasks.get(asset)
-        if st is not None and (self.checked.get(asset) is not task or asset in self.bad):
+        vt = getattr(self, "vtime", None)
+        if vt is None:
+            vt = self.vtime = {}
+        recheck = asset in self.bad and time.time() - vt.get(asset, 0) >= PO_REVERIFY_SEC
+        if st is not None and (self.checked.get(asset) is not task or recheck):
             t = time.time()
             end = time.time() + 6                                # новый поток: ждём второй ответ (первый бывает неверным)
             while self.nupd.get(asset, 0) < 2 and time.time() < end and asset in self.store:
@@ -440,6 +448,7 @@ class _POFeed:
             st = self.store.get(asset) or st
             t = mark("второй ответ" if self.nupd.get(asset, 0) >= 2 else "второй ответ (не дождались)", t)
             self.checked[asset] = task                           # и один раз сверяем цены с history()
+            vt[asset] = time.time()
             if asset in self.bad:                                # цены уже расходились: сверка до ответа, как раньше
                 snap = self._verify(asset, st)
                 mark("сверка с history", t)
@@ -486,7 +495,7 @@ class _POFeed:
         """Сравнивает последние закрытия потока и history(). Если они расходятся больше 3 ATR,
         берёт тот источник, чьё закрытие ближе к текущей цене, и пишет случай в po_price_check.log."""
         try:
-            snap = self._snapshot(asset)
+            snap = self._snapshot(asset, archive=False)
         except Exception:
             return None
         cl = lambda rows: {int(pd.to_numeric(r.get("time", r.get("timestamp")))): float(r["close"])
@@ -497,17 +506,23 @@ class _POFeed:
         common = sorted(set(a) & set(b))[-5:]
         rng = [float(r["high"]) - float(r["low"]) for r in snap[1][-30:] if isinstance(r, dict) and "high" in r]
         atr = sum(rng) / len(rng) if rng else 0.0
+        hw = getattr(self, "hist_wrong", None)
+        if hw is None:
+            hw = self.hist_wrong = set()
         if not common or atr <= 0:
             self.bad.discard(asset)
+            hw.discard(asset)
             return None
         diff = max(abs(a[t] - b[t]) for t in common)
         if diff <= 3 * atr:
             self.bad.discard(asset)
+            hw.discard(asset)
             return None
         self.bad.add(asset)
         f = st[2] if isinstance(st[2], dict) else None
         now_px = float(f["close"]) if f and f.get("close") is not None else None
         use_hist = now_px is not None and abs(b[common[-1]] - now_px) < abs(a[common[-1]] - now_px)
+        (hw.discard if use_hist else hw.add)(asset)              # 13.12: неверная history не пишется в архив
         try:
             with open(os.path.join(_PO_DIR, "po_price_check.log"), "a", encoding="utf-8") as fh:
                 fh.write(json.dumps({"utc": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()), "asset": asset,
@@ -582,12 +597,14 @@ class _POFeed:
         need = (now // 60) * 60 - 60 - (60 if now % 60 < 3 else 0)
         return max(ts) >= need
 
-    def _snapshot(self, asset):
-        """Свечи без живого потока (когда все потоки заняты): history(), кэш до конца текущей минуты."""
+    def _snapshot(self, asset, archive=True):
+        """Свечи без живого потока (когда все потоки заняты): history(), кэш до конца текущей минуты.
+        archive=False — для сверки: её history ещё не проверена и в архив не пишется."""
         ts, rows = self.snap.get(asset, (0, None))
         if rows is None or int(ts // 60) != int(time.time() // 60):
             rows = self._run(self._history(asset), 120)
-            self._archive(asset, rows)
+            if archive and asset not in getattr(self, "hist_wrong", ()):
+                self._archive(asset, rows)
             ts = time.time()
             self.snap[asset] = (ts, rows)
         return (ts, rows, None)
