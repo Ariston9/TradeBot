@@ -18,7 +18,8 @@ import pandas as pd
 from datetime import datetime, timezone
 
 # ---------------------------- НАСТРОЙКИ -------------------------------
-SCAN_EVERY_MIN = 4      # автосканер раз в N минут (по закрытию свечи M1); 2 — каждую свечу
+SCAN_EVERY_MIN = 4      # автосканер раз в N минут (по закрытию свечи M1); 1 — каждую свечу
+SCAN_DIGEST_WAIT_SEC = 8    # сколько ждать все пары, чтобы прислать сигналы одним дайджестом; опоздавшие — отдельно
 SIGNAL_MODE = "EVERY_CANDLE"      # "EVERY_CANDLE" или "STRICT"
 EVERY_CANDLE_PAIRS = ["EUR/USD", "EUR/CHF", "GBP/USD", "USD/JPY", "USD/CHF", "USD/CAD",
               "AUD/USD", "AUD/CAD", "AUD/CHF", "EUR/JPY", "GBP/JPY", "GBP/CHF", "GBP/AUD",
@@ -226,7 +227,8 @@ def _autoscan_pairs():
 
 
 async def autoscan_loop():
-    print(f"🔁 Авто-сканер v7.2 ({SIGNAL_MODE}): каждую минуту после закрытия M1-свечи. Включение: /autoscan_on")
+    print(f"🔁 Авто-сканер v7.2 ({SIGNAL_MODE}): " + ("каждую минуту" if SCAN_EVERY_MIN == 1 else f"раз в {SCAN_EVERY_MIN} мин")
+          + " после закрытия M1-свечи. Включение: /autoscan_on")
     while True:
         if not AUTO_SCAN_ENABLED:
             await asyncio.sleep(1)
@@ -236,13 +238,28 @@ async def autoscan_loop():
             continue
         try:
             if SIGNAL_MODE == "EVERY_CANDLE":
-                async def _scan_one(pair):                       # пары параллельно: каждая ждёт свою точку входа S5
+                async def _scan_one(pair):                       # пары параллельно
                     res, err = await analyze_pair_for_user(SIGNAL_CHAT_ID, pair)
                     if err:
                         print(f"[{pair}] {err}")
-                    elif res and res["dir"] in ("BUY", "SELL"):
-                        await bot.send_message(SIGNAL_CHAT_ID, _format_digest([res]), parse_mode="Markdown")
-                await asyncio.gather(*(_scan_one(p) for p in _autoscan_pairs()), return_exceptions=True)
+                        return None
+                    return res if res and res["dir"] in ("BUY", "SELL") else None
+
+                # 13.12: один дайджест на свечу (правило проекта). Раньше каждая пара шла отдельным сообщением.
+                tasks = [asyncio.create_task(_scan_one(p)) for p in _autoscan_pairs()]
+                if tasks:
+                    done, pending = await asyncio.wait(tasks, timeout=SCAN_DIGEST_WAIT_SEC)
+                    rows = [t.result() for t in done if not t.cancelled() and t.exception() is None and t.result()]
+                    if rows:
+                        await bot.send_message(SIGNAL_CHAT_ID, _format_digest(rows), parse_mode="Markdown")
+                    for t in asyncio.as_completed(pending):      # опоздавшие пары — сразу, как будут готовы
+                        try:
+                            r = await t
+                        except Exception as e:
+                            print("❌ AUTOSCAN:", e)
+                            continue
+                        if r:
+                            await bot.send_message(SIGNAL_CHAT_ID, _format_digest([r]), parse_mode="Markdown")
             else:
                 async def _scan_one(pair):
                     res, err = await analyze_pair_for_user(SIGNAL_CHAT_ID, pair)

@@ -14,6 +14,7 @@
 #   2. Претендент должен быть лучше монетки: z > QG_MIN_Z на экзамене.
 #   3. И значимо лучше прежней модели на тех же свечах (тест Макнемара, p < QG_P).
 #   Если прежней модели нет — достаточно пункта 2.
+#   4. (13.12) И нижняя граница точности на тесте выше безубыточности 54,1% (QUANT_SAVE_ONLY_IF_PASS из c07).
 # Прежняя модель при замене сохраняется как …pkl.prev1, отклонённый претендент — как …pkl.candidate.
 # Все решения пишутся в PO/quant_guard_log.csv. Сводка: print(quant_guard_report()).
 # Поставить новую модель в обход защиты: QUANT_FORCE_SAVE = True (на одно обучение).
@@ -151,13 +152,16 @@ def fit_and_report(data, horizon=None, save=True, verbose=True, market="REAL"):
             print("ВЕРДИКТ: 🟡 преимущество над монеткой есть, но безубыточность (≈54%) не доказана.")
         else:
             print("ВЕРДИКТ: ❌ преимущество не доказано. Сигналы C торговать нельзя — только информация.")
-    trva = pd.concat([tr, va])
-    final = _calibrate(clone(cands[best_name]).fit(X(trva), trva["y"]),    # для live: обучение на 80%,
-                       X(te), te["y"].values)                             # калибровка на последних 20%
+    # 13.12: сохраняется ровно та модель, которая сдавала тест и экзамен защиты (обучение 60%, калибровка 20%).
+    # Раньше ставилась другая — переобученная на 80% и откалиброванная на тестовых 20%, на чистых данных не проверенная.
+    final = model
     if save:
         path = _model_path(market, horizon)                              # свой файл на рынок и горизонт
         os.makedirs(os.path.dirname(path), exist_ok=True)
         ok, why, cmp_ = _qg_decide(path, model, te, rep)
+        if ok and globals().get("QUANT_SAVE_ONLY_IF_PASS", True) and not (QUANT_FORCE_SAVE or not QUANT_GUARD) and lo <= 54.1:
+            ok, why = False, (f"нижняя граница точности на тесте {lo:.1f}% не выше безубыточности 54,1% "
+                              f"(QUANT_SAVE_ONLY_IF_PASS)")
         rep["guard"] = {"promoted": ok, "why": why, **cmp_}
         _qg_log(market, horizon, ok, why, cmp_, rep)
         payload = {"model": final, "features": QUANT_FEATURES, "horizon": horizon,

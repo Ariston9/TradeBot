@@ -52,8 +52,10 @@ import os
 from typing import Optional, Dict, Any, List, Tuple
 
 def _outcome(df):
-    """Итог сигнала для статистики: s5_result (вход по цене из Telegram) → result_live → result."""
-    out = (df["result"] if "result" in df.columns else pd.Series("", index=df.index)).astype(str).str.strip().str.upper()
+    """Итог сигнала для статистики — только по живой цене: s5_result (вход по точке S5) → result_live.
+    13.12: исход по закрытию свечей (result) больше не подставляется — правило проекта «только result_live».
+    Раньше так фактически и работало: одноимённая функция из API панели (c16) заменяла эту."""
+    out = pd.Series("", index=df.index, dtype=object)
     for col in ("result_live", "s5_result"):                      # s5_result проверяется последним — у него приоритет
         if col in df.columns:
             v = df[col].astype(str).str.strip().str.upper()
@@ -271,7 +273,8 @@ async def on_refresh(cb: types.CallbackQuery):
     user = cb.from_user.id
     pair = SESS.get(user,{}).get("pair")
     if not pair:
-        await cb.answer("Сначала выбери пару", show_alert=True)
+        await _safe_edit(cb.message, f"{panel_text_header()}\n\nСначала выбери пару.",
+                         reply_markup=kb_main(None), parse_mode="Markdown")   # cb.answer уже был вызван выше
         return
 
     upd = datetime.now(timezone.utc).strftime("%H:%M UTC")
@@ -285,6 +288,13 @@ async def on_refresh(cb: types.CallbackQuery):
     if err:
         await _safe_edit(cb.message,
             f"{panel_text_header()}\n\n❌ {err}",
+            reply_markup=kb_main(pair),
+            parse_mode="Markdown"
+        )
+        return
+    if not res:                                           # 13.12: раньше здесь падало с TypeError
+        await _safe_edit(cb.message,
+            f"{panel_text_header()}\n\n⚪ Сигнал не найден или условия не выполнены для {pair}.",
             reply_markup=kb_main(pair),
             parse_mode="Markdown"
         )
