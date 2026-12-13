@@ -21,6 +21,8 @@
 
 import json
 import math
+import os
+import threading
 import numpy as np
 import pandas as pd
 from datetime import datetime, timezone
@@ -401,6 +403,136 @@ def _round_htf(pair, rnd, raw15):
     return out
 
 
+# ====================== НОВЫЕ СЦЕНАРИИ НУЛЕВЫХ УРОВНЕЙ (13.12.2026) ======================
+# МАГНИТ — цена в 0,5–2 ATR от уровня и за 3 свечи прошла к нему ≥ 0,5 ATR → ставка, что дойдёт (к уровню).
+# РЕТЕСТ — за последние 10 минут закрытие перешло уровень, цена вернулась к нему (≤ 0,15 ATR) и свеча
+#          оттолкнулась → по направлению пробоя.
+# СЖАТИЕ — 5 свечей в диапазоне ≤ 1,5 ATR вплотную к уровню (≤ 0,3 ATR), закрытий за уровнем нет → в сторону пробоя.
+# КОРИДОР — цена в нижних 20% промежутка между двумя «00» → вверх к верхнему, в верхних 20% → вниз к нижнему.
+# Проверка на архиве 13.12 (OTC 16 пар и 8 реальных, подбор/проверка/тест, вход на 1 мин позже): все четыре ≈50%
+# (лучшие на тесте OTC: сжатие 52,1%, коридор 50,8%, ретест 49,4%, магнит 47,9%), безубыточность 54,1% не достигнута.
+# Поэтому по умолчанию — только журнал round_extra.csv (в Telegram не идёт). Итог вживую: print(round_extra_report()).
+ROUND_EXTRA_MODE = "journal"    # "off" — не считать; "journal" — только журнал; "signal" — в режиме ROUND_ONLY,
+                                # если классического сценария у уровня нет, сигнал даёт первый из новых
+ROUND_EXTRA_SCENARIOS = ["ROUND_RETEST", "ROUND_SQUEEZE", "ROUND_MAGNET", "ROUND_CORRIDOR"]   # порядок = приоритет
+ROUND_MAGNET_MIN_ATR, ROUND_MAGNET_MAX_ATR, ROUND_MAGNET_APPROACH_ATR = 0.5, 2.0, 0.5
+ROUND_RETEST_MAX_MIN, ROUND_RETEST_TOL_ATR = 10, 0.15
+ROUND_SQUEEZE_BARS, ROUND_SQUEEZE_RANGE_ATR, ROUND_SQUEEZE_GAP_ATR = 5, 1.5, 0.3
+ROUND_CORRIDOR_EDGE = 0.2
+ROUND_EXTRA_LOG = os.path.join(os.path.dirname(LOG_FILE), "round_extra.csv")
+_ROUND_EXTRA_LAST = {}
+_ROUND_EXTRA_LOCK = threading.Lock()
+
+REASON_TRANSLATE_RU.update({
+    "ROUND_MAGNET": "Нулевой уровень: магнит — цена идёт к уровню",
+    "ROUND_RETEST": "Нулевой уровень: ретест — уровень пробит, цена вернулась к нему и оттолкнулась",
+    "ROUND_SQUEEZE": "Нулевой уровень: сжатие — узкий диапазон вплотную к уровню, ждём пробой",
+    "ROUND_CORRIDOR": "Нулевой уровень: коридор — цена у границы между двумя уровнями, ход к другой",
+})
+
+
+def _round_extra(d1):
+    """Новые сценарии по закрытым свечам M1 (после _prep). Список [{"dir","why","level"}] в порядке приоритета."""
+    n = max(ROUND_RETEST_MAX_MIN + 2, ROUND_SQUEEZE_BARS + 1, 5)
+    if len(d1) < n + 20:
+        return []
+    atr = float(d1["atr"].iloc[-2])
+    if not atr > 0:
+        return []
+    o, h, l, cl = (d1[k].values.astype(float) for k in ("open", "high", "low", "close"))
+    c = cl[-1]
+    step = 10.0 ** -min(_price_digits(cl), ROUND_MAX_DIGITS) * 100            # уровни «00»
+    up, dn = math.ceil(c / step - 1e-9) * step, math.floor(c / step + 1e-9) * step
+    found = {}
+    # магнит
+    d_up, d_dn = (up - c) / atr, (c - dn) / atr
+    toward, dist, lv = (1, d_up, up) if d_up <= d_dn else (-1, d_dn, dn)
+    if ROUND_MAGNET_MIN_ATR <= dist <= ROUND_MAGNET_MAX_ATR and (c - cl[-4]) / atr * toward >= ROUND_MAGNET_APPROACH_ATR:
+        found["ROUND_MAGNET"] = (toward, lv)
+    # ретест
+    for side in (1, -1):
+        L = dn if side == 1 else up
+        was_other = any((cl[-1 - k] - L) * side < 0 for k in range(2, ROUND_RETEST_MAX_MIN + 1))
+        touch = (l[-1] - L) <= ROUND_RETEST_TOL_ATR * atr if side == 1 else (L - h[-1]) <= ROUND_RETEST_TOL_ATR * atr
+        if was_other and touch and (c - L) * side > 0 and (c - o[-1]) * side > 0:
+            found.setdefault("ROUND_RETEST", (side, L))
+    # сжатие
+    k = ROUND_SQUEEZE_BARS
+    hh, ll, cmax, cmin = h[-k:].max(), l[-k:].min(), cl[-k:].max(), cl[-k:].min()
+    if hh - ll <= ROUND_SQUEEZE_RANGE_ATR * atr:
+        if cmax < up and up - hh <= ROUND_SQUEEZE_GAP_ATR * atr:
+            found["ROUND_SQUEEZE"] = (1, up)
+        elif cmin > dn and ll - dn <= ROUND_SQUEEZE_GAP_ATR * atr:
+            found["ROUND_SQUEEZE"] = (-1, dn)
+    # коридор
+    pos = (c - dn) / step
+    if pos <= ROUND_CORRIDOR_EDGE:
+        found["ROUND_CORRIDOR"] = (1, up)
+    elif pos >= 1 - ROUND_CORRIDOR_EDGE:
+        found["ROUND_CORRIDOR"] = (-1, dn)
+    return [{"dir": "BUY" if found[w][0] > 0 else "SELL", "why": w, "level": float(found[w][1])}
+            for w in ROUND_EXTRA_SCENARIOS if w in found]
+
+
+def _round_extra_journal(pair, bar_close, rx, price):
+    """Пишет в round_extra.csv только первую свечу каждой серии (как проверялось на архиве)."""
+    rows = []
+    for x in rx:
+        key = (pair, x["why"])
+        last = _ROUND_EXTRA_LAST.get(key)
+        _ROUND_EXTRA_LAST[key] = (bar_close, x["dir"])
+        if last and last[1] == x["dir"] and bar_close - last[0] <= pd.Timedelta(minutes=1):
+            continue
+        rows.append({"timestamp_utc": bar_close.isoformat(), "pair": pair, "scenario": x["why"],
+                     "direction": x["dir"], "level": x["level"], "price": price})
+    if not rows:
+        return
+    with _ROUND_EXTRA_LOCK:
+        head = not os.path.exists(ROUND_EXTRA_LOG)
+        pd.DataFrame(rows).to_csv(ROUND_EXTRA_LOG, mode="a", header=head, index=False)
+
+
+def round_extra_report(expiries=(1, 2, 3, 5), days=None):
+    """print(round_extra_report()) — новые сценарии уровней по журналу и архиву свечей PO.
+    «вход позже» = цена через минуту после закрытия сигнальной свечи (как реальный вход с задержкой)."""
+    try:
+        j = pd.read_csv(ROUND_EXTRA_LOG)
+    except Exception:
+        return "Журнал новых сценариев пока пуст."
+    j["ts"] = pd.to_datetime(j["timestamp_utc"], utc=True).dt.tz_localize(None)
+    if days:
+        j = j[j["ts"] >= j["ts"].max() - pd.Timedelta(days=days)]
+    res = []
+    for pair, g in j.groupby("pair"):
+        arch = PO._arch_get(TV_MAP[pair][0]) if pair in TV_MAP else None
+        if arch is None or arch.empty:
+            continue
+        close = arch["close"]
+        close = close[~close.index.duplicated(keep="last")]
+        sg = np.where(g["direction"] == "BUY", 1, -1)
+        for e in expiries:
+            for late in (0, 1):                      # метка свечи = её начало: закрытие сигнальной = ts − 1 мин
+                p0 = close.reindex(g["ts"] - pd.Timedelta(minutes=1 - late)).values
+                p1 = close.reindex(g["ts"] - pd.Timedelta(minutes=1 - late - e)).values
+                mv = np.sign(p1 - p0) * sg
+                ok = np.isfinite(mv) & (mv != 0)
+                for sc, mk, m in zip(g["scenario"].values[ok], ["OTC" if pair.endswith(" OTC") else "REAL"] * ok.sum(), mv[ok]):
+                    res.append((sc, mk, e, late, m > 0))
+    if not res:
+        return f"В журнале {len(j)} записей, но исходов ещё нет (нужен архив свечей после сигнала)."
+    r = pd.DataFrame(res, columns=["scenario", "market", "exp", "late", "win"])
+    out = [f"Новые сценарии уровней: {len(j)} записей в журнале. Безубыточность: 54,1% при 85%, 52,1% при 92%."]
+    for (sc, mk), g in r.groupby(["scenario", "market"]):
+        parts = []
+        for e in expiries:
+            x = g[(g["exp"] == e) & (g["late"] == 1)]
+            if len(x):
+                w = int(x["win"].sum()); lo, hi = _ci(w, len(x))
+                parts.append(f"{e}м {w / len(x) * 100:.1f}% (n={len(x)}, ДИ {lo:.0f}–{hi:.0f})")
+        out.append(f"{REASON_TRANSLATE_RU.get(sc, sc).split(':')[-1].split('—')[0].strip()} [{mk}], вход позже: " + "; ".join(parts))
+    return "\n".join(out)
+
+
 def _round_note(rnd, direction):
     """Причины для Telegram и колонки CSV: что говорит нулевой уровень про сигнал direction."""
     cols = dict.fromkeys(("round_dir", "round_why", "round_agree", "round_score", "round_level",
@@ -517,7 +649,17 @@ def analyze_pair_every_candle(pair):
             rnd["htf"] = _round_htf(pair, rnd, raw15)
         except Exception as e:
             print(f"⚠️ уровни на старших ТФ ({pair}):", e)
+    rx = []
+    if ROUND_EXTRA_MODE != "off" and res.get("bar_close") is not None:      # новые сценарии уровней
+        try:
+            d1x = _prep(raw1)
+            rx = _round_extra(d1x)
+            if rx:
+                _round_extra_journal(pair, res["bar_close"], rx, float(d1x["close"].iloc[-1]))
+        except Exception as e:
+            print(f"⚠️ новые сценарии уровней ({pair}):", e)
     res["round"] = rnd
+    res["round_extra"] = rx
     live_px, live_ts = globals().get("_po_live_price", lambda p: (None, None))(pair)   # текущая цена из потока
     res["entry_live"] = live_px
     _track = globals().get("_po_track_live", lambda *a: None)
@@ -588,6 +730,8 @@ def analyze_pair_every_candle(pair):
     if ROUND_ONLY:                                                 # сигнал только от нулевого уровня
         if rnd:
             direction, lean, passes, tag, why = rnd["dir"], rnd["score"], True, "ROUND", rnd["why"]
+        elif ROUND_EXTRA_MODE == "signal" and rx:                  # новый сценарий, если классического нет
+            direction, lean, passes, tag, why = rx[0]["dir"], None, True, "ROUND", rx[0]["why"]
         else:
             direction, lean, passes, tag, why = None, None, False, "ROUND", "NO_ROUND_LEVEL"
     elif p_up is not None:
@@ -611,6 +755,7 @@ def analyze_pair_every_candle(pair):
                   and (not globals().get("FORCED_ALIGN_M30", False) or t30 != -sgn))
         tag, why = "FORCED", "FORCED_LEAN"
     rn, rcols = _round_note(rnd, direction)
+    rcols["round_extra"] = ",".join(x["why"] for x in rx) or None   # какие новые сценарии были на этой свече
     filt_why = {"QUANT": "QUANT_FILTERED", "ROUND": "NO_ROUND_LEVEL"}.get(tag, "FORCED_FILTERED")
     if passes and ROUND_BLOCK_AGAINST and rnd and not rcols["round_agree"]:
         passes, filt_why = False, "ROUND_BLOCKED"
@@ -626,7 +771,7 @@ def analyze_pair_every_candle(pair):
     if passes:
         res.update(dir=direction,
                    expiry=_c_expiry(tag),
-                   setup=tag, reasons=([] if tag == "ROUND" else [why]) + rn + warns)
+                   setup=tag, reasons=([] if (tag == "ROUND" and rnd) else [why]) + rn + warns)
     else:
         res.update(dir="NONE", expiry=None, setup=None, reasons=[filt_why])
 
