@@ -42,12 +42,16 @@ def _fetch_hist(pair, interval, n):
     if pair not in TV_MAP:
         return None, {"error": f"Пара {pair} не найдена в TV_MAP"}
     sym, ex = TV_MAP[pair]
-    with TV_LOCK:
+    t0 = time.monotonic()
+    with _data_lock(pair):                       # 13.12: очередь своей пары, а не общая на все
+        t1 = time.monotonic()
         try:
             df = tv.get_hist(symbol=sym, exchange=ex, interval=INTERVAL_MAP[interval], n_bars=n)
             time.sleep(TV_DELAY)
         except Exception as e:
             return None, {"error": str(e)}
+        finally:
+            _fetch_note(pair, interval, n, t1 - t0, time.monotonic() - t1)
     if df is None or df.empty:
         return None, {"error": "Пустой ответ от TradingView"}
     df = df.reset_index()
