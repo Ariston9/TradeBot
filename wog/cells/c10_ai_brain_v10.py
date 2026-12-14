@@ -324,58 +324,7 @@ REASON_TRANSLATE_RU.update({
     "ROUND_AGAINST": "⚠️ Против нулевого уровня: у уровня ожидается движение в другую сторону",
     "ROUND_IMPULSE": "Сильный импульс к уровню",
     "ROUND_FADING": "Импульс к уровню затухает",
-    "ROUND_FAKEOUT_MB": "Нулевой уровень: ложный пробой за несколько свечей — цена проколола уровень и вернулась",
 })
-
-
-# ====================== ЛОЖНЫЙ ПРОБОЙ ЗА НЕСКОЛЬКО СВЕЧЕЙ (14.12.2026) ======================
-# Обычный ROUND_FAKEOUT видит только прокол и возврат на одной (сигнальной) свече. Этот вариант ловит случаи,
-# когда цена 1..ROUND_FAKEOUT_BARS−1 свечей закрывалась за уровнем, а сигнальная свеча закрылась обратно —
-# туда, где цена была до пробоя. Сигнал один раз, на свече возврата; этот разбор идёт раньше обычного.
-# Проверка на архиве 14.12 (OTC 23 пары, 05–14.12; реальные 8 пар, 31.08–11.12; уровни «00» и «000»;
-# возврат за 2/3/5 свечей; экспирации 1–5 мин): везде 49–50%, как и у ложного пробоя на одной свече.
-# Включено по решению владельца для живой проверки: в CSV у таких сигналов round_why = ROUND_FAKEOUT_MB.
-ROUND_FAKEOUT_BARS = 3          # 1 = выключено (только ложный пробой на сигнальной свече); 2–5 — окно поиска прокола
-
-
-def _round_fakeout_mb(d1):
-    """Ложный пробой нулевого уровня с возвратом за несколько свечей: цена была по одну сторону уровня,
-    1..ROUND_FAKEOUT_BARS−1 свечей закрывалась за ним, и сигнальная свеча закрылась обратно.
-    Срабатывает один раз — на свече возврата. Формат ответа — как у _round_signal."""
-    K = int(ROUND_FAKEOUT_BARS)
-    if K < 2 or len(d1) < max(ROUND_LOOK + 25, K + 30):
-        return None
-    atr = float(d1["atr"].iloc[-2])
-    cl = d1["close"].values.astype(float)
-    if not atr > 0 or cl[-1] < ROUND_MIN_PRICE:
-        return None
-    unit = 10.0 ** -min(_price_digits(cl), ROUND_MAX_DIGITS)
-    for z in (4, 3, 2):                                           # сначала сильные уровни
-        step = unit * 10 ** z
-        for side in (1, -1):                                      # 1: пробой вверх и возврат вниз → SELL
-            L = (math.floor(cl[-2] / step + 1e-9) if side == 1 else math.ceil(cl[-2] / step - 1e-9)) * step
-            beyond = (cl[-2] - L) * side > 0                      # предыдущая свеча закрылась за уровнем
-            back = (cl[-1] - L) * side < 0                        # сигнальная закрылась обратно
-            before = [(cl[-1 - j] - L) * side < 0 for j in range(2, K + 1)]   # где была цена до пробоя
-            if beyond and back and any(before):
-                k0 = before.index(True)                           # сколько свечей цена держалась за уровнем
-                if all((cl[-2 - j] - L) * side > 0 for j in range(k0)):
-                    return {"dir": "SELL" if side == 1 else "BUY", "why": "ROUND_FAKEOUT_MB",
-                            "score": 3 + ROUND_STRONG_BONUS.get(z, 0), "level": round(L, 10),
-                            "kind": "resistance" if side == 1 else "support", "tests": 0, "zeros": z, "imp": 0.0,
-                            "sig_atr": round(float((d1["high"].iloc[-1] - d1["low"].iloc[-1]) / atr), 2),
-                            "streak": int(k0 + 1), "fading": False, "strong": False}
-    return None
-
-
-_round_signal_1bar = _round_signal
-
-
-def _round_signal(d1):
-    """Сначала ложный пробой за несколько свечей (иначе возврат за уровень читается как «пробой поддержки»),
-    потом обычный разбор уровня."""
-    r = _round_fakeout_mb(d1) if ROUND_FAKEOUT_BARS > 1 else None
-    return r if r is not None else _round_signal_1bar(d1)
 
 
 # ====================== НУЛЕВЫЕ УРОВНИ НА СТАРШИХ ТАЙМФРЕЙМАХ (13.12.2026) ======================
@@ -498,10 +447,6 @@ ROUND_MAGNET_MIN_ATR, ROUND_MAGNET_MAX_ATR, ROUND_MAGNET_APPROACH_ATR = 0.5, 2.0
 ROUND_RETEST_MAX_MIN, ROUND_RETEST_TOL_ATR = 10, 0.15
 ROUND_SQUEEZE_BARS, ROUND_SQUEEZE_RANGE_ATR, ROUND_SQUEEZE_GAP_ATR = 5, 1.5, 0.3
 ROUND_CORRIDOR_EDGE = 0.2
-# Коридор как добавка к FORCED (режим перевеса индикаторов, ROUND_ONLY = False). Нужен ROUND_EXTRA_MODE ≠ "off"
-# и "ROUND_CORRIDOR" в ROUND_EXTRA_SCENARIOS. На архиве коридор ≈50,8% (не подтверждён) — включено для живой проверки.
-ROUND_CORRIDOR_FORCED = True    # True — коридор добавляет очки к перевесу FORCED; False — только запись в журнал
-ROUND_CORRIDOR_WEIGHT = 2       # сколько очков перевеса даёт коридор в свою сторону (перевес обычно 1–13)
 ROUND_EXTRA_LOG = os.path.join(os.path.dirname(LOG_FILE), "round_extra.csv")
 _ROUND_EXTRA_LAST = {}
 _ROUND_EXTRA_LOCK = threading.Lock()
@@ -511,7 +456,6 @@ REASON_TRANSLATE_RU.update({
     "ROUND_RETEST": "Нулевой уровень: ретест — уровень пробит, цена вернулась к нему и оттолкнулась",
     "ROUND_SQUEEZE": "Нулевой уровень: сжатие — узкий диапазон вплотную к уровню, ждём пробой",
     "ROUND_CORRIDOR": "Нулевой уровень: коридор — цена у границы между двумя уровнями, ход к другой",
-    "ROUND_CORRIDOR_AGAINST": "⚠️ Против коридора: цена у границы коридора, ожидается ход в другую сторону",
 })
 
 
@@ -831,12 +775,6 @@ def analyze_pair_every_candle(pair):
             if s != 0:
                 direction = "BUY" if s > 0 else "SELL"
             lean = int(round(abs(s)))
-        cor = next((x for x in rx if x["why"] == "ROUND_CORRIDOR"), None) if ROUND_CORRIDOR_FORCED else None
-        if cor:                                                  # коридор между «00» — ещё одна добавка к перевесу
-            s = (lean if direction == "BUY" else -lean) + ROUND_CORRIDOR_WEIGHT * (1 if cor["dir"] == "BUY" else -1)
-            if s != 0:
-                direction = "BUY" if s > 0 else "SELL"
-            lean = int(round(abs(s)))
         sgn, t5, t15 = (1 if direction == "BUY" else -1), res["trend_m5"], res["trend_m15"]
         t30 = res.get("trend_m30", 0)
         passes = (lean >= FORCED_MIN_LEAN
@@ -847,10 +785,6 @@ def analyze_pair_every_candle(pair):
         tag, why = "FORCED", "FORCED_LEAN"
     rn, rcols = _round_note(rnd, direction)
     rcols["round_extra"] = ",".join(x["why"] for x in rx) or None   # какие новые сценарии были на этой свече
-    cor = next((x for x in rx if x["why"] == "ROUND_CORRIDOR"), None)
-    rcols["corridor_agree"] = (cor["dir"] == direction) if (cor and direction) else None   # коридор за/против сигнала
-    if cor and direction and tag == "FORCED" and ROUND_CORRIDOR_FORCED:
-        rn = rn + ["ROUND_CORRIDOR" if rcols["corridor_agree"] else "ROUND_CORRIDOR_AGAINST"]
     filt_why = {"QUANT": "QUANT_FILTERED", "ROUND": "NO_ROUND_LEVEL"}.get(tag, "FORCED_FILTERED")
     if passes and ROUND_BLOCK_AGAINST and rnd and not rcols["round_agree"]:
         passes, filt_why = False, "ROUND_BLOCKED"
