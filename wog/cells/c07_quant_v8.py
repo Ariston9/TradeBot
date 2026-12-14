@@ -65,9 +65,8 @@ def _fetch_hist(pair, interval, n):
 QUANT_HORIZON  = 2          # на сколько минут вперёд предсказываем (1 = следующая свеча)
 QUANT_MIN_CONF = 0.50       # 0.50 = показывать всегда. Выше (напр. 0.53) = слабые прогнозы скрываются (QUANT_OFF)
 TRAIN_PAIRS    = ["EUR/USD", "GBP/USD", "USD/JPY", "USD/CHF", "USD/CAD",
-              "AUD/USD", "AUD/CAD", "AUD/CHF", "EUR/JPY", "GBP/JPY", "GBP/CHF", "GBP/AUD",
-              "EUR/GBP", "AUD/JPY", "CAD/JPY", "CAD/CHF", "CHF/JPY"]
-TRAIN_BARS     = 200000       # свечей M1 на пару из архива Pocket Option (~10 торговых дней)
+              "AUD/USD", "AUD/CAD", "AUD/CHF", "EUR/JPY", "GBP/JPY", "GBP/CHF", "GBP/AUD"] # "EUR/GBP", "AUD/JPY", "CAD/JPY", "CAD/CHF", "CHF/JPY"
+TRAIN_BARS     = 100000       # свечей M1 на пару из архива Pocket Option (~10 торговых дней)
 TRAIN_STEP     = 4          # брать каждую 4-ю свечу (быстрее; точность не страдает)
 QUANT_SAVE_ONLY_IF_PASS = True   # сохранять и включать модель, только если нижняя граница точности на тесте > 54,1%
 MODEL_PATH     = os.path.join(os.path.dirname(LOG_FILE), f"quant_model_h{QUANT_HORIZON}.pkl")
@@ -501,7 +500,7 @@ load_quant_model("OTC")
 
 
 # ------------------------- ПРОГНОЗ НА НЕСКОЛЬКО ЭКСПИРАЦИЙ -------------
-QUANT_HORIZONS = [2, 3, 5, 7]      # экспирации, на которые обучаются модели; прогнозы пишутся в CSV (qp_1m, qp_2m, ...)
+QUANT_HORIZONS = [1, 2, 3, 5, 7]      # экспирации, на которые обучаются модели; прогнозы пишутся в CSV (qp_1m, qp_2m, ...)
 _QUANT_H = {}                      # {("otc"/"obj", экспирация): модель}
 
 
