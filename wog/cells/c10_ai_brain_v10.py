@@ -131,6 +131,7 @@ LATE_ENTRY_MAX_ATR = None      # 0.2 None = выключить фильтр (о�
 REASON_TRANSLATE_RU["LATE_ENTRY"] = "Цена уже ушла в сторону сделки — поздний вход, сигнал пропущен"
 REASON_TRANSLATE_RU["FORCED_FILTERED"] = "Сигнал против тренда M5/M15 — отсеян фильтром тренда"
 REASON_TRANSLATE_RU["ROUND_BLOCKED"] = "Сигнал против нулевого уровня — отсеян блоком уровня"
+REASON_TRANSLATE_RU["ROUND_FLIPPED"] = "🔄 Направление развёрнуто по нулевому уровню (индикаторы показывали в другую сторону)"
 REASON_TRANSLATE_RU["NO_ROUND_LEVEL"] = "Режим «только уровни»: у цены нет нулевого уровня с ясным сценарием"
 
 # ====================== РЕЖИМ «ТОЛЬКО НУЛЕВЫЕ УРОВНИ» ======================
@@ -186,6 +187,7 @@ ROUND_MIN_PRICE  = 0.01    # котировки дешевле (KES/USD, YER/USD
 ROUND_ENABLED    = True    # учитывать нулевые уровни
 ROUND_WEIGHT     = 1      # вес очков уровня в перевесе индикаторов (перевес обычно 1–13, очки уровня 3–7)
 ROUND_BLOCK_AGAINST = False  # True = не давать C-сигнал (квант / перевес) против уровня; сейчас только отметка
+ROUND_FLIP_AGAINST  = False  # True = если C-сигнал против уровня — выдать направление уровня (важнее блока)
 ROUND_ZONE_ATR   = 1.0     # уровень в работе, если до него ближе 1 ATR или сигнальная свеча его коснулась
 ROUND_TOL_ATR    = 0.15    # «касание» = подход к уровню ближе 0.15 ATR
 ROUND_LOOK       = 15      # сколько прошлых свечей M1 разбирать у уровня
@@ -845,7 +847,14 @@ def analyze_pair_every_candle(pair):
                        or (t15 != -sgn and t5 != -sgn and (t15 == sgn or t5 == sgn)))
                   and (not globals().get("FORCED_ALIGN_M30", False) or t30 != -sgn))
         tag, why = "FORCED", "FORCED_LEAN"
+    flipped = bool(ROUND_FLIP_AGAINST and tag in ("FORCED", "QUANT") and rnd and direction
+                   and rnd["dir"] != direction)
+    if flipped:                                                  # против уровня → берём направление уровня
+        direction = rnd["dir"]
     rn, rcols = _round_note(rnd, direction)
+    rcols["round_flipped"] = flipped
+    if flipped:
+        rn = ["ROUND_FLIPPED"] + rn
     rcols["round_extra"] = ",".join(x["why"] for x in rx) or None   # какие новые сценарии были на этой свече
     cor = next((x for x in rx if x["why"] == "ROUND_CORRIDOR"), None)
     rcols["corridor_agree"] = (cor["dir"] == direction) if (cor and direction) else None   # коридор за/против сигнала
