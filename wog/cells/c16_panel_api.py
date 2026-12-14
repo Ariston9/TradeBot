@@ -147,10 +147,44 @@ _PANEL_CACHE = {}
 TRACK_LAST, TRACK_DAYS, TRACK_DAY_MIN, TRACK_MIN_N, TRACK_TTL = 300, 5, 10, 30, 180
 _TRACK_CACHE = {"t": 0.0, "df": None}
 
+# Архив журнала: старые signals_v7.csv, перенесённые в папку signals_archive рядом с журналом
+# (любые *.csv). Точность/уверенность/стабильность и вкладка «Статистика» считают и по ним,
+# поэтому перенос журнала в архив статистику не обнуляет. Лента сигналов — только текущий файл.
+SIGNALS_ARCHIVE_DIR = os.path.join(os.path.dirname(LOG_FILE), "signals_archive")
+_ARCH_CACHE = {"key": None, "df": None}
+_LOG_KEY = ["timestamp_utc", "pair", "direction", "expiry_min", "setup"]
+
+
+def _read_log_all():
+    """Текущий журнал + архив без повторов (одна и та же сделка берётся из текущего файла)."""
+    cur = _read_log()
+    try:
+        files = sorted(os.path.join(SIGNALS_ARCHIVE_DIR, f) for f in os.listdir(SIGNALS_ARCHIVE_DIR)
+                       if f.lower().endswith(".csv"))
+    except FileNotFoundError:
+        files = []
+    if not files:
+        return cur
+    key = tuple((f, os.path.getmtime(f)) for f in files)
+    if _ARCH_CACHE["key"] != key:                              # архив перечитывается, только если файлы изменились
+        parts = []
+        for f in files:
+            try:
+                parts.append(pd.read_csv(f, dtype={"result": "string"}))
+            except Exception as e:
+                print(f"⚠️ архив журнала {os.path.basename(f)}: {type(e).__name__}")
+        _ARCH_CACHE.update(key=key, df=pd.concat(parts, ignore_index=True) if parts else None)
+    arch = _ARCH_CACHE["df"]
+    if arch is None or arch.empty:
+        return cur
+    d = pd.concat([arch, cur], ignore_index=True)
+    k = [c for c in _LOG_KEY if c in d.columns]
+    return d.drop_duplicates(subset=k, keep="last").reset_index(drop=True) if k else d
+
 
 def _track_log():
     if _TRACK_CACHE["df"] is None or time.time() - _TRACK_CACHE["t"] > TRACK_TTL:
-        d = _read_log()
+        d = _read_log_all()
         d["_o"] = _panel_outcome(d).str.upper()
         d = d[d["_o"].isin(["WIN", "LOSE"]) & d["direction"].isin(["BUY", "SELL"])].copy()
         d["_t"] = pd.to_datetime(d["timestamp_utc"], utc=True, errors="coerce")
@@ -268,7 +302,7 @@ def _stats_rows(d, col):
 
 async def _h_stats(request):
     days = int(request.query.get("days", 7))
-    df = await asyncio.to_thread(_read_log)
+    df = await asyncio.to_thread(_read_log_all)
     if df.empty:
         return _ok({"days": days, "total": None, "markets": [], "setups": [], "pairs": []})
     df["_o"] = _panel_outcome(df)
