@@ -123,6 +123,7 @@
         <div class="kv"><div class="k">Уверенность</div><div class="v" id="trk-conf">–</div><div class="bar"><i id="trkb-conf"></i><b id="trkm-conf"></b></div></div>
         <div class="kv"><div class="k">Стабильность</div><div class="v" id="trk-stab">–</div><div class="bar"><i id="trkb-stab"></i><b id="trkm-stab"></b></div></div>
       </div>
+      <ul class="reasons" id="sig-reasons"></ul>
       <button class="main" id="btn-signal">Получить сигнал</button>
     </div>
     <div class="card">
@@ -243,7 +244,7 @@ function onPair() {
     onPair.last = p;
     $("sig-dir").textContent = "Нажмите «Получить сигнал»"; $("sig-dir").className = "dir none";
     $("sig-sub").textContent = p.replace(/ OTC$/, " (OTC)");
-    $("sig-grid").style.display = "none"; showTrack(null);
+    $("sig-grid").style.display = "none"; showTrack(null); $("sig-reasons").innerHTML = "";
     if (entryLine && series) { series.removePriceLine(entryLine); entryLine = null; }
   }
   $("chart-title").textContent = "График M1: " + p;
@@ -267,11 +268,12 @@ async function getSignal() {
       $("sig-price").textContent = fmtPrice(s.entry_live ?? s.entry_price);
     }
     showTrack(has ? s.track : null);
+    $("sig-reasons").innerHTML = (s.reasons_ru || []).slice(0, 5).map(r => `<li>${esc(r)}</li>`).join("");
     if (has && s.pair === chartPair) markEntry(s);
   } catch (e) {
     $("sig-dir").textContent = "Ошибка"; $("sig-dir").className = "dir none";
     $("sig-sub").innerHTML = `<span class="err">${esc(e.message)}</span>`;
-    $("sig-grid").style.display = "none"; showTrack(null);
+    $("sig-grid").style.display = "none"; showTrack(null); $("sig-reasons").innerHTML = "";
   } finally {
     btn.disabled = false; btn.textContent = "Получить сигнал";
   }
