@@ -215,9 +215,9 @@ def panel_text_analysis(pair, direction, prob, expiry, updated_str, price=None, 
             text += f"⭐ Качество сетапа: *{g}* (рейтинг {prob:.0f}/100)\n"
         text += f"⏱ Экспирация: {expiry} мин\n"
         if live is not None:
-            text += f"💵 Цена входа: {live:.5f} (текущая)\n"
+            text += f"💵 Цена входа: {_fmt_px(live)} (текущая)\n"
         elif price is not None:
-            text += f"💵 Цена входа: {price:.5f} (закрытие сигнальной свечи)\n"
+            text += f"💵 Цена входа: {_fmt_px(price)} (закрытие сигнальной свечи)\n"
         text += "⚡ Входить сразу — сигнал живёт около минуты\n"
     else:
         text += "Ожидание ⚪\n⏳ Входа сейчас нет\n"
@@ -283,8 +283,8 @@ async def autoscan_loop():
                         await bot.send_message(SIGNAL_CHAT_ID, (
                             f"📡 *Авто-сигнал*\nПара: {pair}\nНаправление: *{res['dir']}*\n"
                             f"Экспирация: *{res['expiry']}* мин\nКачество: *{_grade(res['prob'])}* ({res['prob']:.0f}/100)\n"
-                            + (f"Цена входа: {res['entry_live']:.5f} (текущая)\n" if res.get("entry_live") is not None
-                               else f"Цена входа: {res['entry_price']:.5f}\n") +
+                            + (f"Цена входа: {_fmt_px(res['entry_live'])} (текущая)\n" if res.get("entry_live") is not None
+                               else f"Цена входа: {_fmt_px(res['entry_price'])}\n") +
                             f"⚡ Свеча закрылась {res['age_sec']:.0f} сек назад — входить сразу\n"
                             + "\n".join(f"• {w}" for w in why)), parse_mode="Markdown")
                 await asyncio.gather(*(_scan_one(p) for p in _autoscan_pairs()), return_exceptions=True)

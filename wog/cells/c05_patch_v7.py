@@ -66,6 +66,23 @@ def _err_text(err):
     return err.get("error", str(err)) if isinstance(err, dict) else str(err)
 
 
+def _fmt_px(x):
+    """Цена с нужным числом знаков (14.12): 156.123, 1.08512, 0.63450, 0.000017215 (LBP/USD).
+    Раньше везде было 5 знаков после запятой — у LBP/USD цена 0.0000172 показывалась как 0.00002."""
+    try:
+        x = float(x)
+    except (TypeError, ValueError):
+        return str(x)
+    a = abs(x)
+    if not math.isfinite(a) or a == 0 or 1 <= a < 100:
+        d = 5
+    elif a >= 100:
+        d = 3
+    else:
+        d = max(5, 4 - math.floor(math.log10(a)))           # ≥ 5 значащих цифр
+    return f"{x:.{d}f}"
+
+
 def _data_lock(pair):
     """13.12: у Pocket Option — своя очередь на каждую пару (ожидание потока одной пары не держит другие).
     У TradingView — одна общая TV_LOCK, как раньше."""
