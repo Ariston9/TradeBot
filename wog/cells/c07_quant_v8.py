@@ -644,7 +644,7 @@ def _digest_line(res):
     g = res.get("grade") or _grade(res["prob"])
     mark = "⭐" if g in ("A", "B") else "▫️"
     px = res.get("entry_live") if res.get("entry_live") is not None else res["entry_price"]
-    line = f"{mark} {res['pair']}: {arrow} {g} • {res['expiry']} мин • вход {px:.5f}"
+    line = f"{mark} {res['pair']}: {arrow} {g} • {res['expiry']} мин • вход {_fmt_px(px)}"
     if res.get("model_conf"):
         md = res.get("model_dir")
         if g in ("A", "B") and md:                      # у A/B показываем, согласна ли модель с направлением
