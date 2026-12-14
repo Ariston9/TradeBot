@@ -498,6 +498,10 @@ ROUND_MAGNET_MIN_ATR, ROUND_MAGNET_MAX_ATR, ROUND_MAGNET_APPROACH_ATR = 0.5, 2.0
 ROUND_RETEST_MAX_MIN, ROUND_RETEST_TOL_ATR = 10, 0.15
 ROUND_SQUEEZE_BARS, ROUND_SQUEEZE_RANGE_ATR, ROUND_SQUEEZE_GAP_ATR = 5, 1.5, 0.3
 ROUND_CORRIDOR_EDGE = 0.2
+# Коридор как добавка к FORCED (режим перевеса индикаторов, ROUND_ONLY = False). Нужен ROUND_EXTRA_MODE ≠ "off"
+# и "ROUND_CORRIDOR" в ROUND_EXTRA_SCENARIOS. На архиве коридор ≈50,8% (не подтверждён) — включено для живой проверки.
+ROUND_CORRIDOR_FORCED = True    # True — коридор добавляет очки к перевесу FORCED; False — только запись в журнал
+ROUND_CORRIDOR_WEIGHT = 2       # сколько очков перевеса даёт коридор в свою сторону (перевес обычно 1–13)
 ROUND_EXTRA_LOG = os.path.join(os.path.dirname(LOG_FILE), "round_extra.csv")
 _ROUND_EXTRA_LAST = {}
 _ROUND_EXTRA_LOCK = threading.Lock()
@@ -507,6 +511,7 @@ REASON_TRANSLATE_RU.update({
     "ROUND_RETEST": "Нулевой уровень: ретест — уровень пробит, цена вернулась к нему и оттолкнулась",
     "ROUND_SQUEEZE": "Нулевой уровень: сжатие — узкий диапазон вплотную к уровню, ждём пробой",
     "ROUND_CORRIDOR": "Нулевой уровень: коридор — цена у границы между двумя уровнями, ход к другой",
+    "ROUND_CORRIDOR_AGAINST": "⚠️ Против коридора: цена у границы коридора, ожидается ход в другую сторону",
 })
 
 
@@ -826,6 +831,12 @@ def analyze_pair_every_candle(pair):
             if s != 0:
                 direction = "BUY" if s > 0 else "SELL"
             lean = int(round(abs(s)))
+        cor = next((x for x in rx if x["why"] == "ROUND_CORRIDOR"), None) if ROUND_CORRIDOR_FORCED else None
+        if cor:                                                  # коридор между «00» — ещё одна добавка к перевесу
+            s = (lean if direction == "BUY" else -lean) + ROUND_CORRIDOR_WEIGHT * (1 if cor["dir"] == "BUY" else -1)
+            if s != 0:
+                direction = "BUY" if s > 0 else "SELL"
+            lean = int(round(abs(s)))
         sgn, t5, t15 = (1 if direction == "BUY" else -1), res["trend_m5"], res["trend_m15"]
         t30 = res.get("trend_m30", 0)
         passes = (lean >= FORCED_MIN_LEAN
@@ -836,6 +847,10 @@ def analyze_pair_every_candle(pair):
         tag, why = "FORCED", "FORCED_LEAN"
     rn, rcols = _round_note(rnd, direction)
     rcols["round_extra"] = ",".join(x["why"] for x in rx) or None   # какие новые сценарии были на этой свече
+    cor = next((x for x in rx if x["why"] == "ROUND_CORRIDOR"), None)
+    rcols["corridor_agree"] = (cor["dir"] == direction) if (cor and direction) else None   # коридор за/против сигнала
+    if cor and direction and tag == "FORCED" and ROUND_CORRIDOR_FORCED:
+        rn = rn + ["ROUND_CORRIDOR" if rcols["corridor_agree"] else "ROUND_CORRIDOR_AGAINST"]
     filt_why = {"QUANT": "QUANT_FILTERED", "ROUND": "NO_ROUND_LEVEL"}.get(tag, "FORCED_FILTERED")
     if passes and ROUND_BLOCK_AGAINST and rnd and not rcols["round_agree"]:
         passes, filt_why = False, "ROUND_BLOCKED"
