@@ -299,18 +299,33 @@ def learning_engine_train(force=False, verbose=True):
               "accuracy": acc, "baseline": baseline, "logloss": ll,
               "trained_at": datetime.now(timezone.utc).isoformat()}
 
-    old_report = _LEARNING_STATE.get("report") or {}
-    old_acc = float(old_report.get("accuracy", -1))
     if acc < baseline + LEARNING_MIN_EDGE:
         _LEARNING_STATE["last_train_count"] = n
         if verbose:
             print(f"🟡 Кандидат отклонён: accuracy={acc:.3f}, baseline={baseline:.3f}. Активная модель не изменена.")
         return {"status": "rejected", **report}
-    if _LEARNING_STATE.get("model") is not None and acc + 0.005 < old_acc:
-        _LEARNING_STATE["last_train_count"] = n
-        if verbose:
-            print("🟡 Кандидат хуже текущей модели на контрольной выборке. Не активирован.")
-        return {"status": "not_promoted", **report}
+    old_model = _LEARNING_STATE.get("model")
+    if old_model is not None:
+        # Сравнение на ОДНИХ И ТЕХ ЖЕ сделках: только контрольные сделки после обучения прежней модели
+        # (она обучалась на всех данных до своего trained_at и эти сделки уже видела).
+        old_feats = _LEARNING_STATE.get("features") or list(LEARNING_FEATURES)
+        t_old = (_LEARNING_STATE.get("report") or {}).get("trained_at")
+        ex = test[test["dt"] > pd.to_datetime(t_old, utc=True)] if t_old else test.iloc[0:0]
+        if len(ex) < LEARNING_HOLDOUT_MIN or any(f not in ex.columns for f in old_feats):
+            _LEARNING_STATE["last_train_count"] = n
+            if verbose:
+                print(f"🟡 Кандидат прошёл порог ({acc:.3f} > {baseline:.3f}), но честно сравнить с текущей моделью нельзя: "
+                      f"новых контрольных сделок после её обучения {len(ex)} (нужно {LEARNING_HOLDOUT_MIN}). Не активирован.")
+            return {"status": "not_comparable", "fresh_holdout": len(ex), **report}
+        yex = ex["y"].to_numpy()
+        acc_new = float(((candidate.predict_proba(ex[LEARNING_FEATURES].to_numpy())[:, 1] >= 0.5).astype(int) == yex).mean())
+        acc_old = float(((old_model.predict_proba(ex[old_feats].to_numpy())[:, 1] >= 0.5).astype(int) == yex).mean())
+        report.update(cmp_n=len(ex), cmp_new=acc_new, cmp_old=acc_old)
+        if acc_new + 0.005 < acc_old:
+            _LEARNING_STATE["last_train_count"] = n
+            if verbose:
+                print(f"🟡 Кандидат хуже текущей модели на тех же {len(ex)} сделках: {acc_new:.3f} против {acc_old:.3f}. Не активирован.")
+            return {"status": "not_promoted", **report}
 
     candidate.fit(data[LEARNING_FEATURES].to_numpy(), data["y"].to_numpy())
     payload = {"model": candidate, "features": list(LEARNING_FEATURES), "report": report}
