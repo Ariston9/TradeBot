@@ -5,7 +5,7 @@
 import os, glob, shutil
 import numpy as np, pandas as pd
 
-DRY_RUN   = True   # True — только показать, что будет исправлено; False — исправить файлы
+DRY_RUN   = False   # True — только показать, что будет исправлено; False — исправить файлы
 STEP_ATR  = 4       # ступенька = разрыв между закрытием свечи и открытием следующей больше 4 средних диапазонов
 
 CANDLES = os.path.join(_PO_DIR, "candles")
