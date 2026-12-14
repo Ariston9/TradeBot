@@ -394,9 +394,9 @@ ROUND_HTF_TOL_ATR   = 0.1      # касание = бар подошёл к ур�
 ROUND_HTF_MIN_HELD  = 2        # «уровень работал» = удержал цену не меньше 2 раз и чаще, чем его пробивали
 ROUND_HTF_STRONG_SLOPE = 0.3   # «сильный тренд» = тренд есть и наклон EMA21 за 5 баров ≥ 0.3 ATR
 # Что отсеивается в режиме "filter" (каждое условие отдельно):
-ROUND_HTF_BLOCK_AGAINST = True   # сигнал против сильного тренда M15/H1
-ROUND_HTF_BLOCK_BROKEN  = True   # отбой от уровня, который на M15 за неделю чаще пробивали, чем он держал
-ROUND_HTF_REQUIRE_HELD  = False  # отбой — только от уровня, который чаще удерживал цену (M5 за день или M15 за неделю);
+ROUND_HTF_BLOCK_AGAINST = False  # сигнал против сильного тренда M15/H1
+ROUND_HTF_BLOCK_BROKEN  = False   # отбой от уровня, который на M15 за неделю чаще пробивали, чем он держал
+ROUND_HTF_REQUIRE_HELD  = True  # отбой — только от уровня, который чаще удерживал цену (M5 за день или M15 за неделю);
                                  # на пробой и поджим не действует: там «держал» — довод против пробоя
 _ROUND_HTF_COLS = ("round_htf_m5_touch", "round_htf_m5_held", "round_htf_m5_broken",
                    "round_htf_m15_touch", "round_htf_m15_held", "round_htf_m15_broken",
