@@ -182,7 +182,10 @@ async function api(path, params = {}) {
   return d;
 }
 
-const fmtPrice = v => v == null ? "–" : (Math.abs(v) >= 100 ? v.toFixed(3) : v.toFixed(5));
+// знаков после запятой по величине цены: 156.123, 1.08512, 0.63450, 0.000017215 (LBP/USD)
+const pxDigits = v => { const a = Math.abs(+v); if (!a || !isFinite(a) || (a >= 1 && a < 100)) return 5;
+  return a >= 100 ? 3 : Math.min(10, Math.max(5, 4 - Math.floor(Math.log10(a)))); };
+const fmtPrice = v => v == null ? "–" : (+v).toFixed(pxDigits(v));
 const hhmm = iso => { const d = new Date(iso); return isNaN(d) ? "–" :
   d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }); };
 
@@ -306,7 +309,7 @@ async function loadCandles() {
     if (pair !== $("pair").value) return;
     if (!d.candles.length) throw new Error("бот не отдал свечи");
     const last = d.candles[d.candles.length - 1][4];
-    const prec = Math.abs(last) >= 100 ? 3 : 5;
+    const prec = pxDigits(last);
     series.applyOptions({ priceFormat: { type: "price", precision: prec, minMove: Math.pow(10, -prec) } });
     series.setData(d.candles.map(c => ({ time: c[0], open: c[1], high: c[2], low: c[3], close: c[4] })));
     if (fresh) chart.timeScale().fitContent();
@@ -332,7 +335,7 @@ function markEntry(s) {
 // ---------- лента ----------
 const hms = iso => { const d = new Date(iso); return isNaN(d) ? "–" :
   d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" }); };
-const fmtP = (v, ref) => v == null ? "–" : (+v).toFixed(Math.abs(ref ?? v) >= 100 ? 3 : 5);
+const fmtP = (v, ref) => v == null ? "–" : (+v).toFixed(pxDigits(ref ?? v));
 
 function feedDetail(r) {
   const pend = r.result === "PENDING" || r.exit == null;
