@@ -89,6 +89,9 @@
   .nav-item.active .nav-icon { opacity: 1; }
   .tab { display: none; } .tab.on { display: block; }
   .err { color: var(--red); font-size: 13px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
+  .grid3 .bar { background: var(--line); margin-top: 6px; height: 3px; border-radius: 2px; }
+  .grid3 .bar i { border-radius: 2px; } .grid3 .bar b { top: -2px; bottom: -2px; }
 </style>
 </head>
 <body>
@@ -114,11 +117,12 @@
       <div class="grid" id="sig-grid" style="display:none">
         <div class="kv"><div class="k">Экспирация</div><div class="v" id="sig-exp">–</div></div>
         <div class="kv"><div class="k">Цена входа</div><div class="v" id="sig-price">–</div></div>
-        <div class="kv"><div class="k">Сетап</div><div class="v" id="sig-setup">–</div></div>
-        <div class="kv"><div class="k">Выплата</div><div class="v" id="sig-pay">–</div></div>
       </div>
-      <ul class="reasons" id="sig-reasons"></ul>
-      <div class="muted small" id="sig-note" style="margin-top:8px"></div>
+      <div class="grid3" id="sig-track" style="display:none">
+        <div class="kv"><div class="k">Точность</div><div class="v" id="trk-acc">–</div><div class="bar"><i id="trkb-acc"></i><b id="trkm-acc"></b></div></div>
+        <div class="kv"><div class="k">Уверенность</div><div class="v" id="trk-conf">–</div><div class="bar"><i id="trkb-conf"></i><b id="trkm-conf"></b></div></div>
+        <div class="kv"><div class="k">Стабильность</div><div class="v" id="trk-stab">–</div><div class="bar"><i id="trkb-stab"></i><b id="trkm-stab"></b></div></div>
+      </div>
       <button class="main" id="btn-signal">Получить сигнал</button>
     </div>
     <div class="card">
@@ -239,7 +243,7 @@ function onPair() {
     onPair.last = p;
     $("sig-dir").textContent = "Нажмите «Получить сигнал»"; $("sig-dir").className = "dir none";
     $("sig-sub").textContent = p.replace(/ OTC$/, " (OTC)");
-    $("sig-grid").style.display = "none"; $("sig-reasons").innerHTML = ""; $("sig-note").textContent = "";
+    $("sig-grid").style.display = "none"; showTrack(null);
     if (entryLine && series) { series.removePriceLine(entryLine); entryLine = null; }
   }
   $("chart-title").textContent = "График M1: " + p;
@@ -261,19 +265,32 @@ async function getSignal() {
     if (has) {
       $("sig-exp").textContent = (s.expiry ?? "–") + " мин";
       $("sig-price").textContent = fmtPrice(s.entry_live ?? s.entry_price);
-      $("sig-setup").textContent = s.setup || "–";
-      $("sig-pay").textContent = s.payout == null ? "–" : Math.round(s.payout) + "%";
     }
-    $("sig-reasons").innerHTML = (s.reasons_ru || []).slice(0, 5).map(r => `<li>${esc(r)}</li>`).join("");
-    $("sig-note").textContent = has ? "Входить сразу: сигнал живёт около минуты. Рейтинг — оценка сетапа, а не вероятность выигрыша." : "";
+    showTrack(has ? s.track : null);
     if (has && s.pair === chartPair) markEntry(s);
   } catch (e) {
     $("sig-dir").textContent = "Ошибка"; $("sig-dir").className = "dir none";
     $("sig-sub").innerHTML = `<span class="err">${esc(e.message)}</span>`;
-    $("sig-grid").style.display = "none"; $("sig-reasons").innerHTML = "";
+    $("sig-grid").style.display = "none"; showTrack(null);
   } finally {
     btn.disabled = false; btn.textContent = "Получить сигнал";
   }
+}
+
+// ---------- точность / уверенность / стабильность похожих сигналов (сетап + рынок + экспирация) ----------
+function showTrack(t) {
+  const box = $("sig-track"), g = t && t.group;
+  if (!g) { box.style.display = "none"; return; }
+  const col = v => v == null ? "" : (v >= 70 ? "#22c55e" : v >= 50 ? "#eab308" : "#ef4444");
+  const set = (k, v, c, mark) => {                     // значение + полоса, как в статистике (жёлтая черта — граница)
+    $("trk-" + k).textContent = v == null ? "–" : v + "%"; $("trk-" + k).style.color = c || "";
+    const i = $("trkb-" + k); i.style.width = (v == null ? 0 : Math.min(100, v)) + "%"; i.style.background = c || "var(--text2)";
+    $("trkm-" + k).style.left = mark + "%";
+  };
+  set("acc", g.accuracy, g.accuracy == null ? "" : (g.accuracy > t.breakeven ? "#22c55e" : "#ef4444"), t.breakeven);
+  set("conf", g.confidence, g.confidence == null ? "" : (g.confidence > t.breakeven ? "#22c55e" : "#ef4444"), t.breakeven);
+  set("stab", g.stability, col(g.stability), 50);
+  box.style.display = "grid";
 }
 
 // ---------- график ----------
