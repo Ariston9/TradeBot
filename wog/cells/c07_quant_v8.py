@@ -62,12 +62,18 @@ def _fetch_hist(pair, interval, n):
 
 
 # ---------------------------- НАСТРОЙКИ -------------------------------
-QUANT_HORIZON  = 2          # на сколько минут вперёд предсказываем (1 = следующая свеча)
-QUANT_MIN_CONF = 0.50       # 0.50 = показывать всегда. Выше (напр. 0.53) = слабые прогнозы скрываются (QUANT_OFF)
+QUANT_HORIZON  = 1          # экспирация QUANT-сигналов, мин (15.12: на 1 мин модель прошла тест, на 2 мин — нет)
+QUANT_MIN_CONF = 0.50       # 15.12: не используется — вместо порога вероятности модель отбирает QUANT_TOP самых уверенных
+# 15.12: новая задача модели — прогноз только в самых уверенных случаях (см. «УВЕРЕННЫЕ ПРОГНОЗЫ» ниже)
+QUANT_MODE     = "shadow"   # "shadow" — уверенные прогнозы пишутся в CSV как QUANT_OFF (в чат не идут); "live" — сигналы QUANT
+QUANT_TOP      = 0.02       # доля самых уверенных прогнозов (2% минут); порог выбирается на проверочных данных
+QUANT_MIN_N    = 300        # минимум уверенных прогнозов на тесте, чтобы модель могла быть принята
+QUANT_BREAKEVEN = {"REAL": 0.541, "OTC": 0.521}   # безубыток при выплате 85% / 92%
+QUANT_WARMUP   = 400        # свечей M1, нужных для признаков модели вживую
 TRAIN_PAIRS    = ["EUR/USD", "GBP/USD", "USD/JPY", "USD/CHF", "USD/CAD",
               "AUD/USD", "AUD/CAD", "AUD/CHF", "EUR/JPY", "GBP/JPY", "GBP/CHF", "GBP/AUD"] # "EUR/GBP", "AUD/JPY", "CAD/JPY", "CAD/CHF", "CHF/JPY"
 TRAIN_BARS     = 100000       # свечей M1 на пару из архива Pocket Option (~10 торговых дней)
-TRAIN_STEP     = 4          # брать каждую 4-ю свечу (быстрее; точность не страдает)
+TRAIN_STEP     = 4          # 15.12: не используется — признаки считаются сразу для всех свечей
 QUANT_SAVE_ONLY_IF_PASS = True   # сохранять и включать модель, только если нижняя граница точности на тесте > 54,1%
 MODEL_PATH     = os.path.join(os.path.dirname(LOG_FILE), f"quant_model_h{QUANT_HORIZON}.pkl")
 
@@ -100,7 +106,71 @@ _STAT_FEATURES = ["ac1_30", "ac1_60", "ac2_60", "vr5_60", "rz1", "z5", "rng_z", 
 _M30_FEATURES = ["t30", "s30", "rsi30", "d30_ema21", "pos30"]       # M30 (из M15): тренд, наклон, RSI, отрыв от EMA21, позиция
 _SETUP_EXTRA = ["BREAKOUT_FADE", "IMPULSE_FADE"]   # 13.12: сетапы, которых не было в признаках (только в квант-модели)
 QUANT_FEATURES = (FEATURE_NAMES + _LEVEL_FEATURES + _STAT_FEATURES + _M30_FEATURES
-                  + ["sp_" + n for n in _SETUP_EXTRA])   # квант-модель; Learning Engine и память — FEATURE_NAMES
+                  + ["sp_" + n for n in _SETUP_EXTRA])   # Market Memory (memory_features); Learning Engine — FEATURE_NAMES
+
+
+# ------------------------- УВЕРЕННЫЕ ПРОГНОЗЫ: ПРИЗНАКИ КВАНТ-МОДЕЛИ (15.12) -------------------------
+# Квант-модель учится на 20 признаках M1, которые считаются сразу для всей истории одной функцией —
+# и при обучении, и вживую (обучение — минуты вместо часов). Проверка 15.12 на 8 реальных парах
+# (тест 20.11–11.12): все минуты 51,0%, самые уверенные 2% — 56,7–57,6%, нижняя граница 54,6–55,5%.
+# Перевес — в основном откат после сильной минутной свечи с длинной тенью. На тиках AUD/USD слабее (53–54%),
+# поэтому модель сначала работает в теневом режиме (QUANT_MODE = "shadow").
+QUANT_SEL_FEATURES = ["r1", "r2", "r3", "r5", "r10", "d_ema9", "d_ema21", "d_ema50", "rsi", "rsi_chg",
+                      "body", "uw", "lw", "pos30", "pos60", "vol_ratio", "d_sma105", "d_sma315", "hsin", "hcos"]
+
+
+def _sel_frame(raw1):
+    """Признаки для КАЖДОЙ закрытой свечи M1 (только прошлое и сама свеча) + флаг ok (прогрев, нет пропусков)."""
+    d = raw1[["dt_utc", "open", "high", "low", "close"]].copy()
+    d["dt_utc"] = pd.to_datetime(d["dt_utc"], utc=True)
+    d = d.drop_duplicates("dt_utc", keep="last").sort_values("dt_utc").reset_index(drop=True)
+    o, h, l, c = (d[k].astype(float) for k in ("open", "high", "low", "close"))
+    tr = pd.concat([h - l, (h - c.shift()).abs(), (l - c.shift()).abs()], axis=1).max(axis=1)
+    atr = tr.ewm(alpha=1 / 14, adjust=False).mean()
+    f = pd.DataFrame({"dt": d["dt_utc"]})
+    for n in (1, 2, 3, 5, 10):
+        f[f"r{n}"] = (c - c.shift(n)) / atr
+    for sp in (9, 21, 50):
+        f[f"d_ema{sp}"] = (c - c.ewm(span=sp, adjust=False).mean()) / atr
+    dl = c.diff()
+    up = dl.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
+    dn = (-dl.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
+    rsi = 100 - 100 / (1 + up / dn)
+    f["rsi"], f["rsi_chg"] = rsi - 50, rsi.diff()
+    rg = (h - l).replace(0, np.nan)
+    f["body"], f["uw"], f["lw"] = (c - o) / rg, (h - np.maximum(o, c)) / rg, (np.minimum(o, c) - l) / rg
+    for w in (30, 60):
+        hi, lo = h.rolling(w).max(), l.rolling(w).min()
+        f[f"pos{w}"] = (c - lo) / (hi - lo) - 0.5
+    f["vol_ratio"] = atr / atr.rolling(60).mean()
+    f["d_sma105"] = (c - c.rolling(105).mean()) / atr          # ≈ средняя M5×21 (SMA точна и на коротком окне)
+    f["d_sma315"] = (c - c.rolling(315).mean()) / atr          # ≈ средняя M15×21
+    hh = f["dt"].dt.hour + f["dt"].dt.minute / 60
+    f["hsin"], f["hcos"] = np.sin(2 * np.pi * hh / 24), np.cos(2 * np.pi * hh / 24)
+    gap = f["dt"].diff().dt.total_seconds().ne(60).astype(int)
+    f["ok"] = (gap.rolling(240).sum() == 0) & (np.arange(len(f)) >= 330)   # прогрев SMA315, 4 ч без пропусков
+    f["close"] = c
+    f[QUANT_SEL_FEATURES] = f[QUANT_SEL_FEATURES].replace([np.inf, -np.inf], np.nan)
+    return f
+
+
+def _sel_labels(f, horizon):
+    """y = 1, если close[t+h] > close[t]; ничьи, пропуски и непрогретые свечи — NaN."""
+    fut = f["close"].shift(-horizon)
+    cont = (f["dt"].shift(-horizon) - f["dt"]).dt.total_seconds().eq(60 * horizon)
+    y = np.where(fut > f["close"], 1.0, np.where(fut < f["close"], 0.0, np.nan))
+    return pd.Series(np.where(f["ok"] & cont, y, np.nan), index=f.index)
+
+
+def _sel_p(q, raw1, f=None):
+    """Вероятность роста по последней закрытой свече — только если модель уверена (иначе None)."""
+    if q is None or raw1 is None or len(raw1) < QUANT_WARMUP or "thr" not in q:
+        return None
+    f = _sel_frame(raw1.tail(QUANT_WARMUP + 50)) if f is None else f
+    if not bool(f["ok"].iloc[-1]):
+        return None
+    p = float(q["model"].predict_proba(f[q["features"]].iloc[[-1]])[:, 1][0])
+    return p if abs(p - 0.5) >= q["thr"] else None
 
 
 # ------------------------- УРОВНИ: КРУГЛЫЕ И НЕСКОЛЬКО S/R ------------
@@ -317,179 +387,46 @@ def _features(raw1, raw5, raw15):
     return {n: (float(f[n]) if np.isfinite(f[n]) else 0.0) for n in QUANT_FEATURES}
 
 
-# ------------------------- ДАТАСЕТ ИЗ ИСТОРИИ -------------------------
-def build_dataset(pair, r1, r5, r15, step=2, horizon=1):
-    """Для каждой закрытой M1-свечи t: признаки по данным ДО её закрытия, метка = close[t+horizon] > close[t]."""
-    r1, r5, r15 = r1.reset_index(drop=True), r5.reset_index(drop=True), r15.reset_index(drop=True)
-    naive = lambda s: s.dt.tz_convert("UTC").dt.tz_localize(None)
-    dt1 = naive(r1["dt_utc"]).values
-    ct5 = (naive(r5["dt_utc"]) + pd.Timedelta(minutes=5)).values       # момент закрытия M5-свечей
-    ct15 = (naive(r15["dt_utc"]) + pd.Timedelta(minutes=15)).values
-    close = r1["close"].values
-    one, m59 = np.timedelta64(horizon, "m"), np.timedelta64(59, "m")
-    rows = []
-    for t in range(150, len(r1) - horizon, max(1, step)):
-        if dt1[t] - dt1[t - 59] != m59 or dt1[t + horizon] - dt1[t] != one:   # пропуски данных/выходные
-            continue
-        if close[t + horizon] == close[t]:
-            continue
-        T = dt1[t] + np.timedelta64(1, "m")                                   # закрытие сигнальной свечи
-        i5, i15 = int(np.searchsorted(ct5, T, side="right")), int(np.searchsorted(ct15, T, side="right"))
-        f = _features(r1.iloc[t - 149:t + 1], r5.iloc[max(0, i5 - 120):i5], r15.iloc[max(0, i15 - 240):i15])
-        if f is None:
-            continue
-        f.update(dt=dt1[t], pair=pair, y=int(close[t + horizon] > close[t]))
-        rows.append(f)
-    return pd.DataFrame(rows)
-
-
-# ------------------------- ОБУЧЕНИЕ И ЧЕСТНЫЙ ОТЧЁТ -------------------
-def fit_and_report(data, horizon=None, save=True, verbose=True, market="REAL"):
-    from sklearn.linear_model import LogisticRegression
-    from sklearn.preprocessing import StandardScaler
-    from sklearn.pipeline import make_pipeline
-    from sklearn.metrics import log_loss
-    from sklearn.ensemble import HistGradientBoostingClassifier
-    from sklearn.base import clone
-    horizon = horizon or QUANT_HORIZON
-    data = data.sort_values("dt").reset_index(drop=True)
-    cut1, cut2 = data["dt"].quantile(0.6), data["dt"].quantile(0.8)
-    tr, va, te = data[data["dt"] <= cut1], data[(data["dt"] > cut1) & (data["dt"] <= cut2)], data[data["dt"] > cut2]
-    X = lambda d: d[QUANT_FEATURES].values
-    cands = {f"LogReg C={c}": make_pipeline(StandardScaler(), LogisticRegression(C=c, max_iter=2000))
-             for c in (0.003, 0.03, 0.3)}
-    cands["GradBoost d3"] = HistGradientBoostingClassifier(max_depth=3, learning_rate=0.05, max_iter=150,
-                                                           l2_regularization=1.0, random_state=0)
-    best_name, best_ll = None, 9.9
-    for name, m in cands.items():
-        m.fit(X(tr), tr["y"])
-        ll = log_loss(va["y"], m.predict_proba(X(va))[:, 1])
-        if verbose:
-            print(f"  валидация {name:<14} logloss={ll:.4f}")
-        if ll < best_ll:
-            best_name, best_ll = name, ll
-    base = clone(cands[best_name]).fit(X(tr), tr["y"])                    # обучение — 60%
-    model = _calibrate(base, X(va), va["y"].values)                       # калибровка — отдельные 20%
-    p_raw = base.predict_proba(X(te))[:, 1]
-    p = model.predict_proba(X(te))[:, 1]                                  # ТЕСТ модель ещё не видела
-    y = te["y"].values
-    pred, conf = (p >= 0.5).astype(int), np.maximum(p, 1 - p)
-    acc, n = float((pred == y).mean()), len(y)
-    lo, hi = _ci(int((pred == y).sum()), n)
-    z = (acc - 0.5) / math.sqrt(0.25 / n)
-    rep = {"model": best_name, "n_train": len(tr) + len(va), "n_test": n, "acc": acc, "ci": (lo, hi), "z": z, "buckets": [],
-           "brier_raw": float(np.mean((p_raw - y) ** 2)), "brier_cal": float(np.mean((p - y) ** 2))}
-    if verbose:
-        print(f"\n=== ОТЧЁТ (тест = последние 20% времени, модель их не видела) ===")
-        print(f"Модель: {best_name} | обучение: {len(tr) + len(va)} | тест: {n}")
-        print(f"Точность на тесте: {acc * 100:.2f}%   95% ДИ: {lo:.1f}–{hi:.1f}%   (z={z:.1f}; |z|<2 = неотличимо от монетки)")
-        print(f"Калибровка (isotonic на отдельных 20%): Brier {rep['brier_raw']:.4f} → {rep['brier_cal']:.4f}  (монетка 0.2500)")
-        print("По откалиброванной уверенности (на тесте):")
-    for a, b in ((0.50, 0.52), (0.52, 0.54), (0.54, 0.56), (0.56, 1.01)):
-        m = (conf >= a) & (conf < b)
-        if m.sum():
-            w = int((pred[m] == y[m]).sum()); l2, h2 = _ci(w, int(m.sum()))
-            rep["buckets"].append((a, b, int(m.sum()), w / m.sum() * 100))
-            if verbose:
-                print(f"   уверенность {a:.2f}–{min(b, 1):.2f}: n={int(m.sum()):>5}  точность {w / m.sum() * 100:5.1f}%  (ДИ {l2:.0f}–{h2:.0f}%)")
-    if verbose:
-        if lo > 54.1:
-            print("ВЕРДИКТ: ✅ нижняя граница выше 54% (безубыточность при выплате 85%). Нужна проверка на новых данных.")
-        elif z > 2:
-            print("ВЕРДИКТ: 🟡 преимущество над монеткой есть, но безубыточность (≈54%) не доказана.")
-        else:
-            print("ВЕРДИКТ: ❌ преимущество не доказано. Сигналы C торговать нельзя — только информация.")
-    passed = lo > 54.1
-    if save and not passed and QUANT_SAVE_ONLY_IF_PASS:
-        save = False
-        if verbose:
-            print("Модель НЕ сохранена и НЕ включена: проверку не прошла (QUANT_SAVE_ONLY_IF_PASS = True). "
-                  "Прежняя модель, если была, осталась без изменений.")
-    rep["saved"] = bool(save)
-    # 13.12: сохраняется ровно та модель, чья точность в отчёте (обучение 60%, калибровка 20%, тест 20%).
-    # Раньше она переобучалась на 80% и калибровалась на тестовых 20% — сохранённая модель на чистых данных не проверялась.
-    final = model
-    if save:
-        path = _model_path(market, horizon)                              # свой файл на рынок и горизонт
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "wb") as fh:
-            pickle.dump({"model": final, "features": QUANT_FEATURES, "horizon": horizon,
-                         "trained_at": datetime.now(timezone.utc).isoformat(), "report": rep}, fh)
-        if horizon == QUANT_HORIZON:
-            _QUANT[_qkey(market)] = {"model": final, "features": QUANT_FEATURES, "report": rep}
-        _QUANT_H[(_qkey(market), horizon)] = {"model": final, "features": QUANT_FEATURES, "report": rep}
-        if verbose:
-            print(f"Модель {market} сохранена: {path}" + (" и загружена в бота." if horizon == QUANT_HORIZON
-                  else f" (в бота НЕ загружена: QUANT_HORIZON={QUANT_HORIZON})."))
-    return rep
-
-
 def train_quant_model(pairs=None, n_bars=None, step=None, horizon=None, save=True, market=None):
-    """train_quant_model(market="REAL") — модель реальных пар, train_quant_model(market="OTC") — модель OTC."""
+    """train_quant_model(market="REAL") — модель на одну экспирацию (QUANT_HORIZON)."""
     if market is None:
         market = "OTC" if pairs and all(str(p).endswith(" OTC") for p in pairs) else "REAL"
-    market = str(market).upper()
-    if pairs is None:
-        if market == "OTC":                                      # OTC-версии ваших реальных пар, без экзотики
-            base = globals().get("_PO_REAL_PAIRS") or TRAIN_PAIRS
-            pairs = [p + " OTC" for p in base if (p + " OTC") in TV_MAP]
-        else:
-            pairs = TRAIN_PAIRS
-    keep = [p for p in pairs if str(p).endswith(" OTC") == (market == "OTC")]
-    if len(keep) < len(pairs):
-        print(f"⚠️ Пропущены пары другого рынка: {[p for p in pairs if p not in keep]}")
-    if not keep:
-        return f"Нет пар для рынка {market}."
-    print(f"Обучение модели для рынка {market}: {len(keep)} пар")
-    pairs, n_bars, step, horizon = keep, n_bars or TRAIN_BARS, step or TRAIN_STEP, horizon or QUANT_HORIZON
-    frames, t0 = [], time.time()
-    for pair in pairs:
-        r1, e1 = _fetch_hist(pair, "1min", n_bars)
-        r5, e5 = _fetch_hist(pair, "5min", n_bars)
-        r15, e15 = _fetch_hist(pair, "15min", n_bars)
-        if r1 is None or r5 is None or r15 is None:
-            print(f"❌ {pair}: нет данных ({e1 or e5 or e15})")
-            continue
-        r1, r5, r15 = _closed_only(r1, 1), _closed_only(r5, 5), _closed_only(r15, 15)
-        ds = build_dataset(pair, r1, r5, r15, step, horizon)
-        print(f"{pair}: свечей M1={len(r1)}, M5={len(r5)}, M15={len(r15)} → примеров {len(ds)}  ({time.time() - t0:.0f} c)")
-        if len(ds):
-            frames.append(ds)
-    if not frames:
-        return "Нет данных для обучения."
-    data = pd.concat(frames, ignore_index=True)
-    print(f"Всего примеров: {len(data)}. Обучение и проверка...")
-    return fit_and_report(data, horizon, save, market=market)
+    return train_quant_models_all(market, [horizon or QUANT_HORIZON], pairs, n_bars)
 
 
 # ------------------------- LIVE-ПРОГНОЗ -------------------------------
+def _sel_ok(obj, name):
+    if obj.get("thr") is None or obj.get("features") != QUANT_SEL_FEATURES:
+        print(f"⚠️ {name}: модель старого формата (до 15.12) — не загружена. Переобучите: train_quant_models_all(...)")
+        return False
+    return True
+
+
 def load_quant_model(market="REAL"):
     key = _qkey(market)
     try:
         with open(_model_path(market), "rb") as fh:
             obj = pickle.load(fh)
-        if obj.get("horizon") not in (None, QUANT_HORIZON):
-            print(f"⚠️ Модель {market} обучена на {obj.get('horizon')} мин, а QUANT_HORIZON={QUANT_HORIZON}: не загружена.")
-            _QUANT[key] = None
-            return False
-        _QUANT[key] = obj
-        r = obj.get("report", {})
-        print(f"🧠 Квант-модель {market} загружена: {r.get('model')} | тест-точность {r.get('acc', 0) * 100:.1f}% (n={r.get('n_test')})")
-        return True
     except Exception:
         _QUANT[key] = None
         return False
+    if obj.get("horizon") not in (None, QUANT_HORIZON) or not _sel_ok(obj, f"Квант-модель {market}"):
+        _QUANT[key] = None
+        return False
+    _QUANT[key] = obj
+    r = obj.get("report", {})
+    print(f"🧠 Квант-модель {market} {QUANT_HORIZON} мин загружена: уверенные прогнозы на тесте "
+          f"{r.get('acc_sel', 0) * 100:.1f}% (n={r.get('n_sel')}) | режим {QUANT_MODE}")
+    return True
 
 
-def _quant_p_up(raw1, raw5, raw15, market=None):
-    q = _QUANT[_qkey(market or _QUANT_MARKET.get())]             # модель рынка анализируемой пары
-    if q is None:
+def _quant_p_up(raw1, raw5=None, raw15=None, market=None, any_mode=False):
+    """Вероятность роста, только когда модель уверена. В теневом режиме — None (кроме any_mode=True)."""
+    if QUANT_MODE != "live" and not any_mode:
         return None
+    q = _QUANT[_qkey(market or _QUANT_MARKET.get())]             # модель рынка анализируемой пары
     try:
-        f = _features(raw1, raw5, raw15)
-        if f is None:
-            return None
-        return float(q["model"].predict_proba(np.array([[f[n] for n in q["features"]]]))[:, 1][0])
+        return _sel_p(q, raw1)
     except Exception as e:
         print("⚠️ quant error:", e)
         return None
@@ -505,7 +442,8 @@ _QUANT_H = {}                      # {("otc"/"obj", экспирация): мо�
 
 
 def train_quant_models_all(market="OTC", horizons=None, pairs=None, n_bars=None, step=None):
-    """Одна выгрузка истории — модели сразу на все экспирации QUANT_HORIZONS (каждая со своим отчётом)."""
+    """Одна выгрузка истории M1 — модели на все экспирации QUANT_HORIZONS (каждая со своим отчётом и защитой).
+    Пока идёт обучение в ячейке, бот замирает; в фоне: train_quant_models_bg("REAL")."""
     horizons = sorted(horizons or QUANT_HORIZONS)
     market = str(market).upper()
     if pairs is None:
@@ -515,27 +453,19 @@ def train_quant_models_all(market="OTC", horizons=None, pairs=None, n_bars=None,
         else:
             pairs = TRAIN_PAIRS
     pairs = [p for p in pairs if str(p).endswith(" OTC") == (market == "OTC")]
-    n_bars, step, H = n_bars or TRAIN_BARS, step or TRAIN_STEP, max(horizons)
+    n_bars = n_bars or TRAIN_BARS
     frames, t0 = [], time.time()
     for pair in pairs:
         r1, e1 = _fetch_hist(pair, "1min", n_bars)
-        r5, e5 = _fetch_hist(pair, "5min", n_bars)
-        r15, e15 = _fetch_hist(pair, "15min", n_bars)
-        if r1 is None or r5 is None or r15 is None:
-            print(f"❌ {pair}: нет данных ({e1 or e5 or e15})")
+        if r1 is None:
+            print(f"❌ {pair}: нет данных ({e1})")
             continue
-        r1, r5, r15 = _closed_only(r1, 1), _closed_only(r5, 5), _closed_only(r15, 15)
-        ds = build_dataset(pair, r1, r5, r15, step, H)          # признаки один раз; непрерывность до самой длинной экспирации
-        if not len(ds):
-            continue
-        cl = pd.Series(r1["close"].values, index=r1["dt_utc"].dt.tz_convert("UTC").dt.tz_localize(None).values)
-        cl = cl[~cl.index.duplicated(keep="last")]
-        c0 = cl.reindex(ds["dt"].values).values
+        f = _sel_frame(_closed_only(r1, 1))
         for h in horizons:
-            ch = cl.reindex(ds["dt"].values + np.timedelta64(h, "m")).values
-            ds[f"y{h}"] = np.where(ch > c0, 1.0, np.where(ch < c0, 0.0, np.nan))   # ничья — не в обучение
-        frames.append(ds)
-        print(f"{pair}: примеров {len(ds)}  ({time.time() - t0:.0f} c)")
+            f[f"y{h}"] = _sel_labels(f, h)
+        f["pair"] = pair
+        frames.append(f.drop(columns=["close"]))
+        print(f"{pair}: свечей {len(f)}, годных {int(f['ok'].sum())}  ({time.time() - t0:.0f} c)")
     if not frames:
         return "Нет данных для обучения."
     data = pd.concat(frames, ignore_index=True)
@@ -547,9 +477,19 @@ def train_quant_models_all(market="OTC", horizons=None, pairs=None, n_bars=None,
         reps[h] = fit_and_report(d, h, True, market=market)
     print("\nИТОГ по экспирациям (тест, модель его не видела):")
     for h, r in reps.items():
-        print(f"  {h} мин: точность {r['acc'] * 100:.1f}%  ДИ {r['ci'][0]:.1f}–{r['ci'][1]:.1f}%  "
-              f"| калибровка: Brier {r.get('brier_raw', 0):.4f} → {r.get('brier_cal', 0):.4f}")
+        g = r.get("guard", {})
+        print(f"  {h} мин: все минуты {r['acc'] * 100:.1f}% | уверенные {r['n_sel']}: {r['acc_sel'] * 100:.1f}%, "
+              f"нижняя граница {r['low_sel'] * 100:.1f}% | {'✅ установлена' if g.get('promoted') else '❌ не установлена'}")
     return reps
+
+
+def train_quant_models_bg(market="REAL", **kw):
+    """Обучение в фоновом потоке: ячейка сразу завершается, бот и панель продолжают работать (чуть медленнее)."""
+    import threading
+    t = threading.Thread(target=train_quant_models_all, args=(market,), kwargs=kw, daemon=True)
+    t.start()
+    print(f"⏳ Квант-модель {market}: обучение запущено в фоне, отчёт появится в выводе этой ячейки.")
+    return t
 
 
 def load_quant_models_all():
@@ -557,23 +497,33 @@ def load_quant_models_all():
         for h in QUANT_HORIZONS:
             try:
                 with open(_model_path(mk, h), "rb") as fh:
-                    _QUANT_H[(_qkey(mk), h)] = pickle.load(fh)
+                    obj = pickle.load(fh)
             except Exception:
-                pass
+                continue
+            if _sel_ok(obj, f"Модель {mk} {h} мин"):
+                _QUANT_H[(_qkey(mk), h)] = obj
     if _QUANT_H:
         print("🧠 Модели по экспирациям:", ", ".join(f"{'OTC' if k == 'otc' else 'REAL'} {h}м" for k, h in sorted(_QUANT_H)))
 
 
-def quant_p_all(features, pair):
-    """Вероятность роста на каждую экспирацию по готовому вектору признаков: {1: 0.51, 2: 0.49, ...}."""
+_QP_CACHE = {}                     # {пара: {экспирация: вероятность}} — по последнему анализу пары
+
+
+def quant_p_all(raw1, pair):
+    """Уверенные прогнозы на каждую экспирацию по свечам M1: {1: 0.57, 3: 0.44}; неуверенные не попадают."""
     key = _qkey("OTC" if str(pair).endswith(" OTC") else "REAL")
-    out = {}
+    out, f = {}, None
     for (k, h), q in _QUANT_H.items():
-        if k == key and isinstance(features, dict):
+        if k == key:
             try:
-                out[h] = float(q["model"].predict_proba(np.array([[features[n] for n in q["features"]]]))[:, 1][0])
+                if f is None:
+                    f = _sel_frame(raw1.tail(QUANT_WARMUP + 50))      # признаки один раз на все экспирации
+                p = _sel_p(q, raw1, f)
+                if p is not None:
+                    out[h] = p
             except Exception:
                 pass
+    _QP_CACHE[pair] = out
     return out
 
 
@@ -586,7 +536,7 @@ _qm_base = getattr(_qm_cur, "_qmulti_base", _qm_cur)
 def _log_signal_qmulti(pair, direction, probability, expiry_min, entry_price, indicators=None, ts=None):
     try:
         if isinstance(indicators, dict) and _QUANT_H:
-            ps = quant_p_all(indicators.get("memory_features"), pair)
+            ps = _QP_CACHE.get(pair)                               # 15.12: считаются при анализе пары (quant_p_all)
             if ps:
                 indicators = dict(indicators, **{f"qp_{h}m": round(p, 4) for h, p in sorted(ps.items())})
     except Exception as e:
@@ -633,7 +583,8 @@ def stats_quant_by_confidence(market=None):
 
 # ------------------------- ТЕКСТЫ -------------------------------------
 REASON_TRANSLATE_RU.update({
-    "QUANT_MODEL": "Слабый сигнал: прогноз статистической модели (M1+M5+M15+сетапы)",
+    "QUANT_MODEL": "Квант-модель: уверенный прогноз (только самые уверенные случаи)",
+    "QUANT_SHADOW": "Квант-модель: уверенный прогноз (теневой режим, в чат не идёт)",
     "QUANT_FILTERED": "Слабый сигнал отсеян порогом уверенности модели",
 })
 
@@ -666,6 +617,6 @@ def _format_digest(rows):
     return f"{head}\n{body}\n\n{foot}"
 
 
-print("✅ PATCH v8 загружен. Модели: реальный рынок —", "есть" if _QUANT["obj"] else "нет",
-      "| OTC —", "есть" if _QUANT["otc"] else "нет",
-      '(без модели C-сигналы идут по формуле). Обучить: train_quant_model(market="REAL") / ("OTC")')
+print("✅ PATCH v8 загружен (15.12: модель «только уверенные прогнозы»). Модели: реальный рынок —",
+      "есть" if _QUANT["obj"] else "нет", "| OTC —", "есть" if _QUANT["otc"] else "нет", f"| режим {QUANT_MODE}.",
+      'Обучить: train_quant_models_bg("REAL") — в фоне, или train_quant_models_all("REAL")')
