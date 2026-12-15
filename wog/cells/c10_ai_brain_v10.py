@@ -60,7 +60,8 @@ def ai_decision_brain(raw1, raw5, raw15, technical_result):
     # Quant AI: вероятность роста цены; преобразуем её в уверенность по направлению A/B.
     p_up = None
     try:
-        p_up = _quant_p_up(raw1, raw5, raw15)
+        _pr = str(technical_result.get("pair") or "")              # 15.12: рынок — по паре (поток анализа не знает контекст)
+        p_up = _quant_p_up(raw1, raw5, raw15, market=(("OTC" if _pr.endswith(" OTC") else "REAL") if _pr else None))
         if p_up is not None and np.isfinite(float(p_up)):
             p_up = float(np.clip(p_up, 0.0, 1.0))
         else:
@@ -695,7 +696,7 @@ def analyze_pair_every_candle(pair):
     # "shadow" — прогноз пишется в CSV как QUANT_OFF и проверяется живой ценой, на сигналы не влияет; "live" — сигнал QUANT.
     p_any = None
     if res.get("bar_close") is not None:
-        p_any = _quant_p_up(raw1, raw5, raw15, any_mode=True)
+        p_any = _quant_p_up(raw1, raw5, raw15, market=("OTC" if pair.endswith(" OTC") else "REAL"), any_mode=True)
         try:
             quant_p_all(raw1, pair)                                  # уверенные прогнозы на все экспирации → qp_*m в CSV
         except Exception as e:
