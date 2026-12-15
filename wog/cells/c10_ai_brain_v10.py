@@ -191,6 +191,7 @@ ROUND_ZONE_ATR   = 1.0     # уровень в работе, если до не�
 ROUND_TOL_ATR    = 0.15    # «касание» = подход к уровню ближе 0.15 ATR
 ROUND_LOOK       = 15      # сколько прошлых свечей M1 разбирать у уровня
 ROUND_MIN_SCORE  = 3       # минимум очков за сценарий и перевес над противоположным не меньше 2
+ROUND_FAKE_BARS  = 3       # ложный пробой из нескольких свечей: за уровнем закрывались не больше 3 последних свечей
 # Сила уровня = сколько нолей в конце цены. EUR/USD: «00» 1.08500, «000» 1.08000, «0000» 1.10000;
 # USD/JPY: «00» 157.200, «000» 157.000, «0000» 150.000.
 ROUND_MAX_DIGITS   = 5       # котировки с 6 знаками (SAR/CNY 1.845557) считаются как 5-значные: «00» = 1.84500, 1.84600
@@ -236,12 +237,25 @@ def _round_signal(d1):
         return None
     _, L, zeros = best
     bonus = ROUND_STRONG_BONUS.get(zeros, 0)
-    ref = cl[-2] if cl[-2] != L else cl[-3]
-    support = ref > L                                             # подошли сверху → поддержка, снизу → сопротивление
+    tol = ROUND_TOL_ATR * atr
+    # 15.12: сторона уровня — откуда цена пришла: последнее «явное» закрытие (дальше ROUND_TOL_ATR от уровня)
+    # до сигнальной свечи. Свечи у самого уровня сторону не меняют; если явных закрытий нет — цена пилит уровень,
+    # сценария нет. Если последние явные закрытия (не дальше ROUND_FAKE_BARS свечей) были за уровнем, а до них
+    # цена была по другую сторону, и сигнальная свеча закрылась обратно явно — это ложный пробой из нескольких свечей.
+    pc0 = cl[:-1]
+    far = np.where(np.abs(pc0 - L) > tol)[0]
+    if not len(far):
+        return None
+    side = np.sign(pc0[far] - L)
+    run = len(side) - 1                                           # начало последней серии явных закрытий с одной стороны
+    while run > 0 and side[run - 1] == side[-1]:
+        run -= 1
+    multi_fake = bool(run > 0 and far[run] >= len(pc0) - ROUND_FAKE_BARS
+                      and (cl[-1] - L) * side[run - 1] > tol)    # вернулись на исходную сторону явно
+    support = bool((side[run - 1] if multi_fake else side[-1]) > 0)   # исходная сторона: над уровнем → поддержка
     if support:                                                   # зеркалим: поддержка разбирается как сопротивление
         o, h, l, cl, L = -o, -l, -h, -cl, -L
         rsi, slope = 100 - rsi, -slope
-    tol = ROUND_TOL_ATR * atr
     rng = max(h[-1] - l[-1], 1e-12)
     body = abs(cl[-1] - o[-1]) / rng
     uw = (h[-1] - max(o[-1], cl[-1])) / rng
@@ -265,10 +279,13 @@ def _round_signal(d1):
     fading = bool(imp > 0.5 and b_old > 0 and b_new < ROUND_FADE_RATIO * b_old)   # тела у уровня заметно меньше
     strong = bool(imp >= ROUND_IMPULSE_ATR or streak >= ROUND_STREAK_MIN)
 
+    # сильная свеча в уровень, закрытая у самого уровня, — давление на уровень, а не отбой от него
+    push = bool(cl[-1] > o[-1] and body >= 0.5 and cl[-1] >= L - tol)
+
     # --- сценарий ОТСКОК (против подхода) ---
     s_rev, why_rev = 0, None
-    if h[-1] > L + 0.05 * atr and cl[-1] < L:
-        s_rev, why_rev = 3, "ROUND_FAKEOUT"                       # проколол уровень и закрылся обратно
+    if multi_fake or (h[-1] > L + tol and cl[-1] < L):
+        s_rev, why_rev = 3, "ROUND_FAKEOUT"                       # прокол глубже зоны касания и закрытие обратно
     elif h[-1] >= L - tol and cl[-1] < L and uw >= 0.4 and cl[-1] < o[-1]:
         s_rev, why_rev = 2, "ROUND_REJECT"                        # тень в уровень, свеча от уровня
     s_rev += (rejects >= 1) + (rejects >= 3)                      # уровень уже держал
@@ -280,15 +297,15 @@ def _round_signal(d1):
     s_rev += fading                                               # подход затухает — уровень скорее удержит
     if why_rev in ("ROUND_FAKEOUT", "ROUND_REJECT") and sig_atr < ROUND_SMALL_CANDLE:
         s_rev -= 1                                                # крошечная свеча — отбой неубедителен
-    if why_rev is None and s_rev >= ROUND_MIN_SCORE:
-        why_rev = "ROUND_FADE"
+    if why_rev is None and fading and not push and s_rev >= ROUND_MIN_SCORE:
+        why_rev = "ROUND_FADE"                                    # только при настоящем затухании подхода
 
     # --- сценарий ПРОБОЙ (по ходу подхода) ---
     s_brk, why_brk = 0, None
     brk_dist = 0.1 * (1 + bonus) * atr                            # сильный уровень: пробой подтверждается дальше
     if cl[-1] > L + brk_dist and o[-1] < L + brk_dist and body >= 0.5 and cl[-1] > o[-1]:
         s_brk, why_brk = 2, "ROUND_BREAK"                         # закрылись за уровнем сильной свечой
-    s_brk += (tests >= 2) + rising + (slope > 0.1)
+    s_brk += int(tests >= 2) + int(rising) + int(slope > 0.1)    # int(): сумма numpy-bool давала «ИЛИ» (максимум +1)
     if why_brk is None and rising and tests >= 2 and L - tol <= cl[-1] <= L and cl[-1] > o[-1]:
         why_brk = "ROUND_PRESS"                                   # давят в уровень повышающимися минимумами
     s_brk -= 2 * (rsi >= 75)                                      # перекуплено — пробой ненадёжен
