@@ -167,7 +167,9 @@ def _price_digits(cl):
 
 
 def analyze_pair_every_candle(pair):
-    raw1, err = _get_closed(pair, "1min", max(150, globals().get("QUANT_WARMUP", 0) + 50), ttl=0)   # 15.12: квант-модели нужно 400
+    # 15.12: анализ — 150 свечей M1 (до 200 Pocket Option отдаёт их из живого потока со сшивкой ступенек цены);
+    # 450 свечей для квант-модели запрашиваются отдельно ниже — при запросе > 300 поток и сшивка не используются.
+    raw1, err = _get_closed(pair, "1min", 150, ttl=0)
     if raw1 is None:
         return None, f"Нет данных для {pair}: {err}"
     raw5, err = _get_closed(pair, "5min", 120, ttl=120)
@@ -190,10 +192,14 @@ def analyze_pair_every_candle(pair):
     # 15.12: квант-модель даёт прогноз только в самых уверенных случаях (иначе None).
     # "shadow" — прогноз пишется в CSV как QUANT_OFF и проверяется живой ценой, на сигналы не влияет; "live" — сигнал QUANT.
     p_any = None
-    if res.get("bar_close") is not None:
-        p_any = _quant_p_up(raw1, raw5, raw15, market=("OTC" if pair.endswith(" OTC") else "REAL"), any_mode=True)
+    q_on = any(globals().get("_QUANT", {}).values()) or bool(globals().get("_QUANT_H"))
+    raw1q = _get_closed(pair, "1min", QUANT_WARMUP + 50, ttl=0)[0] if q_on and res.get("bar_close") is not None else None
+    if raw1q is not None and not raw1q.empty and raw1q["dt_utc"].iloc[-1] != raw1["dt_utc"].iloc[-1]:
+        raw1q = None                                                 # история для модели не дошла до той же свечи — пропуск
+    if raw1q is not None:
+        p_any = _quant_p_up(raw1q, raw5, raw15, market=("OTC" if pair.endswith(" OTC") else "REAL"), any_mode=True)
         try:
-            quant_p_all(raw1, pair)                                  # уверенные прогнозы на все экспирации → qp_*m в CSV
+            quant_p_all(raw1q, pair)                                 # уверенные прогнозы на все экспирации → qp_*m в CSV
         except Exception as e:
             print("⚠️ qp:", e)
     p_up = p_any if QUANT_MODE == "live" else None
@@ -211,7 +217,7 @@ def analyze_pair_every_candle(pair):
 
     # 1) Основные A/B-сигналы: AI Decision Brain принимает решение ДО записи в CSV.
     if res.get("dir") in ("BUY", "SELL"):
-        brain = ai_decision_brain(raw1, raw5, raw15, res)
+        brain = ai_decision_brain(raw1q if raw1q is not None else raw1, raw5, raw15, res)   # квант-модели нужно 400 свечей
         res["ai_brain"] = brain
         res["model_p"] = p_up
         if brain["action"] == "BLOCK":
