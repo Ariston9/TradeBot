@@ -653,7 +653,7 @@ def backtest_round(market="OTC", pairs=None, n_bars=20000, expiries=(1, 2, 3, 5)
 
 
 def analyze_pair_every_candle(pair):
-    raw1, err = _get_closed(pair, "1min", 150, ttl=0)
+    raw1, err = _get_closed(pair, "1min", max(150, globals().get("QUANT_WARMUP", 0) + 50), ttl=0)   # 15.12: квант-модели нужно 400
     if raw1 is None:
         return None, f"Нет данных для {pair}: {err}"
     raw5, err = _get_closed(pair, "5min", 120, ttl=120)
@@ -691,7 +691,27 @@ def analyze_pair_every_candle(pair):
     live_px, live_ts = globals().get("_po_live_price", lambda p: (None, None))(pair)   # текущая цена из потока
     res["entry_live"] = live_px
     _track = globals().get("_po_track_live", lambda *a: None)
-    p_up = _quant_p_up(raw1, raw5, raw15) if res.get("bar_close") is not None else None
+    # 15.12: квант-модель даёт прогноз только в самых уверенных случаях (иначе None).
+    # "shadow" — прогноз пишется в CSV как QUANT_OFF и проверяется живой ценой, на сигналы не влияет; "live" — сигнал QUANT.
+    p_any = None
+    if res.get("bar_close") is not None:
+        p_any = _quant_p_up(raw1, raw5, raw15, any_mode=True)
+        try:
+            quant_p_all(raw1, pair)                                  # уверенные прогнозы на все экспирации → qp_*m в CSV
+        except Exception as e:
+            print("⚠️ qp:", e)
+    p_up = p_any if QUANT_MODE == "live" else None
+    if p_any is not None and QUANT_MODE == "shadow":
+        with _DECISION_LOCK:
+            if _LAST_QSHADOW.get(pair) != res["bar_close"]:
+                _LAST_QSHADOW[pair] = res["bar_close"]
+                qd, q = ("BUY" if p_any >= 0.5 else "SELL"), _QUANT.get(_qkey("OTC" if pair.endswith(" OTC") else "REAL")) or {}
+                ts = res["bar_close"].to_pydatetime()
+                log_signal(pair, qd, round((q.get("report") or {}).get("acc_sel", 0.5) * 100, 1), QUANT_HORIZON,
+                           res["entry_price"], {"setup": "QUANT_OFF", "model_p": round(p_any, 4),
+                                                "reasons": json.dumps(["QUANT_SHADOW"]), "entry_live": live_px,
+                                                "entry_live_utc": live_ts.isoformat() if live_ts else None}, ts=ts)
+                _track(pair, qd, QUANT_HORIZON, "QUANT_OFF", ts, live_px, live_ts)
 
     if ROUND_ONLY and res.get("dir") in ("BUY", "SELL"):          # режим «только уровни»: A/B не дают сигналов
         res.update(dir="NONE", prob=50.0, expiry=None, setup=None)
@@ -763,10 +783,10 @@ def analyze_pair_every_candle(pair):
             direction, lean, passes, tag, why = rnd["dir"], rnd["score"], True, "ROUND", rnd["why"]
         else:
             direction, lean, passes, tag, why = None, None, False, "ROUND", "NO_ROUND_LEVEL"
-    elif p_up is not None:
-        direction, conf = ("BUY" if p_up >= 0.5 else "SELL"), max(p_up, 1.0 - p_up)
-        passes, tag, why = conf >= QUANT_MIN_CONF, "QUANT", "QUANT_MODEL"
-        res["model_conf"] = conf
+    elif p_up is not None:                                       # 15.12: p_up есть только при уверенном прогнозе
+        q = _QUANT.get(_qkey("OTC" if pair.endswith(" OTC") else "REAL")) or {}
+        direction, passes, tag, why = ("BUY" if p_up >= 0.5 else "SELL"), True, "QUANT", "QUANT_MODEL"
+        res["model_conf"] = (q.get("report") or {}).get("acc_sel")   # точность уверенных прогнозов на тесте, не «сырая» вероятность
         lean = None
     else:
         direction, lean = _lean_direction(raw1, raw5, raw15)
@@ -838,6 +858,7 @@ def analyze_pair_every_candle(pair):
     return res, None
 
 
+_LAST_QSHADOW = {}      # 15.12: теневые прогнозы квант-модели — не чаще раза за свечу
 LIVE_TRACK_OFF = True   # отслеживать живую цену и у отсеянных сигналов (FORCED_OFF / ROUND_OFF) — для честной проверки фильтров
 
 
@@ -879,3 +900,22 @@ print("   Экспирация: НЕ ИЗМЕНЯЕТСЯ — берётся и�
 print("   Quant-модель:", "загружена" if globals().get("_QUANT", {}).get("obj") else "не загружена — A/B остаются на старой логике")
 print("   Нулевые уровни 00 / 000 / 0000:", "ВКЛ — дополнение к анализу" if ROUND_ENABLED else "ВЫКЛ",
       f"(вес в перевесе {ROUND_WEIGHT}, блок против уровня: {'ВКЛ' if ROUND_BLOCK_AGAINST else 'ВЫКЛ'})")
+
+
+def quant_live_report():
+    """print(quant_live_report()) — уверенные прогнозы квант-модели (QUANT и теневые QUANT_OFF) по живой цене."""
+    d = _read_log()
+    if "result_live" not in d.columns:
+        return "Живых результатов пока нет."
+    d = d[d["setup"].astype(str).isin(["QUANT", "QUANT_OFF"]) & d["result_live"].isin(["WIN", "LOSE"])]
+    if "reasons" in d.columns:
+        d = d[d["reasons"].astype(str).str.contains("QUANT_SHADOW|QUANT_MODEL")]
+    if d.empty:
+        return "Уверенных прогнозов квант-модели с живым результатом пока нет."
+    lines = [f"Квант-модель, уверенные прогнозы, только живая цена (режим {QUANT_MODE}):"]
+    for mk, g in d.groupby(np.where(d["pair"].astype(str).str.endswith(" OTC"), "OTC", "REAL")):
+        w, n = int((g["result_live"] == "WIN").sum()), len(g)
+        lo = _ci(w, n)[0]
+        lines.append(f"  {mk}: {w / n * 100:.1f}% на {n}, нижняя граница {lo:.1f}% (безубыток {QUANT_BREAKEVEN[mk] * 100:.1f}%)")
+    return "\n".join(lines)
+
