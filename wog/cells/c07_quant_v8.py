@@ -71,7 +71,7 @@ QUANT_MIN_N    = 300        # минимум уверенных прогнозо
 QUANT_BREAKEVEN = {"REAL": 0.541, "OTC": 0.521}   # безубыток при выплате 85% / 92%
 QUANT_WARMUP   = 400        # свечей M1, нужных для признаков модели вживую
 TRAIN_PAIRS    = ["EUR/USD", "GBP/USD", "USD/JPY", "USD/CHF", "USD/CAD",
-              "AUD/USD", "AUD/CAD", "AUD/CHF", "EUR/JPY", "GBP/JPY", "GBP/CHF", "GBP/AUD"] # "EUR/GBP", "AUD/JPY", "CAD/JPY", "CAD/CHF", "CHF/JPY"
+              "AUD/USD", "AUD/CAD", "AUD/CHF", "EUR/JPY", "GBP/JPY", "GBP/CHF", "GBP/AUD", "EUR/GBP", "AUD/JPY", "CAD/JPY", "CAD/CHF", "CHF/JPY"] # "EUR/GBP", "AUD/JPY", "CAD/JPY", "CAD/CHF", "CHF/JPY"
 TRAIN_BARS     = 100000       # свечей M1 на пару из архива Pocket Option (~10 торговых дней)
 TRAIN_STEP     = 4          # 15.12: не используется — признаки считаются сразу для всех свечей
 QUANT_SAVE_ONLY_IF_PASS = True   # сохранять и включать модель, только если нижняя граница точности на тесте > 54,1%
