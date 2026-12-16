@@ -137,6 +137,48 @@ REASON_TRANSLATE_RU["FORCED_FILTERED"] = "Сигнал против тренда
 FORCED_REAL = False
 REASON_TRANSLATE_RU["FORCED_REAL_OFF"] = "FORCED на реальных парах выключен (FORCED_REAL = False)"
 
+# 16.12: AI Engine — фильтр FORCED на OTC. Проверка на 502 FORCED OTC 11–16.12 (живой итог, признаки AI Engine по архиву):
+# режим рынка SIDEWAYS — 48,3% (176; обе половины периода 49,2 / 47,7%), остальные — 58,3% (326);
+# + недавний скачок цены в данных (PRICE_STEP_RECENT) — без них 59,8% (291).
+# Отсеянные пишутся как FORCED_OFF и проверяются живой ценой. Режим AI Engine пишется в журнал: ai_mregime, ai_step.
+FORCED_AI_FILTER = True
+FORCED_AI_BLOCK = ("SIDEWAYS", "PRICE_STEP_RECENT")     # режимы (mregime) и проблемы данных AI Engine, при которых FORCED OTC не выдаётся
+FORCED_AI_MIN_ER = None    # напр. 0.08: FORCED OTC только при эффективности движения за 60 мин (ER60) выше порога.
+                           # Ретро: +2 пункта во 2-й половине (55,8% на 129), пока не подтверждено — выкл.; ER60 пишется в журнал (ai_er60)
+REASON_TRANSLATE_RU["FORCED_AI_LOW_ER"] = "Цена топчется на месте (ER60 ниже порога) — FORCED отсеян"
+REASON_TRANSLATE_RU["FORCED_AI_SIDEWAYS"] = "Боковик по AI Engine — FORCED отсеян"
+REASON_TRANSLATE_RU["FORCED_AI_PRICE_STEP_RECENT"] = "Недавний скачок цены в данных (AI Engine) — FORCED отсеян"
+_AI_REGIME_CACHE = {}
+
+
+def _ai_regime(pair, bc):
+    """Режим рынка AI Engine по 1100 закрытым свечам M1: {"mregime", "mr_dir", "step", "er60"} или None (нет пакета/данных).
+    Нужна загруженная ячейка AI Engine (c14). ~0,1 с на расчёт; одна пара — один расчёт за свечу."""
+    key = (pair, bc)
+    if key in _AI_REGIME_CACHE:
+        return _AI_REGIME_CACHE[key]
+    out = None
+    try:
+        from wog_ai.ai_engine import stitch, _to_m1
+        from wog_ai.feature_engineering import latest_features
+        from wog_ai.signal_filter import data_anomalies
+        df, _ = _fetch_hist(pair, "1min", 1100)
+        df = _closed_only(df, 1) if df is not None else None
+        if df is not None and len(df) >= 1000:
+            m1s, steps = stitch(_to_m1(df))
+            x = latest_features(m1s, window=1000)
+            c = m1s["close"].values[-61:]
+            path = float(np.abs(np.diff(c)).sum())
+            out = {"mregime": x.get("mregime"), "mr_dir": float(x.get("mr_dir") or 0.0),
+                   "step": "PRICE_STEP_RECENT" in data_anomalies(m1s, step_flags=steps),
+                   "er60": abs(c[-1] - c[0]) / path if path > 0 else 0.0}   # эффективность движения за 60 мин (0 — на месте, 1 — по прямой)
+    except Exception as e:
+        print(f"⚠️ AI-режим [{pair}]:", e)
+    if len(_AI_REGIME_CACHE) > 500:
+        _AI_REGIME_CACHE.clear()
+    _AI_REGIME_CACHE[key] = out
+    return out
+
 def _c_expiry(tag):
     if tag == "QUANT":
         return QUANT_HORIZON
@@ -293,6 +335,13 @@ def analyze_pair_every_candle(pair):
     filt_why = "QUANT_FILTERED" if tag == "QUANT" else "FORCED_FILTERED"
     if tag == "FORCED" and passes and not FORCED_REAL and not pair.endswith(" OTC"):
         passes, filt_why = False, "FORCED_REAL_OFF"
+    air = _ai_regime(pair, res["bar_close"]) if tag == "FORCED" and pair.endswith(" OTC") else None
+    if passes and FORCED_AI_FILTER and air:
+        hit = [b for b in FORCED_AI_BLOCK if b == air["mregime"] or (b == "PRICE_STEP_RECENT" and air["step"])]
+        if hit:
+            passes, filt_why = False, "FORCED_AI_" + hit[0]
+        elif FORCED_AI_MIN_ER is not None and air["er60"] < FORCED_AI_MIN_ER:
+            passes, filt_why = False, "FORCED_AI_LOW_ER"
     drift = _entry_drift_atr(res, direction, live_px)            # поздний вход
     late = LATE_ENTRY_MAX_ATR is not None and drift is not None and drift > LATE_ENTRY_MAX_ATR
     if passes and late:
@@ -318,6 +367,8 @@ def analyze_pair_every_candle(pair):
                     "reasons": json.dumps(res["reasons"], ensure_ascii=False),
                     "entry_live": live_px, "entry_live_utc": live_ts.isoformat() if live_ts else None,
                     "entry_drift_atr": drift,
+                    "ai_mregime": air["mregime"] if air else None, "ai_step": air["step"] if air else None,
+                    "ai_er60": round(air["er60"], 4) if air else None,
                 }
                 exp = _c_expiry(tag)
                 if passes:
