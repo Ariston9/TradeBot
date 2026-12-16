@@ -8,6 +8,11 @@
 2. IF25 — раздельная статистика для OTC и реальных пар (выплаты и поведение рынков разные).
 3. Устойчивость правила = доля недель, в которых правило было лучше монетки (0–100).
    Прежний тест «дни не должны отличаться» на десятках тысяч сделок срабатывал всегда.
+4. (16.12) Количественный модуль на M5 и M30 (mtf_quant=True). В пакете количественные признаки считаются только
+   на M1, технические — на M1/M5/M15/M30. Добавляются q5_* и q30_* (17 признаков × 2 ТФ) по закрытым свечам M5/M30,
+   тем же способом, что технические признаки старших ТФ (_attach_htf); они идут и в живой анализ, и в поиск
+   гипотез исследования (SIGNED). Проверка 16.12 (исследование по 02.11–16.12, 32 инструмента): допущенных правил
+   не прибавилось (0 → 0), но еженедельное исследование будет искать и среди них.
 """
 import glob
 import os
@@ -15,6 +20,9 @@ import os
 import numpy as np
 import pandas as pd
 
+MTF_QUANT_TF = (5, 30)   # старшие таймфреймы для количественного модуля
+MTF_QUANT_COLS = ["roc1", "roc3", "roc5", "roc10", "roc20", "accel", "z_close20", "z5", "rz1", "pct_rank60", "up60",
+                  "skew60", "tail60", "vol_exp", "vr5_60", "ac1_60", "rng_z"]
 GAP_WINDOW = 60          # как живой фильтр: разрыв в последних 60 свечах M1
 MIN_STABILITY = 60       # правило лучше монетки не меньше чем в 60% недель
 WEEK_MIN_N = 30          # неделя учитывается, если в ней ≥ 30 сделок правила
@@ -43,9 +51,39 @@ def _stability_weeks(self, name, h, min_n=WEEK_MIN_N):
     return float(100 * (wk["w"] / wk["n"] > 0.5).mean())
 
 
-def apply(split_markets=True, research_days=None):
+def _apply_mtf_quant():
+    """Количественные признаки на M5/M30 → build_features (живой анализ и исследование) и в гипотезы исследования.
+    Должно вызываться до обёртки исследования (_gapfix), чтобы она обернула уже расширенный build_features."""
+    from wog_ai import feature_engineering as fe, research as rs, quantitative_analysis as qa, technical as ta
+    if not getattr(fe.build_features, "_mtfq", False):
+        base = fe.build_features
+
+        def build_features(m1, m5=None, m15=None, levels=True, level_rows=None, m30=None):
+            F = base(m1, m5, m15, levels=levels, level_rows=level_rows, m30=m30)
+            m1o = fe._ohlc(m1)
+            for tf, given in ((5, m5), (30, m30)):
+                if tf not in MTF_QUANT_TF:
+                    continue
+                df = fe._ohlc(given) if given is not None else fe.resample(m1o, tf)
+                hf = qa.quant_features(df, ta.atr(df))[MTF_QUANT_COLS]
+                F = F.join(fe._attach_htf(F.index, hf, tf, f"q{tf}_"))     # к минуте — только закрытые свечи M5/M30
+            return F
+
+        build_features._mtfq = True
+        fe.build_features = build_features
+    if not getattr(rs.build_features, "_gapfix", False):
+        rs.build_features = fe.build_features
+    for tf in MTF_QUANT_TF:
+        for c in MTF_QUANT_COLS:
+            if f"q{tf}_{c}" not in rs.SIGNED:
+                rs.SIGNED.append(f"q{tf}_{c}")
+
+
+def apply(split_markets=True, research_days=None, mtf_quant=False):
     """Подменяет правила, расчёт устойчивости и признаки для исследования. Повторный вызов безопасен."""
     from wog_ai import ensemble_engine as ee, ai_engine as ae, signal_filter as sf, research as rs
+    if mtf_quant:
+        _apply_mtf_quant()
 
     if split_markets and "IF25" in ee.RULES:
         ee.RULES.pop("IF25")
