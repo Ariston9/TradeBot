@@ -43,7 +43,13 @@
   button.main { width: 100%; margin-top: 12px; padding: 12px; border: 0; border-radius: 12px; font-size: 15px;
                 font-weight: 700; background: var(--green); color: #04130a; }
   button.main:disabled { opacity: .5; }
-  #chart { height: 260px; }
+  #chart { height: 260px; position: relative; }
+  .chart-mark { position: absolute; z-index: 5; pointer-events: none; font-size: 15px; line-height: 1;
+                transform: translateX(-50%); display: none; }               /* сигнал из ленты на графике */
+  .chart-res { position: absolute; z-index: 5; pointer-events: none; width: 9px; height: 9px; border-radius: 50%;
+               transform: translate(-50%, -50%); display: none; box-shadow: 0 0 0 2px #0b1220; }   /* итог на экспирации */
+  .feed-show { display: inline-block; margin-top: 8px; font-size: 12px; color: var(--green); cursor: pointer;
+               text-decoration: underline; text-underline-offset: 2px; -webkit-tap-highlight-color: transparent; }
   .feed-row { display: grid; grid-template-columns: 52px 1fr auto; gap: 8px; align-items: center;
               padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
   .feed-row:last-child { border-bottom: 0; }
@@ -243,6 +249,7 @@ function onPair() {
   const p = $("pair").value;
   if (!p) return;
   try { localStorage.setItem("wog_pair_" + MARKET, p); } catch {}
+  if (chartMark && chartMark.pair !== p) { chartMark = null; setMarkLine(); placeMark(); }   // другая пара — отметка убирается
   if (onPair.last !== p) {                                   // другая пара — старый сигнал убираем
     onPair.last = p;
     $("sig-dir").textContent = "Нажмите «Получить сигнал»"; $("sig-dir").className = "dir none";
@@ -311,9 +318,48 @@ function initChart() {
   series = chart.addCandlestickSeries({ upColor: "#22c55e", downColor: "#ef4444", borderVisible: false,
     wickUpColor: "#22c55e", wickDownColor: "#ef4444",
     priceFormat: { type: "price", precision: 5, minMove: 0.00001 } });
-  new ResizeObserver(() => chart.applyOptions({ width: $("chart").clientWidth })).observe($("chart"));
+  new ResizeObserver(() => { chart.applyOptions({ width: $("chart").clientWidth }); requestAnimationFrame(placeMark); }).observe($("chart"));
+  const mk = document.createElement("div"); mk.id = "chart-mark"; mk.className = "chart-mark"; $("chart").appendChild(mk);
+  const rk = document.createElement("div"); rk.id = "chart-res"; rk.className = "chart-res"; $("chart").appendChild(rk);
+  chart.timeScale().subscribeVisibleLogicalRangeChange(() => requestAnimationFrame(placeMark));
 }
-let chartPair = "", chartRetry = null, chartBusy = false;
+let chartPair = "", chartRetry = null, chartBusy = false, chartData = [];
+let chartMark = null;                                        // сигнал из ленты: {pair, t — открытие свечи сигнала (UTC, с), dir, fit}
+let markLine = null;                                         // пунктир «вход» сигнала из ленты
+function placeMark() {                                       // ▲ под свечой (BUY) / ▼ над свечой (SELL), кружок — итог
+  const el = $("chart-mark"), rs = $("chart-res");
+  if (!el || !series) return;
+  const m = chartMark, on = m && m.pair === chartPair;
+  const candle = t => chartData.find(c => c.time === t) || null;
+  const xy = (c, price) => {
+    const x = c ? chart.timeScale().timeToCoordinate(c.time) : null, y = c ? series.priceToCoordinate(price) : null;
+    return x == null || y == null ? null : [x, y];
+  };
+  const c = on ? candle(m.t) : null, buy = on && m.dir === "BUY";
+  const p = c ? xy(c, buy ? c.low : c.high) : null;
+  if (p) {
+    el.textContent = buy ? "▲" : "▼";
+    el.style.color = buy ? "var(--green)" : "var(--red)";
+    el.style.left = p[0] + "px";
+    el.style.top = (buy ? p[1] + 3 : p[1] - 18) + "px";
+  }
+  el.style.display = p ? "block" : "none";
+  const done = on && ["WIN", "LOSE", "DRAW"].includes(m.result);
+  const ce = done ? candle(m.t + m.exp * 60) : null;          // свеча, на закрытии которой экспирация
+  const q = ce ? xy(ce, ce.close) : null;
+  if (q) {
+    rs.style.background = m.result === "WIN" ? "var(--green)" : m.result === "LOSE" ? "var(--red)" : "#9ca3af";
+    rs.style.left = q[0] + "px"; rs.style.top = q[1] + "px";
+  }
+  rs.style.display = q ? "block" : "none";
+}
+function setMarkLine() {
+  if (markLine && series) { series.removePriceLine(markLine); markLine = null; }
+  const m = chartMark;
+  if (!m || !series || m.pair !== chartPair || m.entry == null) return;
+  markLine = series.createPriceLine({ price: +m.entry, color: m.dir === "BUY" ? "#22c55e" : "#ef4444",
+    lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: "вход" });
+}
 async function loadCandles() {
   if (!series) return;
   const pair = $("pair").value;
@@ -327,15 +373,24 @@ async function loadCandles() {
   clearTimeout(chartRetry);
   chartBusy = true;
   try {
-    const d = await api("/candles", { pair, n: 120 });
+    const m = chartMark && chartMark.pair === pair ? chartMark : null;
+    const n = m ? Math.min(300, Math.max(120, Math.ceil((Date.now() / 1000 - m.t) / 60) + 40)) : 120;
+    const d = await api("/candles", { pair, n });
     if (pair !== $("pair").value) return;
     if (!d.candles.length) throw new Error("бот не отдал свечи");
     const last = d.candles[d.candles.length - 1][4];
     const prec = pxDigits(last);
     series.applyOptions({ priceFormat: { type: "price", precision: prec, minMove: Math.pow(10, -prec) } });
-    series.setData(d.candles.map(c => ({ time: c[0], open: c[1], high: c[2], low: c[3], close: c[4] })));
-    if (fresh) chart.timeScale().fitContent();
-    $("chart-note").textContent = "Время на графике — UTC. Обновляется раз в 30 с.";
+    chartData = d.candles.map(c => ({ time: c[0], open: c[1], high: c[2], low: c[3], close: c[4] }));
+    series.setData(chartData);
+    if (m && m.fit) { m.fit = false; chart.timeScale().setVisibleRange({ from: m.t - 40 * 60, to: m.t + 20 * 60 }); }
+    else if (fresh) chart.timeScale().fitContent();
+    if (fresh || (m && !markLine) || (!m && markLine)) setMarkLine();
+    requestAnimationFrame(placeMark);
+    const inData = m && chartData.some(c => c.time === m.t);
+    $("chart-note").textContent = m ? (inData ? `${m.dir === "BUY" ? "▲" : "▼"} — сигнал из ленты (${hhmm(m.time)}), пунктир — вход` +
+      (["WIN", "LOSE", "DRAW"].includes(m.result) ? ", кружок — итог. " : ". ") :
+      "Свечи этого сигнала у бота уже нет (старше 5 часов). ") + "Время на графике — UTC." : "Время на графике — UTC. Обновляется раз в 30 с.";
   } catch (e) {
     if (pair !== $("pair").value) return;
     // уже нарисованный график НЕ стираем: показываем причину и пробуем ещё раз через 5 с
@@ -378,7 +433,22 @@ function feedDetail(r) {
         <span class="t">${pend ? (due ? "до " + hms(due) : "ждём") : hms(r.exit_time || due)}</span>
     </div>${move}
     ${why ? `<div class="det-whys">${why}</div>` : ""}
-    <div class="muted small" style="margin-top:6px">${esc(r.expiry)} мин${r.prob != null ? " · рейтинг " + Math.round(r.prob) : ""}</div>${diffRes}`;
+    <div class="muted small" style="margin-top:6px">${esc(r.expiry)} мин${r.prob != null ? " · рейтинг " + Math.round(r.prob) : ""}</div>${diffRes}
+    <span class="feed-show" data-k="${esc(feedKey(r))}">Показать на графике</span>`;
+}
+const feedKey = r => r.time + "|" + r.pair + "|" + r.dir + "|" + r.setup;
+const FEED_ROWS = {};
+function showOnChart(r) {                                    // сигнал из ленты → вкладка «Сигнал», та же пара, ▲/▼ на свече
+  const sig = Math.floor(new Date(r.time).getTime() / 1000); // время закрытия сигнальной свечи, UTC
+  if (!isFinite(sig)) return;
+  chartMark = { pair: r.pair, t: sig - 60, dir: r.dir, time: r.time, fit: true,
+                entry: r.entry, result: r.result, exp: Math.max(1, Math.round(+r.expiry || 1)) };
+  setMarkLine();
+  MARKET = String(r.pair).endsWith(" OTC") ? "otc" : "fx";
+  try { localStorage.setItem("wog_market", MARKET); localStorage.setItem("wog_pair_" + MARKET, r.pair); } catch {}
+  showTab("signal");
+  if (chartPair === r.pair && $("pair").value === r.pair) { renderPairs(); loadCandles(); } else renderPairs();
+  window.scrollTo({ top: $("chart").getBoundingClientRect().top + window.scrollY - 80, behavior: "smooth" });
 }
 
 async function loadFeed() {
@@ -388,7 +458,8 @@ async function loadFeed() {
     $("feed").innerHTML = d.rows.length ? d.rows.map(r => {
       const res = ["WIN", "LOSE", "DRAW", "PENDING"].includes(r.result) ? r.result : "other";
       const resTxt = { WIN: "WIN", LOSE: "LOSE", DRAW: "Ничья", PENDING: "ждём" }[r.result] || (r.result || "–");
-      const k = esc(r.time + "|" + r.pair + "|" + r.dir + "|" + r.setup);
+      const k = esc(feedKey(r));
+      FEED_ROWS[feedKey(r)] = r;
       return `<div class="feed-item${open.has(k) ? " open" : ""}" data-k="${k}">
         <div class="feed-row"><div class="muted">${hhmm(r.time)}</div>
           <div><span class="${r.dir === "BUY" ? "b" : "s"}">${r.dir === "BUY" ? "▲" : "▼"}</span> ${esc(r.pair)}
@@ -402,6 +473,11 @@ async function loadFeed() {
         document.querySelectorAll(".feed-item.open").forEach(e => e.classList.remove("open"));
         if (!was) item.classList.add("open");
       });
+    document.querySelectorAll(".feed-show").forEach(b => b.onclick = e => {
+      e.stopPropagation();
+      const r = FEED_ROWS[b.dataset.k];
+      if (r) showOnChart(r);
+    });
   } catch (e) { $("feed").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }
 
