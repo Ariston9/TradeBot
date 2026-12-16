@@ -20,6 +20,11 @@
 #   print(ai_research_report())  # отчёт последнего исследования
 #   ai_research_rollback()     # отменить решения последнего исследования
 #   Автоматически — раз в AI_RESEARCH_EVERY_DAYS дней ночью (AI_RESEARCH_AUTO = True).
+#
+# ЦЕНТР РЕШЕНИЙ (16.12, режим SHADOW): на каждой свече анализируемой пары голосуют режимы анализа
+# (AI_VOTE_MODES: тренды M1–M30, откаты, импульсы, Smart Money, боковик). При перевесе голосов ≥ AI_VOTE_LOG_MIN
+# решение пишется в ai_votes.sqlite3 с живым исходом через 1, 2 и 3 мин. В Telegram ничего не уходит.
+#   print(ai_votes_report())   # выигрыш по силе согласия, по рынкам и по каждому режиму
 # ======================================================================
 import os, sys, threading, importlib, subprocess, json, time
 import pandas as pd
@@ -35,6 +40,9 @@ AI_MTF_QUANT = True                # 16.12: количественный мод�
 AI_RESEARCH_AUTO = True            # автоматическое исследование по расписанию
 AI_RESEARCH_EVERY_DAYS = 7         # как часто
 AI_RESEARCH_HOURS_UTC = (0, 6)     # в какие часы UTC можно запускать (ночью, когда реальный рынок спит)
+AI_VOTE_MODE = "SHADOW"            # центр решений: "SHADOW" — голосование режимов только в журнал; "OFF" — выключить
+AI_VOTE_LOG_MIN = 4                # писать в журнал, если перевес голосов (за − против) не меньше
+AI_VOTES = os.path.join(os.path.dirname(LOG_FILE), "ai_votes.sqlite3")
 
 if AI_DIR not in sys.path:
     sys.path.insert(0, AI_DIR)
@@ -97,6 +105,11 @@ def _ai_shadow(pair):
     pay = PO.payout(pair)
     res = AI.analyze(pair, m1, payout_pct=pay, live_price=px, now=pd.Timestamp.now(tz="UTC"))
     _AI_CNT["calls"] += 1
+    if AI_VOTE_MODE == "SHADOW":
+        try:
+            _ai_vote(pair, m1, res, px, ts, pay)
+        except Exception as e:
+            _AI_CNT["last_err"] = f"голосование {pair}: {type(e).__name__}: {e}"
     if ts is not None:                                              # задержка входа после закрытия свечи
         res["delay_sec"] = round((pd.Timestamp(ts) - bc).total_seconds(), 1)
         _AI_CNT["delays"] = (_AI_CNT["delays"] + [res["delay_sec"]])[-500:]
@@ -114,6 +127,148 @@ def _ai_shadow(pair):
         _mm.track(AI_J, rowid, res, _po_live_price, pd.Timestamp(ts))
     est = "" if res["p"] is None else f"оценка {res['p'] * 100:.0f}% (L {res['lo'] * 100:.0f}%)"
     print(f"🤖 AI [{pair}] {res['action']} {res['direction']} {res['expiry'] or '-'} мин {est} {','.join(res['reasons'])}")
+
+
+# ---------------- центр решений: голосование режимов анализа (16.12) ----------------
+def _vthr(v, k):
+    return 0 if v != v or abs(v) < k else (1 if v > 0 else -1)
+
+
+def _vsg(v):
+    return 0 if v != v or v == 0 else (1 if v > 0 else -1)
+
+
+def _vflag(x, up, dn):
+    return _vsg(float(x.get(up) or 0) - float(x.get(dn) or 0))
+
+
+# Режим анализа: функция(признаки последней закрытой свечи AI Engine) → +1 BUY, −1 SELL, 0 — воздерживается.
+# Новый режим — одна строка. Голоса сравниваются по журналу: ai_votes_report() показывает точность каждого.
+AI_VOTE_MODES = {
+    "тренд M1": lambda x: _vsg(x["sl_ema20"]),
+    "тренд M5": lambda x: _vsg(x["m5_sl_ema20"]),
+    "тренд M15": lambda x: _vsg(x["m15_sl_ema20"]),
+    "тренд M30": lambda x: _vsg(x["m30_sl_ema20"]),
+    "структура M30": lambda x: _vsg(x["m30_struct"]),
+    "направление режима": lambda x: _vsg(x["mr_dir"]),
+    "RSI откат": lambda x: -_vthr(x["rsi14"] - 50, 20),
+    "Боллинджер откат": lambda x: -_vthr(x["bb_pos"] - 0.5, 0.45),
+    "стохастик откат": lambda x: -_vthr(x["stoch_k"] - 50, 35),
+    "импульс M1": lambda x: _vthr(x["roc3"], 1.0),
+    "импульс M5": lambda x: _vthr(x.get("q5_roc3", float("nan")), 1.0),
+    "импульс M30": lambda x: _vthr(x.get("q30_roc3", float("nan")), 1.0),
+    "против импульсной свечи": lambda x: -_vthr(x["impulse_size"], 2.0),
+    "свеча": lambda x: _vsg(x["body"]),
+    "MACD": lambda x: _vsg(x["macd_hist"]),
+    "DI": lambda x: _vsg(x["di_diff"]),
+    "SMC: BOS": lambda x: _vflag(x, "bos_up5", "bos_dn5"),
+    "SMC: CHoCH": lambda x: _vflag(x, "choch_up", "choch_dn"),
+    "SMC: снятие ликвидности": lambda x: _vflag(x, "sweep_l", "sweep_h"),
+    "SMC: FVG": lambda x: _vflag(x, "fvg_up5", "fvg_dn5"),
+    "боковик: против края": lambda x: -_vthr(x["bb_pos"] - 0.5, 0.45) if x.get("mregime") == "SIDEWAYS" else 0,
+}
+
+
+class _VoteJournal:
+    COLS = ["ts", "pair", "otc", "bar_close", "direction", "net", "n_for", "n_against", "modes", "mregime",
+            "entry_price", "payout", "delay_sec"]
+
+    def __init__(self, path):
+        import sqlite3
+        self.path, self.lock, self._sql = path, threading.Lock(), sqlite3
+        with self._con() as c:
+            c.execute(f"CREATE TABLE IF NOT EXISTS votes ({', '.join(self.COLS)}, r1 TEXT, r2 TEXT, r3 TEXT, "
+                      "px1 REAL, px2 REAL, px3 REAL, UNIQUE(pair, bar_close))")
+
+    def _con(self):
+        return self._sql.connect(self.path, timeout=30)
+
+    def log(self, row):
+        with self.lock, self._con() as c:
+            cur = c.execute(f"INSERT OR IGNORE INTO votes ({', '.join(self.COLS)}) VALUES ({', '.join('?' * len(self.COLS))})",
+                            [row.get(k) for k in self.COLS])
+            return cur.lastrowid if cur.rowcount else None
+
+    def set_outcome(self, rowid, h, price, result):
+        with self.lock, self._con() as c:
+            c.execute(f"UPDATE votes SET r{h} = ?, px{h} = ? WHERE rowid = ?", (result, price, rowid))
+
+    def frame(self):
+        with self._con() as c:
+            return pd.read_sql("SELECT rowid AS id, * FROM votes", c)
+
+
+AI_VJ = _VoteJournal(AI_VOTES)
+
+
+def _ai_vote(pair, m1, res, px, ts, pay):
+    """Голосование режимов по последней закрытой свече; при перевесе ≥ AI_VOTE_LOG_MIN — в журнал с живым исходом."""
+    if px is None or ts is None or res.get("bar_close") is None:
+        return
+    from wog_ai.ai_engine import stitch, _to_m1
+    from wog_ai.feature_engineering import latest_features
+    x = latest_features(stitch(_to_m1(m1))[0], window=1000)
+    votes = {}
+    for name, fn in AI_VOTE_MODES.items():
+        try:
+            votes[name] = int(fn(x))
+        except Exception:
+            votes[name] = 0
+    n_for, n_against = sum(v > 0 for v in votes.values()), sum(v < 0 for v in votes.values())
+    net = n_for - n_against
+    if abs(net) < AI_VOTE_LOG_MIN:
+        return
+    d = "BUY" if net > 0 else "SELL"
+    bc = pd.Timestamp(res["bar_close"])
+    row = {"ts": pd.Timestamp.now(tz="UTC").isoformat(), "pair": pair, "otc": int(pair.endswith(" OTC")), "bar_close": str(bc),
+           "direction": d, "net": abs(net), "n_for": n_for if net > 0 else n_against, "n_against": n_against if net > 0 else n_for,
+           "modes": json.dumps({k: v for k, v in votes.items() if v}, ensure_ascii=False), "mregime": x.get("mregime"),
+           "entry_price": px, "payout": pay, "delay_sec": round((pd.Timestamp(ts) - pd.Timestamp(bc, tz="UTC")).total_seconds(), 1)
+           if bc.tzinfo is None else round((pd.Timestamp(ts) - bc).total_seconds(), 1)}
+    rowid = AI_VJ.log(row)
+    if rowid:
+        if pair in TV_MAP:
+            PO.last_use[TV_MAP[pair][0]] = (pd.Timestamp.now(tz="UTC") + pd.Timedelta(minutes=3, seconds=10)).timestamp()
+        _mm.track(AI_VJ, rowid, {"pair": pair, "entry_price": px, "direction": d}, _po_live_price, pd.Timestamp(ts))
+
+
+def ai_votes_report(days=None):
+    """Центр решений по живому журналу: выигрыш по силе согласия режимов, по рынкам и точность каждого режима."""
+    df = AI_VJ.frame()
+    if df.empty:
+        return "Центр решений: в журнале пока нет записей."
+    if days:
+        df = df[pd.to_datetime(df.ts, utc=True) >= pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days)]
+    lines = [f"🧠 ЦЕНТР РЕШЕНИЙ AI Engine — {len(df)} решений, {str(df.ts.min())[:16]} — {str(df.ts.max())[:16]} UTC"]
+    for otc, g in df.groupby("otc"):
+        be = 52.1 if otc else 54.1
+        lines.append(f"\n{'OTC' if otc else 'Реальные пары'} (безубыток ~{be}%): выигрыш по силе согласия (перевес голосов), 1 / 2 / 3 мин")
+        for lo in (4, 6, 8, 10, 12, 14):
+            s = g[g.net >= lo]
+            parts = []
+            for h in (1, 2, 3):
+                r = s[f"r{h}"]
+                r = r[r.isin(["WIN", "LOSE"])]
+                if len(r) >= 20:
+                    w, n = int((r == "WIN").sum()), len(r)
+                    lb = _mm.wilson(w, n)[0] if hasattr(_mm, "wilson") else None
+                    parts.append(f"{w / n * 100:.1f}% ({n}{', нижн. ' + format(lb, '.0f') + '%' if lb is not None else ''})")
+                else:
+                    parts.append("—")
+            if any(p != "—" for p in parts):
+                lines.append(f"  перевес ≥ {lo:2d}: " + " | ".join(parts))
+        acc = []
+        for name in AI_VOTE_MODES:
+            v = g.modes.map(lambda m: json.loads(m or "{}").get(name, 0))
+            r = g["r1"]
+            m = (v != 0) & r.isin(["WIN", "LOSE"])
+            if m.sum() >= 30:
+                ok = ((r[m] == "WIN") == (v[m] == g.direction[m].map({"BUY": 1, "SELL": -1})))
+                acc.append((ok.mean() * 100, name, int(m.sum())))
+        if acc:
+            lines.append("  точность каждого режима (его голос против итога 1 мин): "
+                         + ", ".join(f"{n} {a:.0f}% ({k})" for a, n, k in sorted(acc, reverse=True)))
+    return "\n".join(lines)
 
 
 def _ai_safe(pair):
