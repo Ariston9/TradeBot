@@ -1,0 +1,121 @@
+# ==================== ЗАПИСЬ ТИКОВ POCKET OPTION (16.12.2026) ====================
+# Данные для квант-модели с тиковыми признаками (проверка на тиках Dukascopy: +3,5 пункта к точности).
+# Каждое обновление живого потока M1 выбранных пар = тик: время получения (UTC, мс) и текущая цена.
+# Потоки этих пар держатся открытыми всегда и занимают место в PO_MAX_STREAMS (c12).
+# Файлы: PO/ticks_po/{АКТИВ}_{ГГГГММДД}.csv; прошедшие дни сжимаются в .csv.gz (примерно в 7 раз меньше).
+# print(po_ticks_status()) — сколько тиков записано. Запись идёт только пока бот работает.
+import os, time, threading, collections, gzip, shutil
+
+PO_TICK_PAIRS = ["EUR/USD OTC", "AUD/CAD OTC", "EUR/USD"]        # [] — запись выключена
+PO_TICK_DIR   = os.path.join(os.path.dirname(LOG_FILE), "ticks_po")
+
+_PO_TICK_BUF = globals().get("_PO_TICK_BUF") or {}               # актив → очередь (время мс, цена) до записи на Диск
+_PO_TICK_N = globals().get("_PO_TICK_N") or {}                    # сколько тиков записано по активу с запуска
+_PO_TICK_SEEN = globals().get("_PO_TICK_SEEN") or {}              # время последнего записанного обновления потока
+
+
+def _po_tick_assets():
+    return {TV_MAP[p][0] for p in PO_TICK_PAIRS if p in globals().get("TV_MAP", {})}
+
+
+def _po_tick_poll():
+    """10 раз в секунду: новое обновление потока выбранной пары → тик (поток присылает обновления реже)."""
+    while True:
+        try:
+            po = globals().get("PO")
+            store = getattr(po, "store", {}) if po is not None else {}
+            for a in _po_tick_assets():
+                st = store.get(a)
+                if not st or st[0] == _PO_TICK_SEEN.get(a):
+                    continue
+                _PO_TICK_SEEN[a] = st[0]
+                forming = st[2]
+                try:
+                    px = float(forming.get("close"))
+                except Exception:
+                    continue
+                _PO_TICK_BUF.setdefault(a, collections.deque()).append((int(st[0] * 1000), px))
+        except Exception:
+            pass
+        time.sleep(0.1)
+
+
+def _po_tick_flush():
+    os.makedirs(PO_TICK_DIR, exist_ok=True)
+    for a, buf in list(_PO_TICK_BUF.items()):
+        rows = []
+        while buf:
+            rows.append(buf.popleft())
+        by_day = {}
+        for ms, px in rows:
+            by_day.setdefault(time.strftime("%Y%m%d", time.gmtime(ms / 1000)), []).append(f"{ms},{px}")
+        for day, lines in by_day.items():
+            f = os.path.join(PO_TICK_DIR, f"{a}_{day}.csv")
+            new = not os.path.exists(f)
+            with open(f, "a") as fh:
+                fh.write(("ts_ms,price\n" if new else "") + "\n".join(lines) + "\n")
+        _PO_TICK_N[a] = _PO_TICK_N.get(a, 0) + len(rows)
+
+
+def _po_tick_pack():
+    """Файлы прошедших дней (UTC) сжимаются в .csv.gz, исходный .csv удаляется. Файл текущего дня не трогается."""
+    today = time.strftime("%Y%m%d", time.gmtime())
+    if not os.path.isdir(PO_TICK_DIR):
+        return
+    for name in os.listdir(PO_TICK_DIR):
+        if not name.endswith(".csv") or name[-12:-4] >= today:
+            continue
+        src = os.path.join(PO_TICK_DIR, name)
+        dst = src + ".gz"
+        try:
+            if os.path.exists(dst):                              # архив за этот день уже есть — дописываем без заголовка
+                with gzip.open(dst, "ab") as fo, open(src, "rb") as fi:
+                    next(fi, None)
+                    shutil.copyfileobj(fi, fo)
+            else:
+                with open(src, "rb") as fi, gzip.open(dst + ".part", "wb", compresslevel=6) as fo:
+                    shutil.copyfileobj(fi, fo)
+                os.replace(dst + ".part", dst)
+            os.remove(src)
+        except Exception as e:
+            print(f"⚠️ ticks: не удалось сжать {name}: {e}")
+
+
+def _po_tick_loop():
+    """Раз в 30 с: держит потоки PO_TICK_PAIRS открытыми, дописывает тики на Диск, сжимает прошедшие дни."""
+    while True:
+        try:
+            po = globals().get("PO")
+            if po is not None and getattr(po, "state", "") == "ok":
+                for a in _po_tick_assets():
+                    po.last_use[a] = time.time() + 600           # не закрывать как простаивающий
+                    t = po.tasks.get(a)
+                    if t is None or t.done() or a not in po.store:
+                        try:
+                            po._live(a)
+                        except Exception:
+                            pass
+            _po_tick_flush()
+            _po_tick_pack()
+        except Exception as e:
+            print("⚠️ ticks:", e)
+        time.sleep(30)
+
+
+def po_ticks_status():
+    """print(po_ticks_status()) — сколько тиков записано по каждой паре с запуска."""
+    if not PO_TICK_PAIRS:
+        return "Запись тиков выключена (PO_TICK_PAIRS = [])"
+    store = getattr(globals().get("PO"), "store", {})
+    lines = [f"Тики Pocket Option → {PO_TICK_DIR}"]
+    for p in PO_TICK_PAIRS:
+        a = TV_MAP[p][0] if p in globals().get("TV_MAP", {}) else None
+        lines.append(f"  {p} ({a}): {_PO_TICK_N.get(a, 0)} тиков с запуска, {'поток открыт' if a in store else 'потока нет'}")
+    return "\n".join(lines)
+
+
+if PO_TICK_PAIRS:
+    for _name, _target in (("po-ticks-rec", _po_tick_poll), ("po-ticks", _po_tick_loop)):
+        if not any(t.name == _name and t.is_alive() for t in threading.enumerate()):
+            threading.Thread(target=_target, daemon=True, name=_name).start()
+    print(f"✅ Запись тиков: {', '.join(PO_TICK_PAIRS)} → {PO_TICK_DIR}")
