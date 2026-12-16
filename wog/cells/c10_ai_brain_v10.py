@@ -132,6 +132,11 @@ LATE_ENTRY_MAX_ATR = None      # 0.2 None = выключить фильтр (о�
 REASON_TRANSLATE_RU["LATE_ENTRY"] = "Цена уже ушла в сторону сделки — поздний вход, сигнал пропущен"
 REASON_TRANSLATE_RU["FORCED_FILTERED"] = "Сигнал против тренда M5/M15 — отсеян фильтром тренда"
 
+# 16.12: FORCED на реальных парах — живой журнал 11–16.12: 41,5% (183), архив 2 мес.: 49,5%. False = на реальных
+# парах FORCED не выдаётся (пишется как FORCED_OFF и проверяется живой ценой, если LIVE_TRACK_OFF); на OTC без изменений.
+FORCED_REAL = False
+REASON_TRANSLATE_RU["FORCED_REAL_OFF"] = "FORCED на реальных парах выключен (FORCED_REAL = False)"
+
 def _c_expiry(tag):
     if tag == "QUANT":
         return QUANT_HORIZON
@@ -286,6 +291,8 @@ def analyze_pair_every_candle(pair):
                   and (not globals().get("FORCED_ALIGN_M30", False) or t30 != -sgn))
         tag, why = "FORCED", "FORCED_LEAN"
     filt_why = "QUANT_FILTERED" if tag == "QUANT" else "FORCED_FILTERED"
+    if tag == "FORCED" and passes and not FORCED_REAL and not pair.endswith(" OTC"):
+        passes, filt_why = False, "FORCED_REAL_OFF"
     drift = _entry_drift_atr(res, direction, live_px)            # поздний вход
     late = LATE_ENTRY_MAX_ATR is not None and drift is not None and drift > LATE_ENTRY_MAX_ATR
     if passes and late:
