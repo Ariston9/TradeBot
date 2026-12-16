@@ -13,6 +13,8 @@
    тем же способом, что технические признаки старших ТФ (_attach_htf); они идут и в живой анализ, и в поиск
    гипотез исследования (SIGNED). Проверка 16.12 (исследование по 02.11–16.12, 32 инструмента): допущенных правил
    не прибавилось (0 → 0), но еженедельное исследование будет искать и среди них.
+5. (16.12) Центр решений (center=True): новые признаки wog/ai_center.py — структура HH/HL/LH/LL на M1/M5/M15,
+   зоны спроса/предложения M5/M15, микропаттерны M1 — добавляются в build_features (живой анализ и исследование).
 """
 import glob
 import os
@@ -69,6 +71,7 @@ def _apply_mtf_quant():
                 F = F.join(fe._attach_htf(F.index, hf, tf, f"q{tf}_"))     # к минуте — только закрытые свечи M5/M30
             return F
 
+        build_features.__dict__.update(base.__dict__)          # сохранить метки других дополнений (_center)
         build_features._mtfq = True
         fe.build_features = build_features
     if not getattr(rs.build_features, "_gapfix", False):
@@ -79,11 +82,14 @@ def _apply_mtf_quant():
                 rs.SIGNED.append(f"q{tf}_{c}")
 
 
-def apply(split_markets=True, research_days=None, mtf_quant=False):
+def apply(split_markets=True, research_days=None, mtf_quant=False, center=False):
     """Подменяет правила, расчёт устойчивости и признаки для исследования. Повторный вызов безопасен."""
     from wog_ai import ensemble_engine as ee, ai_engine as ae, signal_filter as sf, research as rs
     if mtf_quant:
         _apply_mtf_quant()
+    if center:                                    # до обёртки исследования (_gapfix) — она обернёт уже расширенные признаки
+        import wog.ai_center as _center
+        _center.patch_features()
 
     if split_markets and "IF25" in ee.RULES:
         ee.RULES.pop("IF25")
@@ -107,7 +113,7 @@ def apply(split_markets=True, research_days=None, mtf_quant=False):
             if research_days and len(F):                      # только последние N дней архива (память)
                 keep &= np.asarray(F.index >= F.index.max() - pd.Timedelta(days=research_days))
             F = F[keep]
-            return F.astype({col: "float32" for col in F.select_dtypes("float64").columns})
+            return F.astype({col: "float32" for col in F.select_dtypes("float64").columns}).copy()   # copy — склеить блоки (без PerformanceWarning)
 
         build_features._gapfix = True
         rs.build_features = build_features
