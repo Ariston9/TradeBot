@@ -226,7 +226,7 @@ function renderPairs(force) {                                // force — пар
   $("cnt-fx").textContent = PAIRS.filter(p => !p.otc).length || "";
   $("cnt-otc").textContent = PAIRS.filter(p => p.otc).length || "";
   let list = PAIRS.filter(p => p.otc === otc);
-  if (otc) list = list.sort((a, b) => (b.payout ?? -1) - (a.payout ?? -1));        // OTC — по выплате
+  list = list.sort((a, b) => (b.payout ?? -1) - (a.payout ?? -1));                // OTC и FX — по выплате, сверху самые высокие
   const sel = $("pair"), keep = sel.value;
   sel.innerHTML = list.length ? list.map(p => `<option value="${esc(p.pair)}">${esc(p.pair.replace(/ OTC$/, ""))}${
       p.payout == null ? " — закрыта" : p.payout >= 0 ? " · " + Math.round(p.payout) + "%" : ""}</option>`).join("")
