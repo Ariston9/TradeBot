@@ -220,7 +220,7 @@ async function loadPairs() {
   }
 }
 
-function renderPairs() {
+function renderPairs(force) {                                // force — пара, которую выбрать обязательно (из ленты)
   const otc = MARKET === "otc";
   document.querySelectorAll("#mkt button").forEach(b => b.classList.toggle("on", b.dataset.m === MARKET));
   $("cnt-fx").textContent = PAIRS.filter(p => !p.otc).length || "";
@@ -234,6 +234,7 @@ function renderPairs() {
   let want = "";
   try { want = localStorage.getItem("wog_pair_" + MARKET) || ""; } catch {}
   if (list.some(p => p.pair === keep)) want = keep;
+  if (force && list.some(p => p.pair === force)) want = force;
   if (list.some(p => p.pair === want)) sel.value = want;
   if (sel.value) onPair();
 }
@@ -360,6 +361,27 @@ function setMarkLine() {
   markLine = series.createPriceLine({ price: +m.entry, color: m.dir === "BUY" ? "#22c55e" : "#ef4444",
     lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: "вход" });
 }
+function markNote(m) {                                         // подпись под графиком для сигнала из ленты
+  const c = chartData.find(x => x.time === m.t);
+  if (!c) {
+    const first = chartData.length ? chartData[0].time : null;
+    return first != null && m.t < first
+      ? `Свеча сигнала (${hhmm(m.time)}) старше свечей, которые сейчас отдал бот. `
+      : `Свечи сигнала (${hhmm(m.time)}) нет в данных бота. `;
+  }
+  let txt = `${m.dir === "BUY" ? "▲" : "▼"} — сигнал из ленты (${hhmm(m.time)}), пунктир — вход` +
+    (["WIN", "LOSE", "DRAW"].includes(m.result) ? ", кружок — итог. " : ". ");
+  if (m.entry != null) {                                       // уровень свечей на графике ≠ цене сигнала
+    const rng = chartData.map(x => x.high - x.low).filter(v => v > 0).sort((a, b) => a - b);
+    const med = rng.length ? rng[Math.floor(rng.length / 2)] : 0;
+    const diff = Math.abs(+m.entry - c.close);
+    if (med > 0 && diff > 5 * med)
+      txt += `Внимание: котировки Pocket Option по этой паре скачут между двумя уровнями — свечи на графике ` +
+        `на ${diff.toFixed(pxDigits(c.close))} отличаются от цены сигнала (${(+m.entry).toFixed(pxDigits(c.close))}), ` +
+        `поэтому пунктир входа может быть за краем графика. `;
+  }
+  return txt;
+}
 async function loadCandles() {
   if (!series) return;
   const pair = $("pair").value;
@@ -387,10 +409,7 @@ async function loadCandles() {
     else if (fresh) chart.timeScale().fitContent();
     if (fresh || (m && !markLine) || (!m && markLine)) setMarkLine();
     requestAnimationFrame(placeMark);
-    const inData = m && chartData.some(c => c.time === m.t);
-    $("chart-note").textContent = m ? (inData ? `${m.dir === "BUY" ? "▲" : "▼"} — сигнал из ленты (${hhmm(m.time)}), пунктир — вход` +
-      (["WIN", "LOSE", "DRAW"].includes(m.result) ? ", кружок — итог. " : ". ") :
-      "Свечи этого сигнала у бота уже нет (старше 5 часов). ") + "Время на графике — UTC." : "Время на графике — UTC. Обновляется раз в 30 с.";
+    $("chart-note").textContent = m ? markNote(m) + "Время на графике — UTC." : "Время на графике — UTC. Обновляется раз в 30 с.";
   } catch (e) {
     if (pair !== $("pair").value) return;
     // уже нарисованный график НЕ стираем: показываем причину и пробуем ещё раз через 5 с
@@ -447,7 +466,8 @@ function showOnChart(r) {                                    // сигнал и�
   MARKET = String(r.pair).endsWith(" OTC") ? "otc" : "fx";
   try { localStorage.setItem("wog_market", MARKET); localStorage.setItem("wog_pair_" + MARKET, r.pair); } catch {}
   showTab("signal");
-  if (chartPair === r.pair && $("pair").value === r.pair) { renderPairs(); loadCandles(); } else renderPairs();
+  if (chartPair === r.pair && $("pair").value === r.pair) { renderPairs(r.pair); loadCandles(); } else renderPairs(r.pair);
+  if ($("pair").value !== r.pair) $("chart-note").textContent = `Пары ${r.pair} сейчас нет в списке панели (рынок закрыт или нет выплаты) — график не показать.`;
   window.scrollTo({ top: $("chart").getBoundingClientRect().top + window.scrollY - 80, behavior: "smooth" });
 }
 
