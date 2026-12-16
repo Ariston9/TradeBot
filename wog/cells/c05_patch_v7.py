@@ -32,10 +32,10 @@ ENABLED_SETUPS = {"PULLBACK": False, "REJECTION": True, "RANGE": False, "BREAKOU
 # Свой порог очков для каждого сетапа (пробой и разворот против тренда — самые «шумные», порог выше)
 MIN_POINTS_BY_SETUP = {"PULLBACK": 5, "REJECTION": 4, "RANGE": 5, "BREAKOUT": 7,
                        "BREAKOUT_RETEST": 5, "REVERSAL": 5, "LIQUIDITY_SWEEP": 4, "BREAKOUT_FADE": 4,
-                       "IMPULSE_FADE": 6}
+                       "IMPULSE_FADE": 5}
 EXPIRY_MIN = {"PULLBACK": 4, "REJECTION": 2, "RANGE": 2, "BREAKOUT": 3,
               "BREAKOUT_RETEST": 2, "REVERSAL": 1, "LIQUIDITY_SWEEP": 1,
-              "BREAKOUT_FADE": 4, "IMPULSE_FADE": 3}   # экспирация по типу сетапа (FADE работает на 5 мин, на 1 мин слабее)
+              "BREAKOUT_FADE": 4, "IMPULSE_FADE": 2}   # экспирация по типу сетапа (FADE работает на 5 мин, на 1 мин слабее)
 SCAN_OFFSET_SEC    = 3           # автосканер стартует через N сек после начала минуты
 TV_DELAY           = 0.5         # пауза между запросами к TradingView
 SCAN_PAIRS = ["EUR/USD", "EUR/CHF", "GBP/USD", "USD/JPY", "USD/CHF", "USD/CAD",
