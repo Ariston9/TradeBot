@@ -21,10 +21,12 @@
 #   ai_research_rollback()     # отменить решения последнего исследования
 #   Автоматически — раз в AI_RESEARCH_EVERY_DAYS дней ночью (AI_RESEARCH_AUTO = True).
 #
-# ЦЕНТР РЕШЕНИЙ (16.12, режим SHADOW): на каждой свече анализируемой пары голосуют режимы анализа
-# (AI_VOTE_MODES: тренды M1–M30, откаты, импульсы, Smart Money, боковик). При перевесе голосов ≥ AI_VOTE_LOG_MIN
-# решение пишется в ai_votes.sqlite3 с живым исходом через 1, 2 и 3 мин. В Telegram ничего не уходит.
-#   print(ai_votes_report())   # выигрыш по силе согласия, по рынкам и по каждому режиму
+# ЦЕНТР РЕШЕНИЙ (16.12, режим SHADOW; код — wog/ai_center.py): на каждой свече анализируемой пары 6 модулей
+# (состояние рынка, структура, сила движения, ликвидность/уровни/спрос-предложение, свечи и микроцена, статистика)
+# дают оценки; центр переводит их в откалиброванные P(BUY)/P(SELL) на 1/2/3 мин с учётом режима рынка и пары
+# и решает BUY / SELL / NO TRADE. Каждое решение — в ai_votes.sqlite3 с живым исходом через 1, 2 и 3 мин.
+# В Telegram ничего не уходит. Обучение — в еженедельном исследовании; сразу — ai_center_train().
+#   print(ai_center_report())  # живой журнал: решения, калибровка, точность модулей и методов + отчёт обучения
 # ======================================================================
 import os, sys, threading, importlib, subprocess, json, time
 import pandas as pd
@@ -40,8 +42,9 @@ AI_MTF_QUANT = True                # 16.12: количественный мод�
 AI_RESEARCH_AUTO = True            # автоматическое исследование по расписанию
 AI_RESEARCH_EVERY_DAYS = 7         # как часто
 AI_RESEARCH_HOURS_UTC = (0, 6)     # в какие часы UTC можно запускать (ночью, когда реальный рынок спит)
-AI_VOTE_MODE = "SHADOW"            # центр решений: "SHADOW" — голосование режимов только в журнал; "OFF" — выключить
-AI_VOTE_LOG_MIN = 4                # писать в журнал, если перевес голосов (за − против) не меньше
+AI_CENTER = True                   # 16.12: центр решений (wog/ai_center.py): новые признаки + 6 модулей + вероятностный центр
+AI_CENTER_MODE = "SHADOW"          # "SHADOW" — решения только в журнал ai_votes.sqlite3; "OFF" — выключить
+AI_CENTER_AUTO_TRAIN = True        # если модели центра ещё нет — обучить сразу после запуска (в отдельном процессе)
 AI_VOTES = os.path.join(os.path.dirname(LOG_FILE), "ai_votes.sqlite3")
 
 if AI_DIR not in sys.path:
@@ -54,9 +57,11 @@ from wog_ai.ai_engine import AIEngine
 from wog_ai import model_monitor as _mm
 from wog_ai import research as _rs
 from wog_ai import ensemble_engine as _ee
+import wog.ai_center as _aic                                     # 16.12: центр решений (wog/ai_center.py)
+importlib.reload(_aic)
 import wog.ai_fix as _aifix                                      # 13.12: исправления поверх пакета (wog/ai_fix.py)
 importlib.reload(_aifix)
-_aifix.apply(split_markets=AI_SPLIT_MARKETS, mtf_quant=AI_MTF_QUANT)
+_aifix.apply(split_markets=AI_SPLIT_MARKETS, mtf_quant=AI_MTF_QUANT, center=AI_CENTER)
 
 
 def _ai_make():
@@ -105,11 +110,11 @@ def _ai_shadow(pair):
     pay = PO.payout(pair)
     res = AI.analyze(pair, m1, payout_pct=pay, live_price=px, now=pd.Timestamp.now(tz="UTC"))
     _AI_CNT["calls"] += 1
-    if AI_VOTE_MODE == "SHADOW":
+    if AI_CENTER and AI_CENTER_MODE == "SHADOW":
         try:
-            _ai_vote(pair, m1, res, px, ts, pay)
+            _ai_center_step(pair, m1, res, px, ts, pay)
         except Exception as e:
-            _AI_CNT["last_err"] = f"голосование {pair}: {type(e).__name__}: {e}"
+            _AI_CNT["last_err"] = f"центр решений {pair}: {type(e).__name__}: {e}"
     if ts is not None:                                              # задержка входа после закрытия свечи
         res["delay_sec"] = round((pd.Timestamp(ts) - bc).total_seconds(), 1)
         _AI_CNT["delays"] = (_AI_CNT["delays"] + [res["delay_sec"]])[-500:]
@@ -129,49 +134,10 @@ def _ai_shadow(pair):
     print(f"🤖 AI [{pair}] {res['action']} {res['direction']} {res['expiry'] or '-'} мин {est} {','.join(res['reasons'])}")
 
 
-# ---------------- центр решений: голосование режимов анализа (16.12) ----------------
-def _vthr(v, k):
-    return 0 if v != v or abs(v) < k else (1 if v > 0 else -1)
-
-
-def _vsg(v):
-    return 0 if v != v or v == 0 else (1 if v > 0 else -1)
-
-
-def _vflag(x, up, dn):
-    return _vsg(float(x.get(up) or 0) - float(x.get(dn) or 0))
-
-
-# Режим анализа: функция(признаки последней закрытой свечи AI Engine) → +1 BUY, −1 SELL, 0 — воздерживается.
-# Новый режим — одна строка. Голоса сравниваются по журналу: ai_votes_report() показывает точность каждого.
-AI_VOTE_MODES = {
-    "тренд M1": lambda x: _vsg(x["sl_ema20"]),
-    "тренд M5": lambda x: _vsg(x["m5_sl_ema20"]),
-    "тренд M15": lambda x: _vsg(x["m15_sl_ema20"]),
-    "тренд M30": lambda x: _vsg(x["m30_sl_ema20"]),
-    "структура M30": lambda x: _vsg(x["m30_struct"]),
-    "направление режима": lambda x: _vsg(x["mr_dir"]),
-    "RSI откат": lambda x: -_vthr(x["rsi14"] - 50, 20),
-    "Боллинджер откат": lambda x: -_vthr(x["bb_pos"] - 0.5, 0.45),
-    "стохастик откат": lambda x: -_vthr(x["stoch_k"] - 50, 35),
-    "импульс M1": lambda x: _vthr(x["roc3"], 1.0),
-    "импульс M5": lambda x: _vthr(x.get("q5_roc3", float("nan")), 1.0),
-    "импульс M30": lambda x: _vthr(x.get("q30_roc3", float("nan")), 1.0),
-    "против импульсной свечи": lambda x: -_vthr(x["impulse_size"], 2.0),
-    "свеча": lambda x: _vsg(x["body"]),
-    "MACD": lambda x: _vsg(x["macd_hist"]),
-    "DI": lambda x: _vsg(x["di_diff"]),
-    "SMC: BOS": lambda x: _vflag(x, "bos_up5", "bos_dn5"),
-    "SMC: CHoCH": lambda x: _vflag(x, "choch_up", "choch_dn"),
-    "SMC: снятие ликвидности": lambda x: _vflag(x, "sweep_l", "sweep_h"),
-    "SMC: FVG": lambda x: _vflag(x, "fvg_up5", "fvg_dn5"),
-    "боковик: против края": lambda x: -_vthr(x["bb_pos"] - 0.5, 0.45) if x.get("mregime") == "SIDEWAYS" else 0,
-}
-
-
+# ---------------- центр решений (16.12): 6 модулей → вероятности → BUY / SELL / NO TRADE ----------------
 class _VoteJournal:
     COLS = ["ts", "pair", "otc", "bar_close", "direction", "net", "n_for", "n_against", "modes", "mregime",
-            "entry_price", "payout", "delay_sec"]
+            "entry_price", "payout", "delay_sec", "mods", "mod_p", "p1", "p2", "p3", "decision", "c_expiry", "reason"]
 
     def __init__(self, path):
         import sqlite3
@@ -179,6 +145,10 @@ class _VoteJournal:
         with self._con() as c:
             c.execute(f"CREATE TABLE IF NOT EXISTS votes ({', '.join(self.COLS)}, r1 TEXT, r2 TEXT, r3 TEXT, "
                       "px1 REAL, px2 REAL, px3 REAL, UNIQUE(pair, bar_close))")
+            have = {r[1] for r in c.execute("PRAGMA table_info(votes)")}
+            for col in self.COLS:                                       # журнал прежней версии — добавить колонки
+                if col not in have:
+                    c.execute(f"ALTER TABLE votes ADD COLUMN {col}")
 
     def _con(self):
         return self._sql.connect(self.path, timeout=30)
@@ -199,32 +169,43 @@ class _VoteJournal:
 
 
 AI_VJ = _VoteJournal(AI_VOTES)
+_AI_CM = {"model": None, "mtime": None}
 
 
-def _ai_vote(pair, m1, res, px, ts, pay):
-    """Голосование режимов по последней закрытой свече; при перевесе ≥ AI_VOTE_LOG_MIN — в журнал с живым исходом."""
+def _center_model():
+    """Модель центра (перечитывается, когда обучение записало новый файл)."""
+    path = os.path.join(AI_DIR, "research", _aic.MODEL_FILE)
+    mt = os.path.getmtime(path) if os.path.exists(path) else None
+    if mt != _AI_CM["mtime"]:
+        _AI_CM.update(model=_aic.load_model(AI_DIR), mtime=mt)
+    return _AI_CM["model"]
+
+
+def _ai_center_step(pair, m1, res, px, ts, pay):
+    """Модули и решение центра по последней закрытой свече → журнал с живым исходом через 1, 2 и 3 мин."""
     if px is None or ts is None or res.get("bar_close") is None:
         return
     from wog_ai.ai_engine import stitch, _to_m1
     from wog_ai.feature_engineering import latest_features
     x = latest_features(stitch(_to_m1(m1))[0], window=1000)
-    votes = {}
-    for name, fn in AI_VOTE_MODES.items():
-        try:
-            votes[name] = int(fn(x))
-        except Exception:
-            votes[name] = 0
-    n_for, n_against = sum(v > 0 for v in votes.values()), sum(v < 0 for v in votes.values())
-    net = n_for - n_against
-    if abs(net) < AI_VOTE_LOG_MIN:
-        return
-    d = "BUY" if net > 0 else "SELL"
+    G = x.to_frame().T
+    votes = _aic.module_votes(G)
+    dec = _aic.decide(_center_model(), x, pair, pay, votes)
+    flat = {f"{mk}: {name}": int(v[0]) for mk, vv in votes.items() for name, v in vv.items() if v[0]}
+    n_for, n_against = sum(v > 0 for v in flat.values()), sum(v < 0 for v in flat.values())
+    p_ref = dec["p"].get(dec["expiry"] or 1)
+    d = dec["decision"] if dec["decision"] != "NO_TRADE" else (("BUY" if p_ref >= 0.5 else "SELL") if p_ref is not None
+                                                               else ("BUY" if n_for >= n_against else "SELL"))
     bc = pd.Timestamp(res["bar_close"])
+    bc_utc = bc.tz_localize("UTC") if bc.tzinfo is None else bc
     row = {"ts": pd.Timestamp.now(tz="UTC").isoformat(), "pair": pair, "otc": int(pair.endswith(" OTC")), "bar_close": str(bc),
-           "direction": d, "net": abs(net), "n_for": n_for if net > 0 else n_against, "n_against": n_against if net > 0 else n_for,
-           "modes": json.dumps({k: v for k, v in votes.items() if v}, ensure_ascii=False), "mregime": x.get("mregime"),
-           "entry_price": px, "payout": pay, "delay_sec": round((pd.Timestamp(ts) - pd.Timestamp(bc, tz="UTC")).total_seconds(), 1)
-           if bc.tzinfo is None else round((pd.Timestamp(ts) - bc).total_seconds(), 1)}
+           "direction": d, "net": n_for - n_against if d == "BUY" else n_against - n_for, "n_for": n_for if d == "BUY" else n_against,
+           "n_against": n_against if d == "BUY" else n_for, "modes": json.dumps(flat, ensure_ascii=False),
+           "mregime": x.get("mregime"), "entry_price": px, "payout": pay,
+           "delay_sec": round((pd.Timestamp(ts) - bc_utc).total_seconds(), 1),
+           "mods": json.dumps(dec["scores"]), "mod_p": json.dumps(dec["mod_p"]),
+           "p1": dec["p"].get(1), "p2": dec["p"].get(2), "p3": dec["p"].get(3),
+           "decision": dec["decision"], "c_expiry": dec["expiry"], "reason": dec["reason"]}
     rowid = AI_VJ.log(row)
     if rowid:
         if pair in TV_MAP:
@@ -232,43 +213,71 @@ def _ai_vote(pair, m1, res, px, ts, pay):
         _mm.track(AI_VJ, rowid, {"pair": pair, "entry_price": px, "direction": d}, _po_live_price, pd.Timestamp(ts))
 
 
-def ai_votes_report(days=None):
-    """Центр решений по живому журналу: выигрыш по силе согласия режимов, по рынкам и точность каждого режима."""
+def _wr(r):
+    r = r[r.isin(["WIN", "LOSE"])]
+    if len(r) < 20:
+        return "—"
+    w, n = int((r == "WIN").sum()), len(r)
+    return f"{w / n * 100:.1f}% ({n}, нижн. {_mm.wilson(w, n)[0]:.0f}%)"
+
+
+def ai_center_report(days=None):
+    """Центр решений по живому журналу + отчёт последнего обучения."""
     df = AI_VJ.frame()
+    lines = []
     if df.empty:
-        return "Центр решений: в журнале пока нет записей."
-    if days:
-        df = df[pd.to_datetime(df.ts, utc=True) >= pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days)]
-    lines = [f"🧠 ЦЕНТР РЕШЕНИЙ AI Engine — {len(df)} решений, {str(df.ts.min())[:16]} — {str(df.ts.max())[:16]} UTC"]
-    for otc, g in df.groupby("otc"):
-        be = 52.1 if otc else 54.1
-        lines.append(f"\n{'OTC' if otc else 'Реальные пары'} (безубыток ~{be}%): выигрыш по силе согласия (перевес голосов), 1 / 2 / 3 мин")
-        for lo in (4, 6, 8, 10, 12, 14):
-            s = g[g.net >= lo]
-            parts = []
-            for h in (1, 2, 3):
-                r = s[f"r{h}"]
-                r = r[r.isin(["WIN", "LOSE"])]
-                if len(r) >= 20:
-                    w, n = int((r == "WIN").sum()), len(r)
-                    lb = _mm.wilson(w, n)[0] if hasattr(_mm, "wilson") else None
-                    parts.append(f"{w / n * 100:.1f}% ({n}{', нижн. ' + format(lb, '.0f') + '%' if lb is not None else ''})")
-                else:
-                    parts.append("—")
-            if any(p != "—" for p in parts):
-                lines.append(f"  перевес ≥ {lo:2d}: " + " | ".join(parts))
-        acc = []
-        for name in AI_VOTE_MODES:
-            v = g.modes.map(lambda m: json.loads(m or "{}").get(name, 0))
-            r = g["r1"]
-            m = (v != 0) & r.isin(["WIN", "LOSE"])
-            if m.sum() >= 30:
-                ok = ((r[m] == "WIN") == (v[m] == g.direction[m].map({"BUY": 1, "SELL": -1})))
-                acc.append((ok.mean() * 100, name, int(m.sum())))
-        if acc:
-            lines.append("  точность каждого режима (его голос против итога 1 мин): "
-                         + ", ".join(f"{n} {a:.0f}% ({k})" for a, n, k in sorted(acc, reverse=True)))
+        lines.append("Центр решений: в живом журнале пока нет записей.")
+    else:
+        if days:
+            df = df[pd.to_datetime(df.ts, utc=True) >= pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days)]
+        lines.append(f"🧠 ЦЕНТР РЕШЕНИЙ — живой журнал: {len(df)} свечей, {str(df.ts.min())[:16]} — {str(df.ts.max())[:16]} UTC")
+        for otc, g in df.groupby("otc"):
+            be = 52.1 if otc else 54.1
+            lines.append(f"\n{'OTC' if otc else 'Реальные пары'} (безубыток ~{be}%)")
+            dec = g[g.decision.isin(["BUY", "SELL"])] if "decision" in g else g.iloc[:0]
+            if len(dec):
+                parts = []
+                for h in (1, 2, 3):
+                    s = dec[dec.c_expiry == h]
+                    if len(s):
+                        parts.append(f"{h} мин: {_wr(s[f'r{h}'])}")
+                lines.append(f"  решения BUY/SELL центра: {len(dec)} — " + "; ".join(parts))
+            else:
+                lines.append("  решений BUY/SELL пока нет (центр отвечал NO TRADE): " + ", ".join(
+                    f"{_aic.REASON_RU.get(k, k)} {v}" for k, v in g.reason.value_counts().items()) if "reason" in g else "")
+            if "p1" in g and g.p1.notna().any():          # калибровка: обещанная P(BUY) против факта (по 1 мин)
+                q = g[g.p1.notna() & g.r1.isin(["WIN", "LOSE"])].copy()
+                if len(q) >= 50:
+                    q["up"] = ((q.r1 == "WIN") == (q.direction == "BUY")).astype(float)
+                    q["bin"] = pd.cut(q.p1.astype(float), [0, .45, .48, .5, .52, .55, 1])
+                    t = q.groupby("bin", observed=True).agg(p=("p1", "mean"), f=("up", "mean"), n=("up", "size"))
+                    lines.append("  калибровка 1 мин (P(BUY) → факт роста): " + "; ".join(
+                        f"{r.p * 100:.1f}% → {r.f * 100:.1f}% (n {r.n})" for r in t.itertuples() if r.n >= 20))
+            if "mods" in g and g.mods.notna().any():      # точность модулей: знак оценки модуля против итога 1 мин
+                M = pd.DataFrame([json.loads(m or "{}") for m in g.mods], index=g.index)
+                up = ((g.r1 == "WIN") == (g.direction == "BUY"))
+                okr = g.r1.isin(["WIN", "LOSE"])
+                acc = []
+                for mk in _aic.MOD_KEYS:
+                    if mk in M:
+                        v = M[mk].astype(float)
+                        m = okr & (v.abs() > 0)
+                        if m.sum() >= 30:
+                            acc.append((((v[m] > 0) == up[m]).mean() * 100, _aic.MODULES[mk][0], int(m.sum())))
+                if acc:
+                    lines.append("  точность модулей (знак оценки против итога 1 мин): " + ", ".join(f"{n} {a:.1f}% ({k})" for a, n, k in acc))
+            for lo in (4, 8, 12, 16):                     # «простое согласие» методов — для сравнения с центром
+                s = g[g.net >= lo]
+                if len(s) >= 20:
+                    lines.append(f"  простое согласие методов ≥ {lo:2d}: 1 мин {_wr(s.r1)} | 3 мин {_wr(s.r3)}")
+    rep = sorted([f for f in os.listdir(os.path.join(AI_DIR, "research")) if f.startswith("center_report_")]) \
+        if os.path.isdir(os.path.join(AI_DIR, "research")) else []
+    lines.append("\n" + (open(os.path.join(AI_DIR, "research", rep[-1]), encoding="utf-8").read() if rep
+                         else "Центр ещё не обучался: ai_center_train()"))
     return "\n".join(lines)
+
+
+ai_votes_report = ai_center_report
 
 
 def _ai_safe(pair):
@@ -380,10 +389,18 @@ def _ai_research_state():
         return {}
 
 
-def _ai_research_run():
+def _ai_research_run(what="research"):
+    """what="research" — исследование (+ обучение центра решений, если AI_CENTER); "center" — только обучение центра."""
     global AI
-    code = ("import sys, wog.ai_fix as f; f.apply(split_markets=%r, research_days=%r, mtf_quant=%r); from wog_ai import research as r; "
-            "r.research_cycle(sys.argv[1], sys.argv[2])" % (AI_SPLIT_MARKETS, AI_RESEARCH_DAYS, AI_MTF_QUANT))    # 13.12: с теми же исправлениями, что и бот
+    if what == "center" and not AI_CENTER:
+        print("Центр решений выключен (AI_CENTER = False).")
+        return
+    code = ("import sys, gc, wog.ai_fix as f; f.apply(split_markets=%r, research_days=%r, mtf_quant=%r, center=%r); "
+            % (AI_SPLIT_MARKETS, AI_RESEARCH_DAYS, AI_MTF_QUANT, AI_CENTER))      # 13.12: с теми же исправлениями, что и бот
+    if what == "research":
+        code += "from wog_ai import research as r; r.research_cycle(sys.argv[1], sys.argv[2]); gc.collect(); "
+    if AI_CENTER:
+        code += "import wog.ai_center as c; c.train_from_archive(sys.argv[1], sys.argv[2])"
     cmd = [sys.executable, "-c", code, os.path.join(_PO_DIR, "candles"), AI_DIR]
     repo = os.path.dirname(os.path.dirname(os.path.abspath(_aifix.__file__)))
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([AI_DIR, repo, os.environ.get("PYTHONPATH", "")]))
@@ -395,7 +412,9 @@ def _ai_research_run():
             _AI_RS["log"].append(line.rstrip())
             print("🔬", line.rstrip())
         p.wait()
-        if p.returncode == 0:
+        if p.returncode == 0 and what == "center":
+            print("🧠 Центр решений обучен. Отчёт: print(ai_center_report())")
+        elif p.returncode == 0:
             AI = _ai_make()                                  # новые правила и фильтры — сразу в работу
             st = _ai_research_state()
             print(f"🔬 Исследование завершено. Добавлено правил: {len(st.get('added', []))}, снято: {len(st.get('retired', []))}, "
@@ -420,6 +439,18 @@ def ai_research(wait=False):
         th.join()
 
 
+def ai_center_train(wait=False):
+    """Обучить центр решений сейчас по архиву свечей (в отдельном процессе, ~2–5 мин; бот работает)."""
+    if _AI_RS["running"]:
+        print("Уже идёт исследование или обучение.")
+        return
+    th = threading.Thread(target=_ai_research_run, args=("center",), daemon=True)
+    th.start()
+    print("🧠 Обучение центра решений запущено в отдельном процессе. Отчёт потом: print(ai_center_report())")
+    if wait:
+        th.join()
+
+
 def ai_research_report():
     path = _ai_research_state().get("report")
     if not path or not os.path.exists(path):
@@ -440,6 +471,9 @@ def _ai_research_scheduler():
     while True:
         time.sleep(60)
         try:
+            if (AI_CENTER and AI_CENTER_AUTO_TRAIN and not _AI_RS["running"]
+                    and not os.path.exists(os.path.join(AI_DIR, "research", _aic.MODEL_FILE))):
+                _ai_research_run("center")                  # модели центра ещё нет — обучить сразу
             if AI_RESEARCH_AUTO and not _AI_RS["running"]:
                 last = _ai_research_state().get("last_run")
                 age = (pd.Timestamp.now(tz="UTC") - pd.Timestamp(last)).days if last else 10 ** 6
@@ -456,6 +490,9 @@ if not globals().get("_AI_RS_SCHED"):
     _AI_RS_SCHED.start()
 
 
+print(f"🧠 Центр решений: {AI_CENTER_MODE if AI_CENTER else 'OFF'}; модель "
+      + (f"обучена {(_center_model() or {}).get('trained_at', '')[:16].replace('T', ' ')} UTC" if _center_model()
+         else ("ещё нет — обучение начнётся через минуту" if AI_CENTER and AI_CENTER_AUTO_TRAIN else "ещё нет — ai_center_train()")))
 print(f"✅ AI Engine {wog_ai.__version__} подключён. Режим: {AI_ENGINE_MODE}. Книга правил: "
       + "; ".join(f"{r} 2м {AI.book.posterior(r, 2)['p'] * 100:.0f}% (L {AI.book.posterior(r, 2)['lo'] * 100:.0f}%, n {AI.book.posterior(r, 2)['n']})"
                   for r in AI.book.stats))
