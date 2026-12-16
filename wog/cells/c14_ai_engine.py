@@ -137,7 +137,8 @@ def _ai_shadow(pair):
 # ---------------- центр решений (16.12): 6 модулей → вероятности → BUY / SELL / NO TRADE ----------------
 class _VoteJournal:
     COLS = ["ts", "pair", "otc", "bar_close", "direction", "net", "n_for", "n_against", "modes", "mregime",
-            "entry_price", "payout", "delay_sec", "mods", "mod_p", "p1", "p2", "p3", "decision", "c_expiry", "reason"]
+            "entry_price", "payout", "delay_sec", "mods", "mod_p", "p1", "p2", "p3", "decision", "c_expiry", "reason",
+            "sl21", "adx", "bodies"]
 
     def __init__(self, path):
         import sqlite3
@@ -205,7 +206,10 @@ def _ai_center_step(pair, m1, res, px, ts, pay):
            "delay_sec": round((pd.Timestamp(ts) - bc_utc).total_seconds(), 1),
            "mods": json.dumps(dec["scores"]), "mod_p": json.dumps(dec["mod_p"]),
            "p1": dec["p"].get(1), "p2": dec["p"].get(2), "p3": dec["p"].get(3),
-           "decision": dec["decision"], "c_expiry": dec["expiry"], "reason": dec["reason"]}
+           "decision": dec["decision"], "c_expiry": dec["expiry"], "reason": dec["reason"],
+           # 16.12: для проверки входов на откате после рывка — наклон EMA21 (ATR), ADX, цвет 3 последних свечей (старая → новая)
+           "sl21": round(float(x.get("sl21") or 0.0), 3), "adx": round(float(x.get("adx") or 0.0), 1),
+           "bodies": "".join("+" if v > 0 else "-" if v < 0 else "0" for v in (m1["close"].values[-3:] - m1["open"].values[-3:]))}
     rowid = AI_VJ.log(row)
     if rowid:
         if pair in TV_MAP:
