@@ -1,7 +1,8 @@
 # ==================== ЗАПИСЬ ТИКОВ POCKET OPTION (16.12.2026) ====================
 # Данные для квант-модели с тиковыми признаками (проверка на тиках Dukascopy: +3,5 пункта к точности).
 # Каждое обновление живого потока M1 выбранных пар = тик: время получения (UTC, мс) и текущая цена.
-# Потоки этих пар держатся открытыми всегда и занимают место в PO_MAX_STREAMS (c12).
+# Потоки этих пар держатся открытыми всегда и занимают место в PO_MAX_STREAMS (c12),
+# поэтому автосканер берёт на столько же пар меньше (иначе часть его сигналов остаётся без живой цены и result_live).
 # Файлы: PO/ticks_po/{АКТИВ}_{ГГГГММДД}.csv; прошедшие дни сжимаются в .csv.gz (примерно в 7 раз меньше).
 # print(po_ticks_status()) — сколько тиков записано. Запись идёт только пока бот работает.
 import os, time, threading, collections, gzip, shutil
@@ -112,6 +113,21 @@ def po_ticks_status():
         a = TV_MAP[p][0] if p in globals().get("TV_MAP", {}) else None
         lines.append(f"  {p} ({a}): {_PO_TICK_N.get(a, 0)} тиков с запуска, {'поток открыт' if a in store else 'потока нет'}")
     return "\n".join(lines)
+
+
+# 16.12: лимит PO_MAX_STREAMS общий — пары для тиков, которых нет в списке автосканера, отнимают у него места.
+_PO_ALLOWED_BASE = getattr(_po_allowed, "_base", _po_allowed)
+
+
+def _po_allowed():
+    s = _PO_ALLOWED_BASE()
+    extra = [p for p in PO_TICK_PAIRS if p not in s]
+    if not extra:
+        return s
+    keep = sorted(s, key=lambda p: (_is_otc(p), -(PO.payout(p) or 0)))      # сначала реальные, потом по выплате
+    return set(keep[:max(0, PO_MAX_STREAMS - len(extra))])
+
+_po_allowed._base = _PO_ALLOWED_BASE
 
 
 if PO_TICK_PAIRS:
