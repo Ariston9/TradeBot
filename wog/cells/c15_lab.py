@@ -28,7 +28,7 @@ importlib.reload(_lab); importlib.reload(_reg)
 LAB_ENABLED         = True
 LAB_AUTO_DISABLE    = True      # выключать сетап, только если он УВЕРЕННО ниже безубыточности (CUSUM + интервал Уилсона, ≥100 сделок)
 LAB_PAYOUT          = 0.85      # выплата для безубыточности (54,1%)
-LAB_CHECK_EVERY_MIN = 60
+LAB_CHECK_EVERY_MIN = 120
 LAB_DAILY_HOUR_UTC  = 6
 LAB_SIGNAL_DAYS     = 30        # окно лога сигналов
 
