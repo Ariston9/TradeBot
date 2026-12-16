@@ -169,7 +169,7 @@ def _ai_regime(pair, bc):
             x = latest_features(m1s, window=1000)
             c = m1s["close"].values[-61:]
             path = float(np.abs(np.diff(c)).sum())
-            out = {"mregime": x.get("mregime"), "mr_dir": float(x.get("mr_dir") or 0.0),
+            out = {"mregime": x.get("mregime"), "mr_dir": float(x.get("mr_dir") or 0.0), "sl21": float(x.get("sl21") or 0.0),
                    "step": "PRICE_STEP_RECENT" in data_anomalies(m1s, step_flags=steps),
                    "er60": abs(c[-1] - c[0]) / path if path > 0 else 0.0}   # эффективность движения за 60 мин (0 — на месте, 1 — по прямой)
     except Exception as e:
@@ -369,6 +369,7 @@ def analyze_pair_every_candle(pair):
                     "entry_drift_atr": drift,
                     "ai_mregime": air["mregime"] if air else None, "ai_step": air["step"] if air else None,
                     "ai_er60": round(air["er60"], 4) if air else None,
+                    "ai_sl21": round(air["sl21"], 3) if air else None,      # 16.12: наклон EMA21 в ATR — проверка входов на откате
                 }
                 exp = _c_expiry(tag)
                 if passes:
