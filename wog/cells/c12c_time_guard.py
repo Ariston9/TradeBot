@@ -404,47 +404,62 @@ if not getattr(_POFeed.get_hist, "_pog", False):                         # ис�
     _POFeed._pog_base_get_hist = _POFeed.get_hist
 
 
-def _pog_get_hist(self, symbol, exchange=None, interval=None, n_bars=300, **kw):
-    """v2: пропуски в свечах (2 ч начала потока, окно до первой живой свечи) заполняются свежими свечами
-    get_candles_advanced и архивом; приоритет — живые свечи потока."""
-    m1 = self._PERIOD.get(interval, 60) == 60
-    try:
-        df = self._pog_base_get_hist(symbol, exchange, interval, n_bars, **kw)
-    except Exception:
-        if not m1:
-            raise
-        df = None
-    if not m1:
-        if df is not None:
-            df.index.name = "datetime"
-        return df
+def _pog_m1(self, symbol, exchange, n_bars, **kw):
+    """M1 из всех источников: свечи брокера (точные OHLC, отстают на 6–9 мин) → поток/архив из c12 →
+    живые минуты из формирующейся свечи (до последней закрытой минуты) → архив. Только закрытые минуты."""
     cols = ["open", "high", "low", "close", "volume"]
+    try:
+        df = self._pog_base_get_hist(symbol, exchange, Interval.in_1_minute, n_bars, **kw)
+    except Exception as e:
+        df, err = None, e
+    else:
+        err = None
     parts = []
-    fr = _pog_fresh_df(symbol)                                       # свечи брокера (точные OHLC, отстают на 6–9 мин)
+    fr = _pog_fresh_df(symbol)
     if fr is not None and not fr.empty:
         parts.append(fr)
     if df is not None and not df.empty:
         parts.append(df)
-    lv = _POG["live"].get(symbol)                                    # живые минуты из формирующейся свечи — до последней
+    lv = _POG["live"].get(symbol)
     if lv:
-        parts.append(pd.DataFrame([list(v) + [0.0] for v in lv.values()], columns=cols,
+        parts.append(pd.DataFrame([list(v) + [0.0] for v in list(lv.values())], columns=cols,
                                   index=pd.to_datetime(list(lv.keys()), unit="s")))
     ar = self._arch_get(symbol)
     if ar is not None and not ar.empty:
         parts.append(ar.tail(n_bars + 300))
     if not parts:
-        return df
+        if err is not None:
+            raise err
+        return None
     comb = pd.concat([p.reindex(columns=cols) for p in parts])
+    comb.index = pd.DatetimeIndex(comb.index)
+    if comb.index.tz is not None:
+        comb.index = comb.index.tz_convert(None)
     comb = comb[~comb.index.duplicated(keep="first")].sort_index()
     comb = comb[comb.index <= pd.Timestamp.utcnow().tz_localize(None).floor("min") - pd.Timedelta(minutes=1)]
     comb.index.name = "datetime"                                     # бот читает df.reset_index()["datetime"]
-    df = comb.tail(n_bars)
-    if PO_GUARD_MIN_CONT and n_bars <= 300:
-        tail = df.index[-PO_GUARD_MIN_CONT:]
-        if len(tail) < PO_GUARD_MIN_CONT or (tail.to_series().diff() > pd.Timedelta(minutes=PO_GUARD_MAX_GAP_MIN)).any():
-            _POG["blocked"][symbol] += 1
-            raise RuntimeError(f"Pocket Option: по {symbol} нет {PO_GUARD_MIN_CONT} мин непрерывной истории")
-    return df
+    return comb.tail(n_bars)
+
+
+def _pog_get_hist(self, symbol, exchange=None, interval=None, n_bars=300, **kw):
+    """v4 (17.12): M1 — склейка всех источников (_pog_m1). M5/M15 — из той же склеенной M1, иначе старшие
+    таймфреймы брались из начальной пачки потока и отставали на часы («Нет свежих котировок» на M15)."""
+    period = self._PERIOD.get(interval, 60)
+    k = max(1, period // 60)
+    df = _pog_m1(self, symbol, exchange, n_bars * k + k, **kw)
+    if df is None or df.empty:
+        return df
+    if k == 1:
+        if PO_GUARD_MIN_CONT and n_bars <= 300:
+            tail = df.index[-PO_GUARD_MIN_CONT:]
+            if len(tail) < PO_GUARD_MIN_CONT or (tail.to_series().diff() > pd.Timedelta(minutes=PO_GUARD_MAX_GAP_MIN)).any():
+                _POG["blocked"][symbol] += 1
+                raise RuntimeError(f"Pocket Option: по {symbol} нет {PO_GUARD_MIN_CONT} мин непрерывной истории")
+        return df.tail(n_bars)
+    out = df.resample(f"{k}min", label="left", closed="left").agg(
+        {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}).dropna()
+    out.index.name = "datetime"
+    return out.tail(n_bars)
 
 
 # ----------------------------- подключение -----------------------------
@@ -483,7 +498,7 @@ _pog_fresh_st._pog = True
 _POFeed._fresh = staticmethod(_pog_fresh_st)
 _pog_get_hist._pog = True
 _POFeed.get_hist = _pog_get_hist
-_POFeed._pog_ver = 3
+_POFeed._pog_ver = 4
 if not globals().get("_POG_THREADS"):
     threading.Thread(target=_pog_poll, daemon=True, name="po-guard-poll").start()
     threading.Thread(target=_pog_learner, daemon=True, name="po-guard-learn").start()
