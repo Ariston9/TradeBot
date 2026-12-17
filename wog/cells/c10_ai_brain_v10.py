@@ -213,6 +213,9 @@ def _price_digits(cl):
     return max(5, d0)
 
 
+PO_LIVE_WAIT_SEC = 5      # 17.12: поток открыт, но живой цены ещё нет (только открылся) — ждать её до N секунд
+
+
 def analyze_pair_every_candle(pair):
     # 15.12: анализ — 150 свечей M1 (до 200 Pocket Option отдаёт их из живого потока со сшивкой ступенек цены);
     # 450 свечей для квант-модели запрашиваются отдельно ниже — при запросе > 300 поток и сшивка не используются.
@@ -233,7 +236,14 @@ def analyze_pair_every_candle(pair):
         return None, "⚠️ Нет свежих котировок (рынок закрыт или задержка данных)."
 
     res = _decide(pair, raw1, raw5, raw15, now=now, enforce_fresh=True)
-    live_px, live_ts = globals().get("_po_live_price", lambda p: (None, None))(pair)   # текущая цена из потока
+    _lp = globals().get("_po_live_price", lambda p: (None, None))
+    live_px, live_ts = _lp(pair)                                     # текущая цена из потока
+    _t = getattr(globals().get("PO"), "tasks", {}).get(TV_MAP.get(pair, (None,))[0])
+    if live_px is None and _t is not None and not _t.done():          # 17.12: поток только открылся — ждём первую живую цену
+        _end = time.time() + PO_LIVE_WAIT_SEC
+        while live_px is None and time.time() < _end:
+            time.sleep(0.25)
+            live_px, live_ts = _lp(pair)
     res["entry_live"] = live_px
     _track = globals().get("_po_track_live", lambda *a: None)
     # 15.12: квант-модель даёт прогноз только в самых уверенных случаях (иначе None).
