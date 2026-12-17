@@ -133,10 +133,15 @@ def _po_allowed():
     active = {a for a, t in list(tasks.items()) if not t.done()}
     free = PO_MAX_STREAMS - len(active) + sum(1 for a in active if now - PO.last_use.get(a, 0) >= 120)
     out = []
+    hold = now + 60 * int(globals().get("SCAN_EVERY_MIN", 1) or 1)     # 17.12: до следующего прохода автосканера
     for p in order:
         a = TV_MAP.get(p, (None,))[0]
         if a in active:
             out.append(p)
+            # автосканер смотрит пару раз в SCAN_EVERY_MIN минут, а поток считается ненужным через 120 с —
+            # без этого между проходами потоки пар автосканера закрывались под другие пары и открывались заново
+            # (сигнал без живой цены и без result_live)
+            PO.last_use[a] = max(PO.last_use.get(a, 0), hold)
         elif free > 0:
             out.append(p)
             free -= 1
