@@ -50,8 +50,11 @@ SYSTEM = """Ты — второе мнение для центра решени�
 - modules: оценка каждого модуля от −1 до +1 и его калиброванная на истории P(BUY) (mod_p).
 - center: решение статистического центра (логистическая модель по модулям) и его P(BUY) на 1/2/3 мин.
 - candles: последние свечи M1 (30), M5 (12), M15 (8), старая → новая, [open, high, low, close] относительно
-  текущей цены в ATR(M1). Последняя M1 — только что закрылась.
-- live: текущая живая цена относительно закрытия последней свечи (в ATR) и задержка от закрытия свечи (сек).
+  закрытия последней свечи M1 в ATR(M1) (ступеньки цены в истории уже сшиты). Последняя M1 — только что закрылась.
+- live: move_atr — сдвиг живой цены от открытия текущей (формирующейся) свечи, в ATR — это реальное движение после
+  закрытия последней свечи; delay_sec — сколько секунд прошло с закрытия свечи; level_shift_atr — разница уровня между
+  историей свечей и живым потоком Pocket Option. Это известный артефакт данных (история при открытии потока бывает
+  сдвинута, живые тики верные), а не движение цены — не считай его сбоем рынка.
 
 Важно:
 - Движение на 1–3 мин почти случайно: базовая доля ~50%, на живых данных модули и центр дают 46–53%.
@@ -59,7 +62,7 @@ SYSTEM = """Ты — второе мнение для центра решени�
 - Будь откалиброван: P(BUY) 0.55 должна сбываться в 55% случаев. Без явного перевеса держи P(BUY) в 0.47–0.53.
 - BUY/SELL — только если твоя вероятность выигрыша на выбранной экспирации заметно выше безубыточной (breakeven).
   Иначе NO_TRADE. NO_TRADE — нормальное полноценное решение.
-- Не доверяй данным при признаках сбоя: скачок цены, live сильно отличается от закрытия, задержка > 10 с.
+- Сбой данных — только если |move_atr| > 3 или delay_sec > 30. Тогда NO_TRADE.
 - reason — по-русски, до 200 символов: что решило.
 Ответ — только JSON по заданной схеме."""
 
@@ -111,13 +114,39 @@ def _candles(m1, ref, atr, n1=30, n5=12, n15=8):
     return out
 
 
-def build_payload(pair, x, votes, dec, m1, live_px, delay_sec, payout_pct):
-    """Компактная сводка (dict) по признакам x (Series), голосам методов и решению центра."""
+def _stitch(m1):
+    """Сшить ступеньки цены в истории (как wog_ai.ai_engine.stitch): всё, что до ступеньки, подтягивается к уровню после."""
+    df = m1.copy()
+    if "dt_utc" in df.columns:
+        df = df.set_index(pd.to_datetime(df["dt_utc"], utc=True))
+    df = df[["open", "high", "low", "close"]].astype(float)
+    cons = df.index.to_series().diff() == pd.Timedelta(minutes=1)
+    med = (df.high - df.low).rolling(30, min_periods=5).median()
+    gap = df.open - df.close.shift()
+    step = cons & (gap.abs() > 4 * med) & (med > 0)
+    seg, g = (~cons).cumsum(), gap.where(step, 0.0)
+    sh = g[::-1].groupby(seg[::-1]).cumsum()[::-1] - g
+    for k in ("open", "high", "low", "close"):
+        df[k] = df[k] + sh
+    return df
+
+
+def build_payload(pair, x, votes, dec, m1, live_px, delay_sec, payout_pct, live_open=None):
+    """Компактная сводка (dict) по признакам x (Series), голосам методов и решению центра.
+    17.12: свечи — от закрытия последней свечи (а не от живой цены): на OTC история потока бывает сдвинута по уровню
+    на 2–11 ATR относительно живых тиков, и Fable принимал это за сбой. Живое движение — от открытия формирующейся свечи."""
     otc = int(str(pair).endswith(" OTC"))
-    atr = float(_atr(m1[["open", "high", "low", "close"]].astype(float)).iloc[-1])
+    m1 = _stitch(m1)
+    atr = float(_atr(m1).iloc[-1])
     last_close = float(m1["close"].iloc[-1])
     atr = atr if atr > 0 else max(abs(last_close) * 1e-5, 1e-9)
-    ref = float(live_px) if live_px is not None else last_close
+    ref = last_close
+    lv = {"move_atr": None, "level_shift_atr": None}
+    if live_px is not None and live_open is not None:
+        lv = {"move_atr": round((float(live_px) - float(live_open)) / atr, 2),
+              "level_shift_atr": round((float(live_open) - last_close) / atr, 2)}
+    elif live_px is not None:
+        lv["move_atr"] = round((float(live_px) - last_close) / atr, 2)
     feats = {k: _num(x.get(k)) for k in FEATURES if k in x.index and _num(x.get(k)) is not None}
     v = {mk: {name: int(a[0]) for name, a in vv.items() if a[0]} for mk, vv in votes.items()}
     pay = (payout_pct or (92 if otc else 85)) / 100.0
@@ -130,7 +159,7 @@ def build_payload(pair, x, votes, dec, m1, live_px, delay_sec, payout_pct):
         "center": {"decision": dec.get("decision"), "expiry": dec.get("expiry"), "reason": dec.get("reason"),
                    "p_buy": {str(h): p for h, p in (dec.get("p") or {}).items()}},
         "candles": _candles(m1, ref, atr),
-        "live": {"price_vs_close_atr": round((ref - last_close) / atr, 2), "delay_sec": _num(delay_sec, 1)},
+        "live": {**lv, "delay_sec": _num(delay_sec, 1)},
     }
 
 
