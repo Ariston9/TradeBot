@@ -24,7 +24,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 PO_REAL          = True     # анализировать реальные пары из вашего списка
 PO_OTC           = "ALL"   # "ALL" — все валютные OTC-пары брокера, "SAME" — OTC-версии ваших пар, "OFF" — без OTC
 PO_OTC_EXCLUDE   = {"SYPUSD_otc", "XAGUSD_otc", "XNGUSD_otc", "XPDUSD_otc", "XPTUSD_otc"}   # OTC-активы, которых нет в аккаунте
-PO_MIN_PAYOUT    = 80       # пары с выплатой ниже, %, не анализируются. Безубыточность = 100 / (100 + выплата)
+PO_MIN_PAYOUT    = 70       # пары с выплатой ниже, %, не анализируются. Безубыточность = 100 / (100 + выплата)
 PO_MAX_STREAMS   = 8        # пар у автосканера (живых потоков); лимит Pocket Option ~10. Ручной выбор пары не ограничен
 PO_ARCHIVE_EVERY = 30       # сбор архива по всем парам раз в N минут (история PO ~5,5 ч, так что без потерь)
 PO_ARCHIVE_ROWS  = 100000   # предел архива на пару: ~70 суток M1, ~5,5 МБ; старые свечи удаляются
