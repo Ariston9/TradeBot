@@ -15,6 +15,9 @@
    не прибавилось (0 → 0), но еженедельное исследование будет искать и среди них.
 5. (16.12) Центр решений (center=True): новые признаки wog/ai_center.py — структура HH/HL/LH/LL на M1/M5/M15,
    зоны спроса/предложения M5/M15, микропаттерны M1 — добавляются в build_features (живой анализ и исследование).
+6. (17.12) Определение боковика (sideways_fix=True). В пакете SIDEWAYS — всё, что не тренд (ADX < 20) и не всплеск,
+   поэтому туда попадало и начало резкого движения: ADX запаздывает, а цена уже идёт по прямой.
+   Теперь SIDEWAYS — только при |наклоне EMA21| < SIDE_MAX_SLOPE ATR; при большем наклоне — WEAK_TREND с направлением.
 """
 import glob
 import os
@@ -25,6 +28,7 @@ import pandas as pd
 MTF_QUANT_TF = (5, 30)   # старшие таймфреймы для количественного модуля
 MTF_QUANT_COLS = ["roc1", "roc3", "roc5", "roc10", "roc20", "accel", "z_close20", "z5", "rz1", "pct_rank60", "up60",
                   "skew60", "tail60", "vol_exp", "vr5_60", "ac1_60", "rng_z"]
+SIDE_MAX_SLOPE = 0.3      # боковик — только при |наклоне EMA21| меньше 0,3 ATR
 GAP_WINDOW = 60          # как живой фильтр: разрыв в последних 60 свечах M1
 MIN_STABILITY = 60       # правило лучше монетки не меньше чем в 60% недель
 WEEK_MIN_N = 30          # неделя учитывается, если в ней ≥ 30 сделок правила
@@ -82,9 +86,31 @@ def _apply_mtf_quant():
                 rs.SIGNED.append(f"q{tf}_{c}")
 
 
-def apply(split_markets=True, research_days=None, mtf_quant=False, center=False):
+def _apply_sideways_fix():
+    """SIDEWAYS при заметном наклоне EMA21 (рывок, пока ADX не вырос) → WEAK_TREND по направлению наклона."""
+    from wog_ai import market_regime as mr
+    if getattr(mr.classify_market, "_sidefix", False):
+        return
+    base = mr.classify_market
+
+    def classify_market(F):
+        out = base(F)
+        if "sl21" in F:
+            sl = F["sl21"].reindex(out.index)
+            m = (out["mregime"] == "SIDEWAYS") & (sl.abs() >= SIDE_MAX_SLOPE)
+            out.loc[m, "mregime"] = "WEAK_TREND"
+            out.loc[m, "mr_dir"] = np.sign(sl[m]).astype(float)
+        return out
+
+    classify_market._sidefix = True
+    mr.classify_market = classify_market
+
+
+def apply(split_markets=True, research_days=None, mtf_quant=False, center=False, sideways_fix=False):
     """Подменяет правила, расчёт устойчивости и признаки для исследования. Повторный вызов безопасен."""
     from wog_ai import ensemble_engine as ee, ai_engine as ae, signal_filter as sf, research as rs
+    if sideways_fix:
+        _apply_sideways_fix()
     if mtf_quant:
         _apply_mtf_quant()
     if center:                                    # до обёртки исследования (_gapfix) — она обернёт уже расширенные признаки
