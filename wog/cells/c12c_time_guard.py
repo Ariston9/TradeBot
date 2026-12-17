@@ -33,6 +33,8 @@ PO_GUARD_MAX_DEV_ATR = 0.25       # медианное расхождение з
 PO_GUARD_MIN_CONT = 60            # анализ пары — только при непрерывных последних N минутах (0 — не проверять)
 PO_GUARD_FILE = os.path.join(_PO_DIR, "po_time_shift.json")
 PO_GUARD_LIVE_KEEP = 1500         # живых минут в памяти на пару (для проверки сдвига)
+PO_GUARD_FRESH_TTL = 45           # свежие свечи get_candles_advanced по паре — не чаще раза в N секунд
+PO_GUARD_MAX_GAP_MIN = 10         # допустимый разрыв внутри последних PO_GUARD_MIN_CONT минут, мин
 
 _POG = globals().get("_POG") or {
     "shift": None, "verified": False, "at": 0.0, "src": "",            # текущий сдвиг пачек, сек
@@ -40,6 +42,11 @@ _POG = globals().get("_POG") or {
     "n_live": collections.Counter(), "n_fixed": collections.Counter(), "n_arch": collections.Counter(),
     "n_skip": collections.Counter(), "learn": {}, "blocked": collections.Counter(), "err": "",
 }
+_POG["srv"] = None                                                         # время сервера меряется заново при каждой загрузке
+if str(_POG.get("src", "")).startswith(("ручная", "временно")):                # ручные установки из отладки 17.12 — сброс
+    _POG.update(shift=None, verified=False, at=0.0, src="")
+_POG.setdefault("fresh", {})
+_POG.setdefault("srv_check", {})
 
 
 # ----------------------------- чистые функции (проверены на тиках 16–17.12) -----------------------------
@@ -50,8 +57,6 @@ def _pog_t(r):
 def _pog_relabel(rows, shift, before=None):
     """Сдвинуть метки пачки на −shift сек. before — сдвигать только свечи с меткой раньше этого времени (начальная часть
     потока); остальные (после подключения) — живые, верные. Сдвинутые свечи помечаются _shifted."""
-    if not shift:
-        return list(rows or [])
     out = []
     for r in rows or []:
         if not isinstance(r, dict):
@@ -64,7 +69,7 @@ def _pog_relabel(rows, shift, before=None):
             continue
         r = dict(r)
         for k in ("time", "timestamp"):
-            if k in r and r[k] is not None:
+            if k in r and r[k] is not None and shift:
                 r[k] = float(pd.to_numeric(r[k], errors="coerce")) - shift
         r["_shifted"] = True
         out.append(r)
@@ -209,17 +214,96 @@ def _pog_archive(self, asset, rows):
 
 # ----------------------------- перемаркировка пачек -----------------------------
 def _pog_shift():
+    """Сдвиг меток пачек, сек: измеренное время сервера → проверенный по живым свечам → наблюдаемый 2 ч."""
+    if _POG.get("srv") is not None:
+        return _POG["srv"]
     s = _POG["shift"]
     return PO_GUARD_ASSUMED_SHIFT if s is None else s
 
 
+async def _pog_adv(self, asset, span=6 * 3600):
+    """17.12 (v2): СВЕЖИЕ свечи. Сервер PO считает время в UTC+2: запрос «до сейчас» отдаёт свечи до «2 ч назад».
+    get_candles_advanced с концом «сейчас + время сервера» отдаёт свечи до текущих минут; метки → UTC."""
+    sh = _pog_shift()
+    raw = list(await self._call("get_candles_advanced", asset, 60, span, int(time.time() + sh + 600)) or [])
+    raw = [r for r in raw if isinstance(r, dict) and r.get("is_closed", True) is not False]
+    return _pog_relabel(raw, sh)
+
+
 async def _pog_history(self, asset):
+    if hasattr(self.client, "get_candles_advanced"):
+        try:
+            rows = await _pog_adv(self, asset)
+            if rows:
+                _POG["n_fixed"][asset] += len(rows)
+                return rows
+        except Exception as e:
+            _POG["err"] = f"advanced {asset}: {type(e).__name__}: {e}"
     name = "history" if hasattr(self.client, "history") else "candles"
     rows = _po_fix("history", list(await self._call(name, asset, 60) or []))[0]
-    sh = _pog_shift()
-    if sh:
-        _POG["n_fixed"][asset] += len(rows)
-    return _pog_relabel(rows, sh)
+    _POG["n_fixed"][asset] += len(rows)
+    return _pog_relabel(rows, _pog_shift())
+
+
+def _pog_fresh_df(asset):
+    """Свежие свечи пары (UTC, только закрытые) с кэшем PO_GUARD_FRESH_TTL; None — не получилось."""
+    hit = _POG["fresh"].get(asset)
+    if hit and time.time() - hit[0] < PO_GUARD_FRESH_TTL:
+        return hit[1]
+    df = None
+    try:
+        if hasattr(PO.client, "get_candles_advanced"):
+            rows = PO._run(_pog_adv(PO, asset, 4 * 3600), 30)
+            df = _po_frame([{k: v for k, v in r.items() if k != "_shifted"} for r in rows]) if rows else None
+    except Exception as e:
+        _POG["err"] = f"fresh {asset}: {type(e).__name__}: {e}"
+    _POG["fresh"][asset] = (time.time(), df)
+    return df
+
+
+def _pog_measure_server():
+    """Время сервера PO: запрос свечей с концом «сейчас + 4 ч» — последняя метка показывает «сейчас» сервера.
+    Проверка: свежие свечи после поправки совпадают с живыми (если по паре есть живые минуты)."""
+    po, now = PO, time.time()
+    assets = [a for a in _POG["live"] if len(_POG["live"][a]) >= 5] + ["EURUSD_otc", "AUDCAD_otc", "EURUSD"]
+    for a in dict.fromkeys(assets):
+        try:
+            raw = list(po._run(po._call("get_candles_advanced", a, 60, 4 * 3600, int(now + 4 * 3600)), 30) or [])
+        except Exception as e:
+            _POG["err"] = f"server {a}: {type(e).__name__}: {e}"
+            continue
+        ts = [t for t in (_pog_t(r) for r in raw if isinstance(r, dict)) if t == t]
+        if not ts:
+            continue
+        ahead = max(ts) - now
+        off = int(round(ahead / 1800) * 1800) if ahead > 900 else 0
+        if not 0 <= off <= 5 * 3600:
+            continue
+        fresh_age = now - (max(ts) - off)                                    # насколько свежа последняя свеча после поправки
+        lv = _POG["live"].get(a) or {}
+        bc = {int(t - off): float(r["close"]) for r in raw if isinstance(r, dict) for t in [_pog_t(r)] if t == t}
+        common = [m for m in lv if m in bc]
+        dev = None
+        if len(common) >= 5:
+            rng = [v[1] - v[2] for v in lv.values()]
+            atr = float(np.median(rng)) if rng else 0.0
+            dev = float(np.median([abs(bc[m] - lv[m][3]) for m in common]) / atr) if atr > 0 else None
+        ok = fresh_age < 20 * 60 and (dev is None or dev <= PO_GUARD_MAX_DEV_ATR)
+        _POG["srv_check"] = {"at": now, "asset": a, "offset": off, "fresh_age_min": round(fresh_age / 60, 1),
+                             "dev_vs_live": None if dev is None else round(dev, 3), "common": len(common)}
+        if ok:
+            if off != _POG.get("srv"):
+                print(f"🕒 Pocket Option: время сервера {off / 3600:+.2f} ч — свежие свечи берутся с этой поправкой "
+                      f"(проверка {a}: последняя свеча {fresh_age / 60:.0f} мин назад"
+                      + (f", совпадение с живыми {dev:.2f} диапазона на {len(common)} мин)" if dev is not None else ")"))
+            _POG.update(srv=off, shift=off, verified=True, at=now,
+                        src=f"время сервера {a}" + (", совпадает с живыми свечами" if dev is not None else ""))
+            try:
+                json.dump({"shift": off, "at": now, "src": "server"}, open(PO_GUARD_FILE, "w"))
+            except Exception:
+                pass
+            return off
+    return None
 
 
 async def _pog_stream(self, asset):
@@ -259,7 +343,8 @@ async def _pog_stream(self, asset):
 
 
 # ----------------------------- проверка сдвига по history() -----------------------------
-def _pog_learn_once():
+def _pog_learn_content():
+    """Сверка history() с живыми свечами (запасной способ, если get_candles_advanced нет): нужна 2+ ч живого потока."""
     po = PO
     res = {}
     for a, lv in list(_POG["live"].items()):
@@ -294,6 +379,13 @@ def _pog_learn_once():
                 pass
 
 
+def _pog_learn_once():
+    """Раз в PO_GUARD_LEARN_MIN минут: время сервера (get_candles_advanced), иначе — сверка history() с живыми свечами."""
+    if hasattr(PO.client, "get_candles_advanced") and _pog_measure_server() is not None:
+        return
+    _pog_learn_content()
+
+
 def _pog_learner():
     time.sleep(60)
     while True:
@@ -310,14 +402,36 @@ if not getattr(_POFeed.get_hist, "_pog", False):                         # ис�
 
 
 def _pog_get_hist(self, symbol, exchange=None, interval=None, n_bars=300, **kw):
-    df = self._pog_base_get_hist(symbol, exchange, interval, n_bars, **kw)
-    if df is None or not PO_GUARD_MIN_CONT or n_bars > 300 or self._PERIOD.get(interval, 60) != 60:
+    """v2: пропуски в свечах (2 ч начала потока, окно до первой живой свечи) заполняются свежими свечами
+    get_candles_advanced и архивом; приоритет — живые свечи потока."""
+    m1 = self._PERIOD.get(interval, 60) == 60
+    try:
+        df = self._pog_base_get_hist(symbol, exchange, interval, n_bars, **kw)
+    except Exception:
+        if not m1:
+            raise
+        df = None
+    if not m1:
         return df
-    tail = df.index[-PO_GUARD_MIN_CONT:]
-    if len(tail) < PO_GUARD_MIN_CONT or (tail.to_series().diff() > pd.Timedelta(minutes=2)).any():
-        _POG["blocked"][symbol] += 1
-        raise RuntimeError(f"Pocket Option: по {symbol} ещё нет {PO_GUARD_MIN_CONT} мин непрерывной истории "
-                           f"(последние 2 ч брокер в истории не отдаёт — копится из живого потока)")
+    cols = ["open", "high", "low", "close", "volume"]
+    parts = [] if df is None or df.empty else [df]
+    fr = _pog_fresh_df(symbol)
+    if fr is not None and not fr.empty:
+        parts.append(fr)
+    ar = self._arch_get(symbol)
+    if ar is not None and not ar.empty:
+        parts.append(ar.tail(n_bars + 300))
+    if not parts:
+        return df
+    comb = pd.concat([p.reindex(columns=cols) for p in parts])
+    comb = comb[~comb.index.duplicated(keep="first")].sort_index()
+    comb = comb[comb.index <= pd.Timestamp.utcnow().tz_localize(None).floor("min") - pd.Timedelta(minutes=1)]
+    df = comb.tail(n_bars)
+    if PO_GUARD_MIN_CONT and n_bars <= 300:
+        tail = df.index[-PO_GUARD_MIN_CONT:]
+        if len(tail) < PO_GUARD_MIN_CONT or (tail.to_series().diff() > pd.Timedelta(minutes=PO_GUARD_MAX_GAP_MIN)).any():
+            _POG["blocked"][symbol] += 1
+            raise RuntimeError(f"Pocket Option: по {symbol} нет {PO_GUARD_MIN_CONT} мин непрерывной истории")
     return df
 
 
@@ -334,11 +448,22 @@ _POFeed._history = _pog_history
 _POFeed._stream = _pog_stream
 _pog_get_hist._pog = True
 _POFeed.get_hist = _pog_get_hist
-_POFeed._pog_ver = 1
+_POFeed._pog_ver = 2
 if not globals().get("_POG_THREADS"):
     threading.Thread(target=_pog_poll, daemon=True, name="po-guard-poll").start()
     threading.Thread(target=_pog_learner, daemon=True, name="po-guard-learn").start()
     _POG_THREADS = True
+
+
+def _pog_first_check():
+    time.sleep(3)
+    try:
+        _pog_learn_once()
+    except Exception as e:
+        _POG["err"] = f"first check: {type(e).__name__}: {e}"
+
+
+threading.Thread(target=_pog_first_check, daemon=True, name="po-guard-first").start()
 for _a in list(getattr(PO, "tasks", {}) or {}):                             # открытые потоки — заново, уже с новой логикой
     try:
         PO._close(_a)
@@ -348,12 +473,17 @@ for _a in list(getattr(PO, "tasks", {}) or {}):                             # о
 
 def po_time_guard_status():
     s = _POG["shift"]
+    sc = _POG.get("srv_check") or {}
     lines = [f"🕒 Защита времени свечей PO: сдвиг пачек {(_pog_shift()) / 3600:+.2f} ч — "
              + (f"ПРОВЕРЕН ({_POG['src']}, {time.strftime('%d.%m %H:%M', time.gmtime(_POG['at']))} UTC)" if _POG["verified"]
                 else "НЕ проверен (принят наблюдаемый; пачки в архив не пишутся, проверка — когда живой поток пары идёт > 2 ч)"),
              f"Живых свечей записано: {sum(_POG['n_live'].values())} | свечей пачек перемаркировано: {sum(_POG['n_fixed'].values())} "
              f"| записано в архив: {sum(_POG['n_arch'].values())} | не записано (сдвиг не проверен): {sum(_POG['n_skip'].values())}",
              f"Анализ пропущен (нет {PO_GUARD_MIN_CONT} мин непрерывной истории): {sum(_POG['blocked'].values())} раз"]
+    if sc:
+        lines.append(f"  время сервера ({time.strftime('%H:%M', time.gmtime(sc['at']))}, {sc['asset']}): {sc['offset'] / 3600:+.2f} ч, "
+                     f"последняя свежая свеча {sc['fresh_age_min']} мин назад, совпадение с живыми "
+                     + (f"{sc['dev_vs_live']} диапазона на {sc['common']} мин" if sc['dev_vs_live'] is not None else "— (нет общих минут)"))
     for a, r in sorted(_POG["learn"].items()):
         lines.append(f"  проверка {a} {time.strftime('%H:%M', time.gmtime(r['at']))}: "
                      + (f"сдвиг {r['shift'] / 3600:+.2f} ч (расхождение {r.get('dev')} диапазона, общих минут {r.get('n')})"
