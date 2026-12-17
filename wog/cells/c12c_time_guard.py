@@ -118,10 +118,12 @@ def _pog_poll_once(now=None):
         f = st[2]
         m = int(st[0] // 60) * 60                                      # минута получения (наши часы, UTC)
         ft = _pog_t(f)
-        if ft == ft and abs(int(ft // 60) * 60 - m) > 60:               # метка формирующейся свечи не текущая — пропуск
-            continue
         try:
-            o, h, l, c = (float(f[k]) for k in ("open", "high", "low", "close"))
+            c = float(f["close"])
+            if ft == ft and int(ft // 60) * 60 == m:                    # метка текущая — берём OHLC формирующейся свечи
+                o, h, l = float(f["open"]), float(f["high"]), float(f["low"])
+            else:                                                       # иначе свеча строится по живой цене
+                o = h = l = c
         except Exception:
             continue
         cur = _POG["cur"].get(a)
@@ -133,7 +135,7 @@ def _pog_poll_once(now=None):
         if cur is None:
             cur = [m, o, h, l, c]
         else:
-            cur[2], cur[3], cur[4] = max(cur[2], h), min(cur[3], l), c
+            cur[2], cur[3], cur[4] = max(cur[2], h, c), min(cur[3], l, c), c
         _POG["cur"][a] = cur
     for a in list(_POG["cur"]):                                         # поток закрыт или молчит больше 3 мин:
         if a not in store or now - _POG["cur"][a][0] > 180:             # последняя минута могла быть неполной — не пишется
@@ -414,10 +416,16 @@ def _pog_get_hist(self, symbol, exchange=None, interval=None, n_bars=300, **kw):
     if not m1:
         return df
     cols = ["open", "high", "low", "close", "volume"]
-    parts = [] if df is None or df.empty else [df]
-    fr = _pog_fresh_df(symbol)
+    parts = []
+    fr = _pog_fresh_df(symbol)                                       # свечи брокера (точные OHLC, отстают на 6–9 мин)
     if fr is not None and not fr.empty:
         parts.append(fr)
+    if df is not None and not df.empty:
+        parts.append(df)
+    lv = _POG["live"].get(symbol)                                    # живые минуты из формирующейся свечи — до последней
+    if lv:
+        parts.append(pd.DataFrame([list(v) + [0.0] for v in lv.values()], columns=cols,
+                                  index=pd.to_datetime(list(lv.keys()), unit="s")))
     ar = self._arch_get(symbol)
     if ar is not None and not ar.empty:
         parts.append(ar.tail(n_bars + 300))
@@ -426,6 +434,7 @@ def _pog_get_hist(self, symbol, exchange=None, interval=None, n_bars=300, **kw):
     comb = pd.concat([p.reindex(columns=cols) for p in parts])
     comb = comb[~comb.index.duplicated(keep="first")].sort_index()
     comb = comb[comb.index <= pd.Timestamp.utcnow().tz_localize(None).floor("min") - pd.Timedelta(minutes=1)]
+    comb.index.name = "datetime"                                     # бот читает df.reset_index()["datetime"]
     df = comb.tail(n_bars)
     if PO_GUARD_MIN_CONT and n_bars <= 300:
         tail = df.index[-PO_GUARD_MIN_CONT:]
@@ -446,9 +455,32 @@ except Exception:
 _POFeed._archive = _pog_archive
 _POFeed._history = _pog_history
 _POFeed._stream = _pog_stream
+_pog_fr = _POFeed.__dict__.get("_fresh")
+if not getattr(getattr(_pog_fr, "__func__", _pog_fr), "_pog", False):
+    _POFeed._pog_base_fresh = _POFeed.__dict__["_fresh"]
+
+
+def _pog_fresh_st(st):
+    """v3: закрытые свечи потока PO — только начальная пачка (не растут после подключения), живая только формирующаяся.
+    Поток свежий, если по нему есть живая свеча последней закрытой минуты (собирается из формирующейся)."""
+    base = _POFeed._pog_base_fresh
+    base = base.__func__ if isinstance(base, staticmethod) else base
+    if base(st):
+        return True
+    a = next((k for k, v in list(PO.store.items()) if v is st), None)
+    if a is None or st is None or time.time() - st[0] > 15:
+        return False
+    now = time.time()
+    need = int(now // 60) * 60 - 60 - (60 if now % 60 < 3 else 0)
+    lv = _POG["live"].get(a)
+    return bool(lv) and max(lv) >= need
+
+
+_pog_fresh_st._pog = True
+_POFeed._fresh = staticmethod(_pog_fresh_st)
 _pog_get_hist._pog = True
 _POFeed.get_hist = _pog_get_hist
-_POFeed._pog_ver = 2
+_POFeed._pog_ver = 3
 if not globals().get("_POG_THREADS"):
     threading.Thread(target=_pog_poll, daemon=True, name="po-guard-poll").start()
     threading.Thread(target=_pog_learner, daemon=True, name="po-guard-learn").start()
