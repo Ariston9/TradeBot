@@ -212,9 +212,7 @@ def _ai_center_step(pair, m1, res, px, ts, pay):
            "sl21": round(float(x.get("sl21") or 0.0), 3), "adx": round(float(x.get("adx") or 0.0), 1),
            "bodies": "".join("+" if v > 0 else "-" if v < 0 else "0" for v in (m1["close"].values[-3:] - m1["open"].values[-3:]))}
     rowid = AI_VJ.log(row)
-    if rowid:
-        if pair in TV_MAP:
-            PO.last_use[TV_MAP[pair][0]] = (pd.Timestamp.now(tz="UTC") + pd.Timedelta(minutes=3, seconds=10)).timestamp()
+    if rowid:      # 17.12: поток пары НЕ удерживается (раньше +3 мин на каждой свече — не хватало потоков для сигналов бота)
         _mm.track(AI_VJ, rowid, {"pair": pair, "entry_price": px, "direction": d}, _po_live_price, pd.Timestamp(ts))
 
 
