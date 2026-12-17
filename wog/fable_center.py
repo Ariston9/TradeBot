@@ -3,7 +3,7 @@
 На свече анализируемой пары центр решений (wog/ai_center.py) уже посчитал признаки, голоса ~50 методов,
 оценки и вероятности 6 модулей и своё решение. Этот модуль собирает из них компактную сводку
 (+ последние свечи M1/M5/M15 в единицах ATR) и спрашивает модель Claude Fable 5.2: BUY / SELL / NO TRADE,
-P(BUY) на 1/2/3 мин и короткая причина. Ответ — строго по схеме (инструмент record_decision).
+P(BUY) на 1/2/3 мин и короткая причина. Ответ — строго по JSON-схеме (структурированный вывод;\nпринудительный вызов инструмента Fable 5.2 не поддерживает).
 
 SHADOW: решение Fable только пишется в fable_votes.sqlite3 с живым исходом; в Telegram и на кнопку пары не идёт.
 Исход считается от цены в момент ответа Fable (он отвечает несколько секунд) — так, как было бы в реальной сделке.
@@ -56,23 +56,20 @@ SYSTEM = """Ты — второе мнение для центра решени�
   Иначе NO_TRADE. NO_TRADE — нормальное полноценное решение.
 - Не доверяй данным при признаках сбоя: скачок цены, live сильно отличается от закрытия, задержка > 10 с.
 - reason — по-русски, до 200 символов: что решило.
-Ответ — только вызов инструмента record_decision."""
+Ответ — только JSON по заданной схеме."""
 
-TOOL = {
-    "name": "record_decision",
-    "description": "Записать решение по паре.",
-    "input_schema": {
-        "type": "object",
-        "properties": {
-            "decision": {"type": "string", "enum": ["BUY", "SELL", "NO_TRADE"]},
-            "expiry": {"type": "integer", "enum": [1, 2, 3], "description": "экспирация в минутах для BUY/SELL (для NO_TRADE — 1)"},
-            "p_buy_1": {"type": "number", "minimum": 0, "maximum": 1},
-            "p_buy_2": {"type": "number", "minimum": 0, "maximum": 1},
-            "p_buy_3": {"type": "number", "minimum": 0, "maximum": 1},
-            "reason": {"type": "string"},
-        },
-        "required": ["decision", "expiry", "p_buy_1", "p_buy_2", "p_buy_3", "reason"],
+SCHEMA = {                                                             # структурированный ответ (output_config.format)
+    "type": "object",
+    "properties": {
+        "decision": {"type": "string", "enum": ["BUY", "SELL", "NO_TRADE"]},
+        "expiry": {"type": "integer", "description": "экспирация в минутах для BUY/SELL: 1, 2 или 3 (для NO_TRADE — 1)"},
+        "p_buy_1": {"type": "number", "description": "P(BUY) на 1 мин, от 0 до 1"},
+        "p_buy_2": {"type": "number", "description": "P(BUY) на 2 мин, от 0 до 1"},
+        "p_buy_3": {"type": "number", "description": "P(BUY) на 3 мин, от 0 до 1"},
+        "reason": {"type": "string"},
     },
+    "required": ["decision", "expiry", "p_buy_1", "p_buy_2", "p_buy_3", "reason"],
+    "additionalProperties": False,
 }
 
 
@@ -146,18 +143,22 @@ def ask(client, payload, model=MODEL, max_tokens=400):
     msg = client.messages.create(
         model=model, max_tokens=max_tokens,
         system=[{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}],
-        tools=[TOOL], tool_choice={"type": "tool", "name": TOOL["name"]},
-        messages=[{"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}])
+        messages=[{"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}],
+        extra_body={"output_config": {"format": {"type": "json_schema", "schema": SCHEMA}}})
     lat = time.time() - t0
-    blk = next((b for b in msg.content if getattr(b, "type", "") == "tool_use"), None)
-    if blk is None:
-        raise ValueError(f"нет ответа по схеме (stop_reason={getattr(msg, 'stop_reason', '?')})")
-    d = dict(blk.input)
+    txt = "".join(getattr(b, "text", "") for b in msg.content if getattr(b, "type", "") == "text").strip()
+    if not txt:
+        raise ValueError(f"пустой ответ (stop_reason={getattr(msg, 'stop_reason', '?')})")
+    d = json.loads(txt)
     if d.get("decision") not in ("BUY", "SELL", "NO_TRADE"):
         raise ValueError(f"неверное решение: {d.get('decision')}")
     for h in (1, 2, 3):
         d[f"p_buy_{h}"] = min(1.0, max(0.0, float(d.get(f"p_buy_{h}", 0.5))))
-    d["expiry"] = int(d.get("expiry") or 1) if int(d.get("expiry") or 1) in (1, 2, 3) else 1
+    try:
+        e = int(d.get("expiry") or 1)
+    except (TypeError, ValueError):
+        e = 1
+    d["expiry"] = e if e in (1, 2, 3) else 1
     d["reason"] = str(d.get("reason", ""))[:300]
     return d, msg.usage, lat
 
