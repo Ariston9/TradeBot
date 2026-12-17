@@ -44,7 +44,9 @@ AI_RESEARCH_AUTO = True            # автоматическое исследо
 AI_RESEARCH_EVERY_DAYS = 7         # как часто
 AI_RESEARCH_HOURS_UTC = (0, 6)     # в какие часы UTC можно запускать (ночью, когда реальный рынок спит)
 AI_CENTER = True                   # 16.12: центр решений (wog/ai_center.py): новые признаки + 6 модулей + вероятностный центр
-AI_CENTER_MODE = "SHADOW"          # "SHADOW" — решения только в журнал ai_votes.sqlite3; "OFF" — выключить
+AI_CENTER_MODE = "LIVE"            # 17.12: "LIVE" — сигналы центра (CENTER) и фильтр FORCED в работе, но ТОЛЬКО по тому,
+                                   # что прошло экзамен в сейфе (рынок × экспирация); остальное — журнал. "SHADOW" — только журнал; "OFF"
+AI_CENTER_BARS = 3000              # 17.12: свечей M1 для решения центра в момент анализа (M30-тренд FORCED — нужно ≥ 1800)
 AI_CENTER_AUTO_TRAIN = True        # если модели центра ещё нет — обучить сразу после запуска (в отдельном процессе)
 AI_VOTES = os.path.join(os.path.dirname(LOG_FILE), "ai_votes.sqlite3")
 
@@ -60,6 +62,7 @@ from wog_ai import research as _rs
 from wog_ai import ensemble_engine as _ee
 import wog.ai_center as _aic                                     # 16.12: центр решений (wog/ai_center.py)
 importlib.reload(_aic)
+_aic.FORCED_H = int(globals().get("FORCED_EXPIRY_MIN", _aic.FORCED_H))   # 17.12: экспирация FORCED из настроек бота (c06)
 import wog.ai_fix as _aifix                                      # 13.12: исправления поверх пакета (wog/ai_fix.py)
 importlib.reload(_aifix)
 _aifix.apply(split_markets=AI_SPLIT_MARKETS, mtf_quant=AI_MTF_QUANT, center=AI_CENTER, sideways_fix=AI_SIDEWAYS_FIX)
@@ -111,7 +114,7 @@ def _ai_shadow(pair):
     pay = PO.payout(pair)
     res = AI.analyze(pair, m1, payout_pct=pay, live_price=px, now=pd.Timestamp.now(tz="UTC"))
     _AI_CNT["calls"] += 1
-    if AI_CENTER and AI_CENTER_MODE == "SHADOW":
+    if AI_CENTER and AI_CENTER_MODE in ("SHADOW", "LIVE"):
         try:
             _ai_center_step(pair, m1, res, px, ts, pay)
         except Exception as e:
@@ -139,7 +142,7 @@ def _ai_shadow(pair):
 class _VoteJournal:
     COLS = ["ts", "pair", "otc", "bar_close", "direction", "net", "n_for", "n_against", "modes", "mregime",
             "entry_price", "payout", "delay_sec", "mods", "mod_p", "p1", "p2", "p3", "decision", "c_expiry", "reason",
-            "sl21", "adx", "bodies"]
+            "sl21", "adx", "bodies", "f_dir", "f_ok", "f_lean", "f_pwin", "f_verdict"]
 
     def __init__(self, path):
         import sqlite3
@@ -183,16 +186,80 @@ def _center_model():
     return _AI_CM["model"]
 
 
+_AI_NOW = {}                       # 17.12: решение центра по (пара, свеча) — одно на свечу для анализа, сигналов и журнала
+_AI_NOW_LOCK = threading.Lock()
+
+
+def _bkey(t):
+    t = pd.Timestamp(t)
+    return t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
+
+
+def _center_eval(pair, m1, pay):
+    """Признаки, голоса и решение центра по закрытым свечам m1 (dt_utc/open/high/low/close)."""
+    from wog_ai.ai_engine import stitch, _to_m1
+    from wog_ai.feature_engineering import latest_features
+    x = latest_features(stitch(_to_m1(m1))[0], window=1000)
+    votes = _aic.module_votes(x.to_frame().T)
+    return {"x": x, "votes": votes, "dec": _aic.decide(_center_model(), x, pair, pay, votes)}
+
+
+def ai_center_need(pair):
+    """True — решение центра нужно анализу СРАЗУ: режим LIVE и для рынка пары что-то допущено в сейфе
+    (сигналы центра или фильтр FORCED). Иначе анализ не ждёт центр (он считается в фоне, только журнал)."""
+    if not AI_CENTER or AI_CENTER_MODE != "LIVE":
+        return False
+    m = _center_model() or {}
+    otc = 1 if str(pair).endswith(" OTC") else 0
+    return (any(v for (mk, _), v in (m.get("approved") or {}).items() if mk == otc)
+            or bool(((m.get("forced") or {}).get(otc) or {}).get("approved")))
+
+
+def ai_center_now(pair, bar_close, wait=True):
+    """17.12: решение центра в момент анализа пары (вызывает c10 до выбора сигнала). → {"x", "votes", "dec", "mode"}
+    или None: центр выключен, нет модели/данных, история не дошла до этой свечи. Одна свеча — один расчёт.
+    wait=False — только готовое решение (если уже посчитано), без расчёта."""
+    if not AI_CENTER or AI_CENTER_MODE not in ("SHADOW", "LIVE") or bar_close is None:
+        return None
+    key = (pair, _bkey(bar_close))
+    with _AI_NOW_LOCK:
+        if key in _AI_NOW or not wait:
+            return _AI_NOW.get(key)
+    out = None
+    try:
+        df, _ = _fetch_hist(pair, "1min", AI_CENTER_BARS)
+        m1 = _closed_only(df, 1) if df is not None else None
+        if m1 is not None and len(m1) >= 1000:
+            last = pd.Timestamp(m1["dt_utc"].iloc[-1]) + pd.Timedelta(minutes=1)
+            if _bkey(last) == key[1]:                                           # история дошла до той же свечи, что у анализа бота
+                out = dict(_center_eval(pair, m1, PO.payout(pair)), mode=AI_CENTER_MODE)
+    except Exception as e:
+        _AI_CNT["last_err"] = f"центр (анализ) {pair}: {type(e).__name__}: {e}"
+    with _AI_NOW_LOCK:
+        if len(_AI_NOW) > 400:
+            _AI_NOW.clear()
+        _AI_NOW[key] = out
+    return out
+
+
+def ai_center_forced(pair, bar_close, direction, lean=None, wait=True):
+    """17.12: вердикт центра по сигналу FORCED: {"verdict": TAKE/SKIP/SHADOW_TAKE/SHADOW_SKIP/NO_MODEL, "p_win", "approved"}."""
+    c = ai_center_now(pair, bar_close, wait)
+    if c is None:
+        return None
+    return _aic.decide_forced(_center_model(), c["x"], pair, direction, lean)
+
+
 def _ai_center_step(pair, m1, res, px, ts, pay):
     """Модули и решение центра по последней закрытой свече → журнал с живым исходом через 1, 2 и 3 мин."""
     if px is None or ts is None or res.get("bar_close") is None:
         return
-    from wog_ai.ai_engine import stitch, _to_m1
-    from wog_ai.feature_engineering import latest_features
-    x = latest_features(stitch(_to_m1(m1))[0], window=1000)
-    G = x.to_frame().T
-    votes = _aic.module_votes(G)
-    dec = _aic.decide(_center_model(), x, pair, pay, votes)
+    with _AI_NOW_LOCK:
+        hit = _AI_NOW.get((pair, _bkey(res["bar_close"])))
+    c = hit or _center_eval(pair, m1, pay)                          # 17.12: то же решение, что видел анализ бота
+    x, votes, dec = c["x"], c["votes"], c["dec"]
+    if hit is not None and globals().get("_FB_TLS") is not None:   # теневой Fable (c14b) берёт решение из этого потока
+        _FB_TLS.last = (pair, x, votes, dec)
     flat = {f"{mk}: {name}": int(v[0]) for mk, vv in votes.items() for name, v in vv.items() if v[0]}
     n_for, n_against = sum(v > 0 for v in flat.values()), sum(v < 0 for v in flat.values())
     p_ref = dec["p"].get(dec["expiry"] or 1)
@@ -211,6 +278,14 @@ def _ai_center_step(pair, m1, res, px, ts, pay):
            # 16.12: для проверки входов на откате после рывка — наклон EMA21 (ATR), ADX, цвет 3 последних свечей (старая → новая)
            "sl21": round(float(x.get("sl21") or 0.0), 3), "adx": round(float(x.get("adx") or 0.0), 1),
            "bodies": "".join("+" if v > 0 else "-" if v < 0 else "0" for v in (m1["close"].values[-3:] - m1["open"].values[-3:]))}
+    try:                                                            # 17.12: FORCED на этой свече и вердикт фильтра центра
+        fl = float(x.get("forced_lean"))
+        if fl == fl and fl != 0:
+            fd = "BUY" if fl > 0 else "SELL"
+            fv = _aic.decide_forced(_center_model(), x, pair, fd)
+            row.update(f_dir=fd, f_ok=int(x.get("forced_ok") == 1), f_lean=int(abs(fl)), f_pwin=fv["p_win"], f_verdict=fv["verdict"])
+    except Exception:
+        pass
     rowid = AI_VJ.log(row)
     if rowid:      # 17.12: поток пары НЕ удерживается (раньше +3 мин на каждой свече — не хватало потоков для сигналов бота)
         _mm.track(AI_VJ, rowid, {"pair": pair, "entry_price": px, "direction": d}, _po_live_price, pd.Timestamp(ts))
@@ -403,7 +478,8 @@ def _ai_research_run(what="research"):
     if what == "research":
         code += "from wog_ai import research as r; r.research_cycle(sys.argv[1], sys.argv[2]); gc.collect(); "
     if AI_CENTER:
-        code += "import wog.ai_center as c; c.train_from_archive(sys.argv[1], sys.argv[2])"
+        code += ("import wog.ai_center as c; c.FORCED_H = %d; c.train_from_archive(sys.argv[1], sys.argv[2])"
+                 % int(globals().get("FORCED_EXPIRY_MIN", 2)))           # 17.12: фильтр FORCED — на экспирации FORCED
     cmd = [sys.executable, "-c", code, os.path.join(_PO_DIR, "candles"), AI_DIR]
     repo = os.path.dirname(os.path.dirname(os.path.abspath(_aifix.__file__)))
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([AI_DIR, repo, os.environ.get("PYTHONPATH", "")]))
