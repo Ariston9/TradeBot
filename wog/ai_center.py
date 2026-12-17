@@ -218,6 +218,67 @@ def micro_features(m1, a1, F):
     return pd.DataFrame({"mc_pullback": mpb, "mc_breakout": mbo, "mc_mom_shift": msh, "mc_exhaust": exh}, index=m1.index)
 
 
+# ----------------------------- FORCED: ПЕРЕВЕС ИНДИКАТОРОВ (как _lean_direction бота) -------------------------
+# 17.12: тот же расчёт, что у сетапа FORCED (c06 _lean_direction + фильтр тренда c10), по закрытым свечам каждого ТФ:
+# s = 2·тренд M15 + тренд M5 + тренд M1 + 2·тренд M30 ± EMA9/EMA21 ± цена/EMA21 ± цвет свечи ± RSI/50,
+# RSI ≥ 75 → −3, ≤ 25 → +3; s = 0 → по цвету свечи. forced_ok — проходит фильтр тренда (M5 и M15 не против, один «за»).
+def _ema(x, n):
+    return x.ewm(span=n, adjust=False).mean()
+
+
+def _rsi14(c):
+    d = c.diff()
+    ru = d.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
+    rd = (-d.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
+    r = 100 - 100 / (1 + ru / rd.replace(0, np.nan))
+    r = r.where(rd != 0, 100.0)
+    return r.where(~((rd == 0) & (ru == 0)), 50.0).fillna(50.0)
+
+
+def _trend_bot(df):
+    """Тренд как _htf_trend бота: +1 / −1 / 0 по EMA9/21/50, цене и наклону EMA21 за 5 свечей (в ATR); < 60 свечей — 0."""
+    c = df["close"]
+    e9, e21, e50 = _ema(c, 9), _ema(c, 21), _ema(c, 50)
+    slope = (e21 - e21.shift(5)) / _atr(df).clip(lower=1e-12)
+    up = (e9 > e21) & (e21 > e50) & (c > e21) & (slope > 0.15)
+    dn = (e9 < e21) & (e21 < e50) & (c < e21) & (slope < -0.15)
+    t = np.where(up, 1.0, np.where(dn, -1.0, 0.0))
+    t[:59] = 0.0
+    return t
+
+
+def forced_features(m1, m5, m15):
+    """forced_lean (знак — направление FORCED, модуль — сила перевеса) и forced_ok для каждой свечи M1."""
+    out = pd.DataFrame({"forced_lean": np.nan, "forced_ok": np.nan}, index=m1.index)
+    if len(m1) < 60:
+        return out
+    c, o = m1["close"], m1["open"]
+    t1 = _trend_bot(m1)
+    th = {}
+    m30 = None
+    if m15 is not None and len(m15) >= 2:
+        g = m15.resample("30min", label="left", closed="left")
+        m30 = g.agg({"open": "first", "high": "max", "low": "min", "close": "last"})
+        m30 = m30[g["close"].count() == 2].dropna(subset=["close"])                # только полные получасы (две M15)
+    for tf, htf in ((5, m5), (15, m15), (30, m30)):
+        if htf is None or len(htf) < 60:
+            th[tf] = np.zeros(len(m1))
+            continue
+        J = _last_closed(m1.index, htf.index, tf)
+        tv = _trend_bot(htf)
+        th[tf] = np.where(J >= 0, tv[np.clip(J, 0, None)], 0.0)
+    e9, e21, rsi = _ema(c, 9), _ema(c, 21), _rsi14(c)
+    pm = lambda cond: np.where(cond, 1.0, -1.0)
+    s = 2 * th[15] + th[5] + t1 + 2 * th[30] + pm(e9 > e21) + pm(c > e21) + pm(c > o) + pm(rsi > 50)
+    s = s - 3 * (rsi >= 75).to_numpy() + 3 * (rsi <= 25).to_numpy()
+    s = np.where(s == 0, pm(c >= o), s)
+    sg = np.sign(s)
+    ok = (th[15] != -sg) & (th[5] != -sg) & ((th[15] == sg) | (th[5] == sg))
+    out["forced_lean"] = s.astype(float)
+    out["forced_ok"] = ok.astype(float)
+    return out
+
+
 def center_features(m1, m5, m15, F, a1):
     """Все новые признаки для свечей M1 (m1 — индекс по времени, колонки open/high/low/close)."""
     parts = []
@@ -227,6 +288,7 @@ def center_features(m1, m5, m15, F, a1):
     for tf in SD_TF:
         parts.append(sd_features(m1, m5 if tf == 5 else m15, tf, a1))
     parts.append(micro_features(m1, a1, F))
+    parts.append(forced_features(m1, m5, m15))                  # 17.12: перевес FORCED
     return pd.concat(parts, axis=1)
 
 
@@ -328,6 +390,7 @@ MODULES = {
         "MACD": lambda G: _sg(_c(G, "macd_hist")),
         "DI": lambda G: _sg(_c(G, "di_diff")),
         "RSI 60–70 / 30–40": lambda G: np.where(np.abs(np.nan_to_num(_c(G, "rsi14"))) < 20, _thr(_c(G, "rsi14"), 10), 0.0),
+        "перевес FORCED": lambda G: _sg(_c(G, "forced_lean")),      # 17.12: сетап FORCED как метод центра
         "сильная свеча 1–2 ATR": lambda G: np.where(np.abs(np.nan_to_num(_c(G, "impulse_size"))) < 2, _thr(_c(G, "impulse_size"), 1.0), 0.0),
     }),
     "liquidity": ("Ликвидность, уровни, спрос/предложение", {
@@ -450,6 +513,8 @@ def build_center_data(candles_dir, log=print, min_rows=1500):
         out["mregime"] = F["mregime"].values
         for h in EXPIRIES:
             out[f"y{h}"] = Y[f"y{h}"].values.astype("float32")
+        for col in FORCED_RAW:                                       # 17.12: для фильтра FORCED
+            out[col] = (F[col].to_numpy(dtype="float32") if col in F else np.float32(np.nan))
         out["t"] = F.index
         out["asset"] = os.path.basename(f)[:-7]
         out["otc"] = int(f.endswith("_otc_60.csv"))
@@ -639,6 +704,8 @@ def train(D, out_dir, log=print):
         line.append("Вес модулей (без учёта режима): " + ", ".join(f"{MODULES[k][0]} {v:+.3f}" for k, v in zip(MOD_KEYS, w[:len(MOD_KEYS)])))
         rep += line + [""]
         log(" | ".join(line[:3]))
+    model["forced"], frep = train_forced(D, seg, list(MARKET_REGIMES), log=log)   # 17.12: фильтр FORCED
+    rep += frep + [""]
     path_m = os.path.join(rdir, MODEL_FILE)
     if os.path.exists(path_m):
         os.replace(path_m, path_m + ".prev")
@@ -648,6 +715,8 @@ def train(D, out_dir, log=print):
             + "; ".join(f"{'OTC' if m else 'реальные'} {b[0]:%d.%m} | {b[1]:%d.%m %H:%M} | {b[2]:%d.%m %H:%M} — {b[3]:%d.%m}" for m, b in bounds.items()),
             f"Допущено к торговле (рынок × экспирация): "
             + (", ".join(f"{'OTC' if m else 'реальные'} {h} мин" for (m, h), v in model["approved"].items() if v) or "ничего — центр отвечает NO TRADE"),
+            "Фильтр FORCED допущен: " + (", ".join("OTC" if m else "реальные" for m, v in model["forced"].items() if v.get("approved"))
+                                         or "нет — FORCED идёт как раньше, вердикт центра только в журнал"),
             f"Время: {time.time() - t_start:.0f} с", ""]
     txt = "\n".join(head + rep)
     open(os.path.join(rdir, f"center_report_{datetime.now(timezone.utc):%Y%m%d_%H%M}.md"), "w", encoding="utf-8").write(txt)
@@ -658,6 +727,151 @@ def train(D, out_dir, log=print):
 def train_from_archive(candles_dir, out_dir, log=print):
     D = build_center_data(candles_dir, log=log)
     return train(D, out_dir, log=log)
+
+
+# ----------------------------- ФИЛЬТР FORCED: БРАТЬ ЛИ СИГНАЛ (17.12) ------------------------------
+# Вторая задача центра: по сигналу FORCED (направление уже выбрано) — вероятность выигрыша с учётом всех модулей,
+# экстремумов (ранг цены за час, %b), расстояний до свингов M1/M5/M15 по ходу сделки и против, уровней и зон.
+# Строки — свечи, где FORCED проходит фильтр тренда (forced_ok); исход — на FORCED_H мин по направлению FORCED.
+# Порог — по ПРОВЕРКЕ; допуск — в СЕЙФЕ: нижняя граница > безубытка, обе половины сейфа > безубытка
+# и выигрыш выше, чем у FORCED с нынешним фильтром (без боковика) на тех же свечах сейфа.
+FORCED_H = 2                  # экспирация FORCED (c06: FORCED_EXPIRY_MIN)
+FORCED_RAW = ["forced_lean", "forced_ok", "pct_rank60", "bb_pos", "rsi14", "sl21", "adx",
+              "ms1_to_sw_h", "ms1_to_sw_l", "ms5_to_sw_h", "ms5_to_sw_l", "ms15_to_sw_h", "ms15_to_sw_l",
+              "m30_lv_side", "m1_lv_side", "sd5_side", "sd15_side"]
+FORCED_KEEP = (1.0, 0.7, 0.5, 0.35, 0.2, 0.1)   # доля сигналов FORCED, которую оставляет фильтр (кандидаты на ПРОВЕРКЕ)
+FORCED_NAMES = (["модули по ходу сделки: " + k for k in MOD_KEYS] + ["сила перевеса", "ранг цены за час", "%b Боллинджера",
+                "RSI", "наклон EMA21", "ADX/50", "до свинга M1 по ходу", "от свинга M1 сзади", "до свинга M5 по ходу",
+                "от свинга M5 сзади", "до свинга M15 по ходу", "от свинга M15 сзади", "уровень M30", "микроуровень M1",
+                "зона S/D M5", "зона S/D M15"])
+
+
+def forced_design(S, R, d, regime, regimes):
+    """Признаки фильтра, повёрнутые по направлению сделки d (+1 BUY, −1 SELL): «за сделку» всегда со знаком плюс.
+    S — оценки модулей, R — FORCED_RAW (n × len(FORCED_RAW))."""
+    S, R = np.asarray(S, float), np.asarray(R, float)
+    d = np.asarray(d, float).reshape(-1, 1)
+    c = {k: R[:, i] for i, k in enumerate(FORCED_RAW)}
+    buy = d[:, 0] > 0
+    up = lambda a, b: np.where(buy, c[a], c[b])                     # по ходу сделки: BUY — до максимума, SELL — до минимума
+    cap = lambda x: np.clip(np.nan_to_num(x), -CAP, CAP)
+    X = np.column_stack([S * d,
+                         np.abs(np.nan_to_num(c["forced_lean"])) / 12.0,
+                         np.nan_to_num(c["pct_rank60"]) * d[:, 0], np.nan_to_num(c["bb_pos"]) * d[:, 0],
+                         np.nan_to_num(c["rsi14"]) / 50.0 * d[:, 0], np.clip(np.nan_to_num(c["sl21"]), -5, 5) * d[:, 0],
+                         np.nan_to_num(c["adx"]) / 50.0,
+                         cap(up("ms1_to_sw_h", "ms1_to_sw_l")), cap(up("ms1_to_sw_l", "ms1_to_sw_h")),
+                         cap(up("ms5_to_sw_h", "ms5_to_sw_l")), cap(up("ms5_to_sw_l", "ms5_to_sw_h")),
+                         cap(up("ms15_to_sw_h", "ms15_to_sw_l")), cap(up("ms15_to_sw_l", "ms15_to_sw_h")),
+                         np.nan_to_num(c["m30_lv_side"]) * d[:, 0], np.nan_to_num(c["m1_lv_side"]) * d[:, 0],
+                         np.nan_to_num(c["sd5_side"]) * d[:, 0], np.nan_to_num(c["sd15_side"]) * d[:, 0]])
+    reg = np.asarray(regime, dtype=object)
+    oh = np.column_stack([(reg == r).astype(float) for r in regimes]) if len(regimes) else np.zeros((len(X), 0))
+    return np.hstack([X, oh])
+
+
+def train_forced(D, seg, regimes, log=print):
+    """Фильтр FORCED для OTC и реальных пар. → ({рынок: модель}, строки отчёта)."""
+    out, rep = {}, [f"### Фильтр FORCED ({FORCED_H} мин): брать ли сигнал FORCED"]
+    if "forced_lean" not in D or f"y{FORCED_H}" not in D:
+        return out, rep + ["нет данных FORCED в таблице — обновите архив/обучение"]
+    lean = D.forced_lean.to_numpy(float)
+    okf = (D.forced_ok.to_numpy(float) == 1) & np.isfinite(lean) & (lean != 0)
+    d = np.sign(np.nan_to_num(lean))
+    y = D[f"y{FORCED_H}"].to_numpy(float)
+    win = np.where(np.isnan(y), np.nan, ((y == 1) == (d > 0)).astype(float))
+    base = okf & ~np.isnan(win)
+    assets, tt, otc = D.asset.values, D.t.values.astype("datetime64[ns]"), D.otc.values
+    side = D.mregime.astype(object).to_numpy() == "SIDEWAYS"
+    for m in (0, 1):
+        name, be = ("OTC" if m else "реальные"), BREAKEVEN[m]
+        idx = np.nonzero(base & (otc == m))[0]                       # дальше — только строки этого рынка (память)
+        sg_, A_, T_, d_, hit = seg[idx], assets[idx], tt[idx], d[idx], win[idx] == 1
+        tr, va, vt = sg_ == 0, sg_ == 1, sg_ == 2
+        if tr.sum() < 2000 or va.sum() < 1000 or vt.sum() < 500:
+            rep.append(f"{name}: мало сигналов FORCED (обучение {int(tr.sum())}, проверка {int(va.sum())}, сейф {int(vt.sum())})")
+            continue
+        Xi = forced_design(D[[f"mod_{k}" for k in MOD_KEYS]].iloc[idx].to_numpy(float), D[FORCED_RAW].iloc[idx].to_numpy(float),
+                           d_, D.mregime.values[idx], regimes)
+        mu, sd = Xi[tr].mean(0), Xi[tr].std(0) + 1e-9
+        Z = (Xi - mu) / sd
+        yw = win[idx]
+        best = None
+        for C in C_GRID:
+            w, b0 = _fit_lr(Z[tr], yw[tr], C)
+            ll = _logloss(_sig(Z[va] @ w + b0), yw[va])
+            if best is None or ll < best[0]:
+                best = (ll, C, w, b0)
+        ll_v, C, w, b0 = best
+        p = _sig(Z @ w + b0)
+        side_ = side[idx]
+        cand = None
+        pv = p[va]
+        for keep in FORCED_KEEP:
+            thr = float(np.quantile(pv, 1 - keep)) if keep < 1 else 0.0
+            sel = thin(A_, T_, d_, va & (p >= thr))
+            n = int(sel.sum())
+            if n < MIN_N_THR:
+                continue
+            lo = _wilson_lo(int(hit[sel].sum()), n)
+            if cand is None or lo > cand[2]:
+                cand = (thr, keep, lo, float(hit[sel].mean()), n)
+        all_v = thin(A_, T_, d_, vt)
+        flt_v = all_v & ~side_                                       # те же свечи, без боковика (фильтр AI Engine)
+        acc_all = float(hit[all_v].mean()) if all_v.any() else float("nan")
+        acc_flt = float(hit[flt_v].mean()) if flt_v.any() else float("nan")
+        rep.append(f"{name}: FORCED в сейфе — все {acc_all * 100:.1f}% (n {int(all_v.sum())}), без боковика (как сейчас) "
+                   f"{acc_flt * 100:.1f}% (n {int(flt_v.sum())}); безубыток {be * 100:.1f}%; C={C}, логлосс проверки {ll_v:.5f}")
+        res = {"w": w.tolist(), "b": b0, "mu": mu.tolist(), "sd": sd.tolist(), "C": C, "thr": None, "approved": False,
+               "regimes": list(regimes), "exam": None, "base_vault": (acc_all, acc_flt)}
+        if cand is None or cand[2] <= be:
+            rep.append("  на ПРОВЕРКЕ ни одна доля не дала нижнюю границу выше безубытка → фильтр не допущен"
+                       + (f" (лучшее: оставить {cand[1] * 100:.0f}% — {cand[3] * 100:.1f}%, нижн. {cand[2] * 100:.1f}%)" if cand else ""))
+            out[m] = res
+            continue
+        thr, keep, lo_v, acc_v, n_v = cand
+        sel = thin(A_, T_, d_, vt & (p >= thr))
+        n2 = int(sel.sum())
+        acc2 = float(hit[sel].mean()) if n2 else float("nan")
+        lo2 = _wilson_lo(int(hit[sel].sum()), n2)
+        ii = np.nonzero(sel)[0]
+        ii = ii[np.argsort(T_[ii], kind="stable")]
+        halves = [float(hit[h].mean()) if len(h) else float("nan") for h in (ii[: len(ii) // 2], ii[len(ii) // 2:])]
+        ok = n2 >= MIN_N_VAULT and lo2 > be and all(h > be for h in halves) and acc2 > acc_flt
+        res.update(thr=thr, approved=bool(ok), exam={"valid": (acc_v, n_v, lo_v), "vault": (acc2, n2, lo2), "halves": halves,
+                                                     "keep": keep})
+        out[m] = res
+        rep.append(f"  оставить {keep * 100:.0f}% сигналов (P(выигрыш) ≥ {thr * 100:.1f}%): ПРОВЕРКА {acc_v * 100:.1f}% (n {n_v}, "
+                   f"нижн. {lo_v * 100:.1f}%) → СЕЙФ {acc2 * 100:.1f}% (n {n2}, нижн. {lo2 * 100:.1f}%; половины "
+                   f"{halves[0] * 100:.1f} / {halves[1] * 100:.1f}%) → " + ("✅ допущен" if ok else "❌ не подтвердился"))
+        top = np.argsort(-np.abs(w[:len(FORCED_NAMES)]))[:6]
+        rep.append("  главные признаки (+ = за выигрыш): " + ", ".join(f"{FORCED_NAMES[i]} {w[i]:+.3f}" for i in top))
+    log(" | ".join(rep[:3]))
+    return out, rep
+
+
+def decide_forced(model, x, pair, direction, lean=None):
+    """Вердикт по сигналу FORCED: TAKE / SKIP (фильтр допущен), SHADOW_TAKE / SHADOW_SKIP (не допущен — только журнал),
+    SHADOW (порог не найден), NO_MODEL. x — признаки последней закрытой свечи (Series)."""
+    otc = 1 if str(pair).endswith(" OTC") else 0
+    fm = (model or {}).get("forced", {}).get(otc)
+    out = {"verdict": "NO_MODEL", "p_win": None, "approved": False, "thr": None}
+    if not fm or direction not in ("BUY", "SELL"):
+        return out
+    G = x.to_frame().T if isinstance(x, pd.Series) else x
+    S = module_scores(G).to_numpy(float)
+    R = np.array([[float(G[k].iloc[0]) if k in G and G[k].iloc[0] is not None else np.nan for k in FORCED_RAW]], float)
+    if lean is not None:
+        R[0, 0] = float(lean) * (1 if direction == "BUY" else -1)
+    d = np.array([1.0 if direction == "BUY" else -1.0])
+    X = forced_design(S, R, d, [G["mregime"].iloc[0] if "mregime" in G else None], fm["regimes"])
+    p = float(_sig(((X[0] - np.asarray(fm["mu"])) / np.asarray(fm["sd"])) @ np.asarray(fm["w"]) + fm["b"]))
+    thr = fm["thr"]
+    take = thr is not None and p >= thr
+    out.update(p_win=round(p, 4), approved=bool(fm["approved"]), thr=thr,
+               verdict=("TAKE" if take else "SKIP") if fm["approved"] else
+               ("SHADOW" if thr is None else "SHADOW_TAKE" if take else "SHADOW_SKIP"))   # SHADOW — порога нет (не обучен)
+    return out
 
 
 # ----------------------------- ЦЕНТР РЕШЕНИЙ: ЖИВОЕ РЕШЕНИЕ ----------------------------------------
