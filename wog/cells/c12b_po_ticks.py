@@ -122,10 +122,25 @@ _PO_ALLOWED_BASE = getattr(_po_allowed, "_base", _po_allowed)
 def _po_allowed():
     s = _PO_ALLOWED_BASE()
     extra = [p for p in PO_TICK_PAIRS if p not in s]
-    if not extra:
-        return s
-    keep = sorted(s, key=lambda p: (_is_otc(p), -(PO.payout(p) or 0)))      # сначала реальные, потом по выплате
-    return set(keep[:max(0, PO_MAX_STREAMS - len(extra))])
+    order = sorted(s, key=lambda p: (_is_otc(p), -(PO.payout(p) or 0)))     # сначала реальные, потом по выплате
+    if extra:
+        order = order[:max(0, PO_MAX_STREAMS - len(extra))]
+    # 17.12: пара берётся в автосканер, только если у неё есть живой поток или для него есть место. Иначе при смене набора
+    # пар (07:00 — открытие реальных, смена выплат) новые пары шли по разовому снимку истории: сигнал без живой цены
+    # и без итога (result_live). Теперь новая пара ждёт, пока старый поток освободится (не нужен 120 с).
+    tasks = getattr(PO, "tasks", {}) or {}
+    now = time.time()
+    active = {a for a, t in list(tasks.items()) if not t.done()}
+    free = PO_MAX_STREAMS - len(active) + sum(1 for a in active if now - PO.last_use.get(a, 0) >= 120)
+    out = []
+    for p in order:
+        a = TV_MAP.get(p, (None,))[0]
+        if a in active:
+            out.append(p)
+        elif free > 0:
+            out.append(p)
+            free -= 1
+    return set(out)
 
 _po_allowed._base = _PO_ALLOWED_BASE
 
