@@ -150,6 +150,16 @@ REASON_TRANSLATE_RU["FORCED_AI_SIDEWAYS"] = "Боковик по AI Engine — F
 REASON_TRANSLATE_RU["FORCED_AI_PRICE_STEP_RECENT"] = "Недавний скачок цены в данных (AI Engine) — FORCED отсеян"
 _AI_REGIME_CACHE = {}
 
+# 17.12: центр решений в момент анализа (c14: ai_center_now / ai_center_forced). Один сигнал на пару за свечу, приоритет:
+# 1) подтверждённые A/B; 2) сигнал центра (CENTER) — только при AI_CENTER_MODE = "LIVE" и только по рынку × экспирации,
+# прошедшим экзамен в сейфе; 3) FORCED — если для рынка допущен фильтр FORCED центра, идёт только с его согласия.
+# Всё, что не ушло, пишется в журнал (FORCED_OFF с причиной CENTER_SKIP / CENTER_PRIORITY) и проверяется живой ценой.
+CENTER_COOLDOWN_MIN = 3          # сигналы центра по паре в ту же сторону — не чаще раза в 3 мин (как при обучении)
+_LAST_CENTER = {}
+REASON_TRANSLATE_RU["CENTER_EDGE"] = "AI-центр: статистическое преимущество подтверждено в сейфе"
+REASON_TRANSLATE_RU["CENTER_SKIP"] = "AI-центр против этого FORCED (фильтр центра)"
+REASON_TRANSLATE_RU["CENTER_PRIORITY"] = "На этой свече сигнал AI-центра — FORCED не отправлен"
+
 
 def _ai_regime(pair, bc):
     """Режим рынка AI Engine по 1100 закрытым свечам M1: {"mregime", "mr_dir", "step", "er60"} или None (нет пакета/данных).
@@ -325,6 +335,23 @@ def analyze_pair_every_candle(pair):
             or res["bar_close"] is None):
         return res, None
 
+    # 17.12: решение центра на эту свечу (одно на свечу, тот же расчёт идёт в журнал ai_votes)
+    _cn, _need = globals().get("ai_center_now"), globals().get("ai_center_need")
+    need = bool(callable(_need) and _need(pair))                    # ждать центр — только если он что-то решает для рынка
+    ctr = _cn(pair, res["bar_close"], wait=need) if callable(_cn) else None
+    cdec = (ctr or {}).get("dec") or {}
+    ctr_live = (ctr or {}).get("mode") == "LIVE"
+    ctr_sig = None
+    if ctr_live and cdec.get("decision") in ("BUY", "SELL") and cdec.get("expiry"):
+        lc = _LAST_CENTER.get(pair)
+        cd = _entry_drift_atr(res, cdec["decision"], live_px)
+        if lc and lc[1] == cdec["decision"] and res["bar_close"] - lc[0] < pd.Timedelta(minutes=CENTER_COOLDOWN_MIN):
+            pass
+        elif LATE_ENTRY_MAX_ATR is not None and cd is not None and cd > LATE_ENTRY_MAX_ATR:
+            pass
+        else:
+            ctr_sig = cdec
+
     warns = [r for r in res["reasons"]
              if r in ("OUT_OF_SESSION", "LOW_VOLATILITY", "SPIKE", "COOLDOWN")]
     if p_up is not None:                                       # 15.12: p_up есть только при уверенном прогнозе
@@ -356,6 +383,17 @@ def analyze_pair_every_candle(pair):
     late = LATE_ENTRY_MAX_ATR is not None and drift is not None and drift > LATE_ENTRY_MAX_ATR
     if passes and late:
         passes, filt_why = False, "LATE_ENTRY"
+    fv = None
+    if tag == "FORCED" and direction in ("BUY", "SELL"):              # 17.12: вердикт центра по FORCED (всегда — в журнал)
+        _cf = globals().get("ai_center_forced")
+        try:
+            fv = _cf(pair, res["bar_close"], direction, lean, wait=need) if callable(_cf) else None
+        except Exception as e:
+            print(f"⚠️ центр/FORCED [{pair}]:", e)
+        if passes and ctr_live and fv and fv.get("verdict") == "SKIP":  # SKIP — только если фильтр допущен в сейфе
+            passes, filt_why = False, "CENTER_SKIP"
+    if passes and ctr_sig:
+        passes, filt_why = False, "CENTER_PRIORITY"
 
     res.update(prob=50.0, points=0, agree=0, grade="C", lean=lean)
     if passes:
@@ -380,6 +418,10 @@ def analyze_pair_every_candle(pair):
                     "ai_mregime": air["mregime"] if air else None, "ai_step": air["step"] if air else None,
                     "ai_er60": round(air["er60"], 4) if air else None,
                     "ai_sl21": round(air["sl21"], 3) if air else None,      # 16.12: наклон EMA21 в ATR — проверка входов на откате
+                    # 17.12: центр решений на этой свече: решение, P(BUY) на 2 мин, вердикт по FORCED и P(выигрыш)
+                    "ctr_dec": cdec.get("decision"), "ctr_reason": cdec.get("reason"),
+                    "ctr_p2": (cdec.get("p") or {}).get(2),
+                    "ctr_verdict": fv.get("verdict") if fv else None, "ctr_pwin": fv.get("p_win") if fv else None,
                 }
                 exp = _c_expiry(tag)
                 if passes:
@@ -399,6 +441,27 @@ def analyze_pair_every_candle(pair):
                         _track(pair, direction, exp, tag + "_OFF", ts, live_px, live_ts)
                 _LAST_FORCED[pair] = res["bar_close"]
 
+    if ctr_sig:                                                    # 17.12: сигнал центра — вместо C/FORCED на этой свече
+        d_, e_ = ctr_sig["decision"], int(ctr_sig["expiry"])
+        pb = float(ctr_sig["p"].get(e_, 0.5))
+        conf = pb if d_ == "BUY" else 1.0 - pb
+        res.update(dir=d_, expiry=e_, setup="CENTER", grade="AI", prob=round(conf * 100, 1), points=0, agree=0,
+                   model_conf=conf, model_dir=d_, reasons=["CENTER_EDGE"] + warns)
+        with _DECISION_LOCK:
+            if _LAST_CENTER.get(pair, (None,))[0] != res["bar_close"]:
+                ts = res["bar_close"].to_pydatetime()
+                log_signal(pair, d_, round(conf * 100, 1), e_, res["entry_price"], {
+                    "setup": "CENTER", "points": 0, "atr_pct": res["atr_pct"], "trend_m1": res.get("trend_m1"),
+                    "trend_m5": res["trend_m5"], "trend_m15": res["trend_m15"], "trend_m30": res.get("trend_m30"),
+                    "agree": 0, "lean": lean, "reasons": json.dumps(["CENTER_EDGE"] + warns, ensure_ascii=False),
+                    "entry_live": live_px, "entry_live_utc": live_ts.isoformat() if live_ts else None,
+                    "entry_drift_atr": _entry_drift_atr(res, d_, live_px),
+                    "ctr_dec": d_, "ctr_reason": ctr_sig.get("reason"), "ctr_p1": ctr_sig["p"].get(1),
+                    "ctr_p2": ctr_sig["p"].get(2), "ctr_p3": ctr_sig["p"].get(3), "ai_mregime": ctr_sig.get("mregime"),
+                    "ctr_mods": json.dumps(ctr_sig.get("scores") or {})}, ts=ts)
+                _track(pair, d_, e_, "CENTER", ts, live_px, live_ts)
+                _LAST_CENTER[pair] = (res["bar_close"], d_)
+                res["is_new"] = True
     return res, None
 
 
