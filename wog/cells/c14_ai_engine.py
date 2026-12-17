@@ -38,6 +38,7 @@ AI_JOURNAL = os.path.join(os.path.dirname(LOG_FILE), "ai_journal.sqlite3")
 AI_HISTORY_BARS = 6000              # свечей M1 (архив + живой поток): 6000 = 200 свечей M30. 13.12: было 30000 — лишняя задержка входа
 AI_RESEARCH_DAYS = 45              # 13.12: исследование — по последним N дням архива (весь архив не помещался в память, код −9)
 AI_SPLIT_MARKETS = True            # 13.12: IF25 — отдельная статистика для OTC (IF25_OTC) и реальных пар (IF25_REAL)
+AI_SIDEWAYS_FIX = True             # 17.12: боковик — только при слабом наклоне EMA21 (wog/ai_fix.py, п. 6)
 AI_MTF_QUANT = True                # 16.12: количественный модуль ещё и на M5/M30 (признаки q5_*, q30_*; wog/ai_fix.py, п. 4)
 AI_RESEARCH_AUTO = True            # автоматическое исследование по расписанию
 AI_RESEARCH_EVERY_DAYS = 7         # как часто
@@ -61,7 +62,7 @@ import wog.ai_center as _aic                                     # 16.12: цен
 importlib.reload(_aic)
 import wog.ai_fix as _aifix                                      # 13.12: исправления поверх пакета (wog/ai_fix.py)
 importlib.reload(_aifix)
-_aifix.apply(split_markets=AI_SPLIT_MARKETS, mtf_quant=AI_MTF_QUANT, center=AI_CENTER)
+_aifix.apply(split_markets=AI_SPLIT_MARKETS, mtf_quant=AI_MTF_QUANT, center=AI_CENTER, sideways_fix=AI_SIDEWAYS_FIX)
 
 
 def _ai_make():
@@ -399,8 +400,8 @@ def _ai_research_run(what="research"):
     if what == "center" and not AI_CENTER:
         print("Центр решений выключен (AI_CENTER = False).")
         return
-    code = ("import sys, gc, wog.ai_fix as f; f.apply(split_markets=%r, research_days=%r, mtf_quant=%r, center=%r); "
-            % (AI_SPLIT_MARKETS, AI_RESEARCH_DAYS, AI_MTF_QUANT, AI_CENTER))      # 13.12: с теми же исправлениями, что и бот
+    code = ("import sys, gc, wog.ai_fix as f; f.apply(split_markets=%r, research_days=%r, mtf_quant=%r, center=%r, sideways_fix=%r); "
+            % (AI_SPLIT_MARKETS, AI_RESEARCH_DAYS, AI_MTF_QUANT, AI_CENTER, AI_SIDEWAYS_FIX))      # 13.12: с теми же исправлениями, что и бот
     if what == "research":
         code += "from wog_ai import research as r; r.research_cycle(sys.argv[1], sys.argv[2]); gc.collect(); "
     if AI_CENTER:
