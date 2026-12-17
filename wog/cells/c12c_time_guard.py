@@ -193,6 +193,7 @@ def _pog_write(asset, new):
             merged = merged[~merged.index.duplicated(keep="first")].tail(PO_ARCHIVE_ROWS)
             merged.to_csv(p, index_label="datetime")
             po.frows[asset] = len(merged)
+        merged.index.name = "datetime"                                   # 17.12: иначе после склейки имя терялось (ошибка 'datetime' на M5/M15)
         po.arch[asset] = merged.tail(PO_ARCHIVE_ROWS)
         _POG["n_arch"][asset] += len(new)
         return len(new)
@@ -414,6 +415,8 @@ def _pog_get_hist(self, symbol, exchange=None, interval=None, n_bars=300, **kw):
             raise
         df = None
     if not m1:
+        if df is not None:
+            df.index.name = "datetime"
         return df
     cols = ["open", "high", "low", "close", "volume"]
     parts = []
