@@ -277,26 +277,42 @@ def _reg(G, name):
     return (G["mregime"].astype(object).to_numpy() == name) if "mregime" in G else np.zeros(len(G), bool)
 
 
+def _overbought(G):
+    """17.12: одна «перекупленность/перепроданность» вместо трёх совпадающих методов: RSI ≥ 70 / ≤ 30, стохастик ≥ 85 / ≤ 15,
+    %b Боллинджера ≥ 0,95 / ≤ 0,05 — голос против края, если согласны хотя бы 2 из 3. В пакете rsi14, stoch_k и bb_pos
+    уже центрированы (RSI − 50, K − 50, %b − 0,5)."""
+    s = _thr(_c(G, "rsi14"), 20) + _thr(_c(G, "stoch_k"), 35) + _thr(_c(G, "bb_pos"), 0.45)
+    return np.where(s >= 2, -1.0, np.where(s <= -2, 1.0, 0.0))
+
+
+def _bos_cont(G, bos, choch):
+    """17.12: BOS только как продолжение — если на той же свече нет CHoCH (CHoCH — частный случай BOS, считался дважды)."""
+    return np.where(np.nan_to_num(_c(G, choch)) != 0, 0.0, _sg(_c(G, bos)))
+
+
 def _acorr(G):
     ac, b = _c(G, "ac1_60"), _sg(_c(G, "body"))
     return np.where(ac <= -0.2, -b, np.where(ac >= 0.2, b, 0.0))
 
 
 # Модуль → методы. Метод: функция(таблица признаков) → массив голосов (+1 BUY, −1 SELL, 0 — воздерживается).
+# 17.12: исправлен масштаб (rsi14, stoch_k, bb_pos, pct_rank60 в пакете центрированы — раньше «RSI выше/ниже 50» всегда
+# голосовал SELL, RSI/стохастик/Боллинджер-откаты и «боковик: против края» — почти всегда BUY) и убраны дубли:
+# «сильный тренд (ADX ≥ 25)» = «направление режима» (96%), «ускорение» = «импульс M1» (98%), три отката → один,
+# BOS M15/M30 без CHoCH, цвет свечи без поглощения, RSI в «Силе движения» — только 60–70 / 30–40 (выше — откат).
 # Новый метод — одна строка; модуль = сумма голосов / число методов (от −1 до +1).
 MODULES = {
     "state": ("Состояние рынка", {
         "направление режима": lambda G: _sg(_c(G, "mr_dir")),
-        "сильный тренд (ADX ≥ 25)": lambda G: np.where(_c(G, "adx") >= 25, _sg(_c(G, "sl21")), 0.0),
-        "боковик: против края": lambda G: np.where(_reg(G, "SIDEWAYS"), -_thr(_c(G, "bb_pos") - 0.5, 0.45), 0.0),
+        "боковик: против края": lambda G: np.where(_reg(G, "SIDEWAYS"), -_thr(_c(G, "bb_pos"), 0.45), 0.0),
     }),
     "structure": ("Структура рынка", {
         "структура M1 (HH/HL)": lambda G: _sg(_c(G, "ms1_struct")),
         "структура M5": lambda G: _sg(_c(G, "ms5_struct")),
         "структура M15": lambda G: _sg(_c(G, "ms15_struct")),
         "структура M30": lambda G: _sg(_c(G, "m30_struct")),
-        "BOS M15": lambda G: _sg(_c(G, "ms15_bos")),
-        "BOS M30": lambda G: _sg(_c(G, "m30_bos")),
+        "BOS M15 (продолжение)": lambda G: _bos_cont(G, "ms15_bos", "ms15_choch"),
+        "BOS M30 (продолжение)": lambda G: _bos_cont(G, "m30_bos", "m30_choch"),
         "CHoCH M1": lambda G: _sg(_c(G, "ms1_choch")),
         "CHoCH M15": lambda G: _sg(_c(G, "ms15_choch")),
         "CHoCH M30": lambda G: _sg(_c(G, "m30_choch")),
@@ -309,10 +325,9 @@ MODULES = {
         "импульс M1 (ROC3)": lambda G: _thr(_c(G, "roc3"), 1.0),
         "импульс M5": lambda G: _thr(_c(G, "q5_roc3"), 1.0),
         "импульс M30": lambda G: _thr(_c(G, "q30_roc3"), 1.0),
-        "ускорение": lambda G: _thr(_c(G, "accel"), 1.5),
         "MACD": lambda G: _sg(_c(G, "macd_hist")),
         "DI": lambda G: _sg(_c(G, "di_diff")),
-        "RSI выше/ниже 50": lambda G: _thr(_c(G, "rsi14") - 50, 10),
+        "RSI 60–70 / 30–40": lambda G: np.where(np.abs(np.nan_to_num(_c(G, "rsi14"))) < 20, _thr(_c(G, "rsi14"), 10), 0.0),
         "сильная свеча 1–2 ATR": lambda G: np.where(np.abs(np.nan_to_num(_c(G, "impulse_size"))) < 2, _thr(_c(G, "impulse_size"), 1.0), 0.0),
     }),
     "liquidity": ("Ликвидность, уровни, спрос/предложение", {
@@ -325,7 +340,7 @@ MODULES = {
         "зона спроса/предложения M15": lambda G: _sg(_c(G, "sd15_side")),
     }),
     "candles": ("Свечи и микроцена", {
-        "цвет свечи": lambda G: _sg(_c(G, "body")),
+        "цвет свечи (без поглощения)": lambda G: np.where(np.nan_to_num(_c(G, "engulf")) != 0, 0.0, _sg(_c(G, "body"))),
         "пин-бар (отвержение тенью)": lambda G: _flag(G, "pin_bull", "pin_bear"),
         "поглощение": lambda G: _sg(_c(G, "engulf")),
         "против импульсной свечи ≥ 2 ATR": lambda G: -_thr(_c(G, "impulse_size"), 2.0),
@@ -339,11 +354,9 @@ MODULES = {
         "z-score откат": lambda G: -_thr(_c(G, "z_close20"), 2.0),
         "против аномальной свечи": lambda G: -_thr(_c(G, "rz1"), 4.0),
         "автокорреляция": _acorr,
-        "ранг цены за час": lambda G: -_thr(_c(G, "pct_rank60"), 0.49),
+        "ранг цены за час": lambda G: -_thr(_c(G, "pct_rank60"), 0.45),
         "расширение волатильности": lambda G: np.where(_c(G, "vol_exp") >= 2.0, _sg(_c(G, "roc3")), 0.0),
-        "Боллинджер откат": lambda G: -_thr(_c(G, "bb_pos") - 0.5, 0.45),
-        "стохастик откат": lambda G: -_thr(_c(G, "stoch_k") - 50, 35),
-        "RSI откат (70/30)": lambda G: -_thr(_c(G, "rsi14") - 50, 20),
+        "перекупленность: откат (RSI/стохастик/Боллинджер, 2 из 3)": _overbought,
     }),
 }
 MOD_KEYS = list(MODULES)
