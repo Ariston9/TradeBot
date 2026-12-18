@@ -187,7 +187,7 @@ def stats_by_setup(min_n=1):
             lines.append(f"{name:<16} сделок: {n:>4}  винрейт: {w / n * 100:5.1f}%  (ДИ {lo:.0f}–{hi:.0f}%)")
     st = d["setup"].astype(str)
     for title, mask in (("ИТОГО A/B", ~st.str.startswith(("FORCED", "QUANT", "CENTER"))),
-                        ("ИТОГО C", st.isin(["FORCED", "QUANT"])),
+                        ("ИТОГО C", st.isin(["FORCED", "FORCED_FLIP", "QUANT"])),
                         ("ИТОГО AI-центр", st == "CENTER")):            # 17.12: сигналы центра решений
         g = d[mask]
         if len(g):

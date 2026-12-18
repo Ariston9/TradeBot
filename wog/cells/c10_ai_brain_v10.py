@@ -150,6 +150,13 @@ REASON_TRANSLATE_RU["FORCED_AI_SIDEWAYS"] = "Боковик по AI Engine — F
 REASON_TRANSLATE_RU["FORCED_AI_PRICE_STEP_RECENT"] = "Недавний скачок цены в данных (AI Engine) — FORCED отсеян"
 _AI_REGIME_CACHE = {}
 
+# 18.12: разворот FORCED у края диапазона последнего часа. FORCED идёт по тренду и в боковике после движения продаёт
+# у дна и покупает у вершины. Если FORCED даёт SELL, а цена у нижнего края часа (ранг закрытия среди 60 последних
+# в нижних 10%), — сигнал BUY; если BUY у верхнего края — SELL. Сетап в журнале — FORCED_FLIP (своя статистика).
+FORCED_FLIP_EDGE = 0.4            # |ранг цены за час − 0,5| ≥ 0,4 — крайние 10% часа; None — выключить разворот
+FORCED_FLIP_MARKETS = ("OTC",)    # где разворачивать: ("OTC",), ("OTC", "REAL") или ()
+REASON_TRANSLATE_RU["FORCED_FLIP_EDGE"] = "Разворот у края диапазона часа: FORCED шёл по тренду в конец движения"
+
 # 17.12: центр решений в момент анализа (c14: ai_center_now / ai_center_forced). Один сигнал на пару за свечу, приоритет:
 # 1) подтверждённые A/B; 2) сигнал центра (CENTER) — только при AI_CENTER_MODE = "LIVE" и только по рынку × экспирации,
 # прошедшим экзамен в сейфе; 3) FORCED — если для рынка допущен фильтр FORCED центра, идёт только с его согласия.
@@ -181,6 +188,7 @@ def _ai_regime(pair, bc):
             c = m1s["close"].values[-61:]
             path = float(np.abs(np.diff(c)).sum())
             out = {"mregime": x.get("mregime"), "mr_dir": float(x.get("mr_dir") or 0.0), "sl21": float(x.get("sl21") or 0.0),
+                   "rank60": float(x.get("pct_rank60")) if x.get("pct_rank60") == x.get("pct_rank60") else None,   # 18.12
                    "step": "PRICE_STEP_RECENT" in data_anomalies(m1s, step_flags=steps),
                    "er60": abs(c[-1] - c[0]) / path if path > 0 else 0.0}   # эффективность движения за 60 мин (0 — на месте, 1 — по прямой)
     except Exception as e:
@@ -374,9 +382,19 @@ def analyze_pair_every_candle(pair):
     filt_why = "QUANT_FILTERED" if tag == "QUANT" else "FORCED_FILTERED"
     if tag == "FORCED" and passes and not FORCED_REAL and not pair.endswith(" OTC"):
         passes, filt_why = False, "FORCED_REAL_OFF"
-    air = _ai_regime(pair, res["bar_close"]) if tag == "FORCED" and pair.endswith(" OTC") else None
+    mkt = "OTC" if pair.endswith(" OTC") else "REAL"
+    air = (_ai_regime(pair, res["bar_close"]) if tag == "FORCED" and (pair.endswith(" OTC") or mkt in FORCED_FLIP_MARKETS)
+           else None)
+    flip_from = None
+    if (passes and tag == "FORCED" and FORCED_FLIP_EDGE is not None and mkt in FORCED_FLIP_MARKETS and air
+            and air.get("rank60") is not None):                       # 18.12: разворот у края диапазона часа
+        rk = air["rank60"]
+        if (direction == "SELL" and rk <= -FORCED_FLIP_EDGE) or (direction == "BUY" and rk >= FORCED_FLIP_EDGE):
+            flip_from, direction = direction, ("BUY" if direction == "SELL" else "SELL")
+            tag, why, filt_why = "FORCED_FLIP", "FORCED_FLIP_EDGE", "FORCED_FLIP_FILTERED"
     if passes and FORCED_AI_FILTER and air:
-        hit = [b for b in FORCED_AI_BLOCK if b == air["mregime"] or (b == "PRICE_STEP_RECENT" and air["step"])]
+        blk = FORCED_AI_BLOCK if tag == "FORCED" else [b for b in FORCED_AI_BLOCK if b == "PRICE_STEP_RECENT"]
+        hit = [b for b in blk if b == air["mregime"] or (b == "PRICE_STEP_RECENT" and air["step"])]
         if hit:
             passes, filt_why = False, "FORCED_AI_" + hit[0]
         elif FORCED_AI_MIN_ER is not None and air["er60"] < FORCED_AI_MIN_ER:
@@ -416,7 +434,7 @@ def analyze_pair_every_candle(pair):
     res.update(prob=50.0, points=0, agree=0, grade="C", lean=lean)
     if passes:
         res.update(dir=direction,
-                   expiry=_c_expiry(tag),
+                   expiry=_c_expiry("FORCED" if tag == "FORCED_FLIP" else tag),
                    setup=tag, reasons=[why] + warns)
     else:
         res.update(dir="NONE", expiry=None, setup=None, reasons=[filt_why])
@@ -441,8 +459,10 @@ def analyze_pair_every_candle(pair):
                     "ctr_p2": (cdec.get("p") or {}).get(2),
                     "ctr_verdict": fv.get("verdict") if fv else None, "ctr_pwin": fv.get("p_win") if fv else None,
                     "sr_verdict": srv,                                    # 18.12: правило по журналу сигналов
+                    "flip_from": flip_from,                               # 18.12: каким было направление FORCED до разворота
+                    "ai_rank60": round(air["rank60"], 3) if air and air.get("rank60") is not None else None,
                 }
-                exp = _c_expiry(tag)
+                exp = _c_expiry("FORCED" if tag == "FORCED_FLIP" else tag)
                 if passes:
                     log_signal(pair, direction, 50.0, exp, res["entry_price"],
                                dict(extra, setup=tag), ts=ts)
