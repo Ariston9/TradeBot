@@ -507,6 +507,13 @@ def analyze_pair_every_candle(pair):
             print(f"⚠️ центр/FORCED [{pair}]:", e)
         if passes and ctr_live and fv and fv.get("verdict") == "SKIP":  # SKIP — только если фильтр допущен в сейфе
             passes, filt_why = False, "CENTER_SKIP"
+    cc = None
+    if tag in ("FORCED", "FORCED_FLIP", "RANGE_EDGE") and direction in ("BUY", "SELL"):   # 18.12: контр-счётчик (только журнал)
+        _ccf = globals().get("ai_center_contra")
+        try:
+            cc = _ccf(pair, res["bar_close"], direction, wait=need) if callable(_ccf) else None
+        except Exception as e:
+            print(f"⚠️ контр-счётчик [{pair}]:", e)
     srv = None
     if tag == "FORCED" and direction in ("BUY", "SELL"):              # 18.12: правило по журналу сигналов (центр)
         _srf = globals().get("ai_signal_rule")
@@ -561,6 +568,9 @@ def analyze_pair_every_candle(pair):
                     "rng_pos": rng["pos"] if rng else None, "rng_w_atr": rng["w_atr"] if rng else None,
                     "rng_er": rng["er"] if rng else None, "rng_n": rng["n"] if rng else None,
                     "rng_touch": min(rng["t_top"], rng["t_bot"]) if rng else None,
+                    # 18.12: контр-счётчик по голосам центра (по направлению сделки): трендовые методы ЗА / методы отката ПРОТИВ
+                    "contra_n": cc["contra_n"] if cc else None, "revert_n": cc["revert_n"] if cc else None,
+                    "contra_list": cc["contra_list"] if cc else None, "revert_list": cc["revert_list"] if cc else None,
                 }
                 exp = _c_expiry("FORCED" if tag in ("FORCED_FLIP", "RANGE_EDGE") else tag)
                 if passes:
