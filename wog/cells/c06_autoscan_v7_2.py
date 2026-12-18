@@ -12,7 +12,7 @@
 #   • stats_forced_breakdown() — разрез точности C по сессии, тренду, волатильности, силе, парам;
 #   • исправлена оценка результатов при нескольких экспирациях у одного сигнала.
 # ======================================================================
-import asyncio, json, time
+import asyncio, contextvars, json, time
 import numpy as np
 import pandas as pd
 from datetime import datetime, timezone
@@ -127,7 +127,8 @@ if getattr(globals().get("_ANALYZE_POOL"), "_max_workers", None) != ANALYZE_THRE
 async def analyze_pair_for_user(user_id: int, pair: str):
     fn = analyze_pair_every_candle if SIGNAL_MODE == "EVERY_CANDLE" else analyze_pair_sync
     t0 = time.monotonic()
-    out = await asyncio.get_running_loop().run_in_executor(_ANALYZE_POOL, fn, pair)
+    ctx = contextvars.copy_context()                     # 18.12: флаги задачи (автосканер, рынок квант-модели) — в поток анализа
+    out = await asyncio.get_running_loop().run_in_executor(_ANALYZE_POOL, ctx.run, fn, pair)
     dt = time.monotonic() - t0
     if dt > FETCH_SLOW_SEC:
         print(f"⏱ анализ {pair}: {dt:.1f} с")
