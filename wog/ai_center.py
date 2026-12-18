@@ -425,8 +425,17 @@ MODULES = {
 MOD_KEYS = list(MODULES)
 
 
+# 18.12: перевёрнутые методы — по журналу сигналов бота сигнал чаще выигрывал, когда метод голосовал ПРОТИВ.
+# Их голос берётся с обратным знаком везде в центре: оценки модулей, обучение, решения, журнал голосов.
+# После изменения списка центр переобучается сам (c14: модель с другим списком считается устаревшей).
+# «BOS M15» и «ускорение» из отчёта в центре больше нет: 17.12 убраны как дубли («BOS M15 (продолжение)», «импульс M1»).
+INVERT_METHODS = {("structure", "CHoCH M30"), ("momentum", "импульс M5"), ("momentum", "тренд M1"),
+                  ("structure", "структура M15"), ("liquidity", "FVG"), ("momentum", "DI"), ("state", "направление режима")}
+
+
 def module_votes(G):
-    """Голоса всех методов: {модуль: {метод: массив голосов}} для таблицы признаков G (одна строка — живой анализ)."""
+    """Голоса всех методов: {модуль: {метод: массив голосов}} для таблицы признаков G (одна строка — живой анализ).
+    Методы из INVERT_METHODS — с обратным знаком."""
     out = {}
     for mk, (_, methods) in MODULES.items():
         out[mk] = {}
@@ -435,8 +444,13 @@ def module_votes(G):
                 v = np.asarray(fn(G), float)
             except Exception:
                 v = np.zeros(len(G))
-            out[mk][name] = np.nan_to_num(v)
+            v = np.nan_to_num(v)
+            out[mk][name] = -v if (mk, name) in INVERT_METHODS else v
     return out
+
+
+def invert_signature():
+    return sorted(f"{mk}: {n}" for mk, n in INVERT_METHODS)
 
 
 def module_scores(G, votes=None):
@@ -490,7 +504,10 @@ def design(S, regime, otc, regimes):
     return np.nan_to_num(np.hstack(parts))
 
 
-def build_center_data(candles_dir, log=print, min_rows=1500):
+CENTER_MIN_ROWS = 1000         # 18.12: пары с историей короче — не в обучении (было 1500: из OTC попадали 2 пары)
+
+
+def build_center_data(candles_dir, log=print, min_rows=None):
     """Таблица для обучения: по каждой паре архива — оценки модулей, режим, исходы на 1/2/3 мин (вход по открытию следующей
     свечи, ≈ вход бота через секунды). Признаки — тем же build_features, что у исследования (без разрывов, последние N дней)."""
     import glob
@@ -498,6 +515,7 @@ def build_center_data(candles_dir, log=print, min_rows=1500):
     from wog_ai.ai_engine import stitch
     from wog_ai.feature_engineering import make_labels
     frames = []
+    min_rows = CENTER_MIN_ROWS if min_rows is None else min_rows
     for f in sorted(glob.glob(os.path.join(candles_dir, "*_60.csv"))):
         c = pd.read_csv(f, parse_dates=["datetime"]).drop_duplicates("datetime", keep="last").set_index("datetime").sort_index()
         c = c[["open", "high", "low", "close"]].astype(float)
@@ -609,7 +627,8 @@ def train(D, out_dir, log=print):
     assets, tt, otc = D.asset.values, D.t.values.astype("datetime64[ns]"), D.otc.values
     model = {"version": 1, "trained_at": datetime.now(timezone.utc).isoformat(), "regimes": list(MARKET_REGIMES),
              "modules": MOD_KEYS, "bounds": {m: [str(x) for x in b] for m, b in bounds.items()},
-             "w": {}, "pair": {}, "mod": {}, "thr": {}, "approved": {}, "exam": {}, "calib": {}}
+             "w": {}, "pair": {}, "mod": {}, "thr": {}, "approved": {}, "exam": {}, "calib": {},
+             "invert": invert_signature()}                       # 18.12: с каким списком перевёрнутых методов обучена
     rep = []
     for h in EXPIRIES:
         y = D[f"y{h}"].to_numpy(float)
