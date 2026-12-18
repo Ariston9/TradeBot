@@ -26,13 +26,13 @@ MIN_POINTS         = 6           # минимум очков по умолчан
 
 # Включение/выключение сетапов. Начните со всех включённых, через 1–2 недели посмотрите
 # stats_by_setup() и отключите те, что показывают результат хуже остальных.
-ENABLED_SETUPS = {"PULLBACK": False, "REJECTION": True, "RANGE": False, "BREAKOUT": False,
+ENABLED_SETUPS = {"PULLBACK": False, "REJECTION": False, "RANGE": False, "BREAKOUT": False,
                   "BREAKOUT_RETEST": False, "REVERSAL": True, "LIQUIDITY_SWEEP": False,   # RETEST выкл.: 3 из 26 побед
                   "BREAKOUT_FADE": False, "IMPULSE_FADE": True}   # против пробоя: выключен до проверки на архиве Pocket Option
 # Свой порог очков для каждого сетапа (пробой и разворот против тренда — самые «шумные», порог выше)
 MIN_POINTS_BY_SETUP = {"PULLBACK": 5, "REJECTION": 4, "RANGE": 5, "BREAKOUT": 7,
                        "BREAKOUT_RETEST": 5, "REVERSAL": 5, "LIQUIDITY_SWEEP": 4, "BREAKOUT_FADE": 4,
-                       "IMPULSE_FADE": 5}
+                       "IMPULSE_FADE": 4}
 EXPIRY_MIN = {"PULLBACK": 4, "REJECTION": 2, "RANGE": 2, "BREAKOUT": 3,
               "BREAKOUT_RETEST": 2, "REVERSAL": 1, "LIQUIDITY_SWEEP": 1,
               "BREAKOUT_FADE": 4, "IMPULSE_FADE": 2}   # экспирация по типу сетапа (FADE работает на 5 мин, на 1 мин слабее)
@@ -539,7 +539,7 @@ def _setup_breakout_fade(d1, t5, t15):
 
 
 # ------------------------- СЕТАП 9: ПРОТИВ ИМПУЛЬСА (IMPULSE FADE) ----
-IMPULSE_FADE_ATR  = 3   # тело сигнальной свечи ≥ 3 ATR (ATR до этой свечи)
+IMPULSE_FADE_ATR  = 2.5   # тело сигнальной свечи ≥ 3 ATR (ATR до этой свечи)
 IMPULSE_FADE_BODY = 0.2   # тело ≥ 20% всей свечи
 
 
