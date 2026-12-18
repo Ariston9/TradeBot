@@ -198,6 +198,18 @@ def _ai_regime(pair, bc):
     _AI_REGIME_CACHE[key] = out
     return out
 
+def _rank60(raw1):
+    """18.12: ранг закрытия последней свечи среди закрытий 60 последних свечей M1, минус 0,5: −0,5 — дно часа, +0,5 — вершина
+    (как pct_rank60 центра). Считается из свечей анализа — не зависит от длинной истории."""
+    try:
+        w = raw1["close"].astype(float).tail(60)
+        if len(w) < 60:
+            return None
+        return float(w.rank(pct=True).iloc[-1]) - 0.5
+    except Exception:
+        return None
+
+
 def _c_expiry(tag):
     if tag == "QUANT":
         return QUANT_HORIZON
@@ -386,12 +398,14 @@ def analyze_pair_every_candle(pair):
     air = (_ai_regime(pair, res["bar_close"]) if tag == "FORCED" and (pair.endswith(" OTC") or mkt in FORCED_FLIP_MARKETS)
            else None)
     flip_from = None
-    if (passes and tag == "FORCED" and FORCED_FLIP_EDGE is not None and mkt in FORCED_FLIP_MARKETS and air
-            and air.get("rank60") is not None):                       # 18.12: разворот у края диапазона часа
-        rk = air["rank60"]
+    rk = _rank60(raw1)                                                # 18.12: ранг закрытия за час — из тех же 150 свечей M1
+    if (passes and tag == "FORCED" and FORCED_FLIP_EDGE is not None and mkt in FORCED_FLIP_MARKETS
+            and rk is not None):                                      # 18.12: разворот у края диапазона часа
         if (direction == "SELL" and rk <= -FORCED_FLIP_EDGE) or (direction == "BUY" and rk >= FORCED_FLIP_EDGE):
             flip_from, direction = direction, ("BUY" if direction == "SELL" else "SELL")
             tag, why, filt_why = "FORCED_FLIP", "FORCED_FLIP_EDGE", "FORCED_FLIP_FILTERED"
+            print(f"🔄 FORCED_FLIP [{pair}] {flip_from} → {direction}: цена у {'дна' if direction == 'BUY' else 'вершины'} часа "
+                  f"(ранг {rk + 0.5:.0%})")
     if passes and FORCED_AI_FILTER and air:
         blk = FORCED_AI_BLOCK if tag == "FORCED" else [b for b in FORCED_AI_BLOCK if b == "PRICE_STEP_RECENT"]
         hit = [b for b in blk if b == air["mregime"] or (b == "PRICE_STEP_RECENT" and air["step"])]
@@ -460,7 +474,7 @@ def analyze_pair_every_candle(pair):
                     "ctr_verdict": fv.get("verdict") if fv else None, "ctr_pwin": fv.get("p_win") if fv else None,
                     "sr_verdict": srv,                                    # 18.12: правило по журналу сигналов
                     "flip_from": flip_from,                               # 18.12: каким было направление FORCED до разворота
-                    "ai_rank60": round(air["rank60"], 3) if air and air.get("rank60") is not None else None,
+                    "rank60": round(rk + 0.5, 3) if rk is not None else None,   # 18.12: место цены в диапазоне часа: 0 — дно, 1 — вершина
                 }
                 exp = _c_expiry("FORCED" if tag == "FORCED_FLIP" else tag)
                 if passes:
@@ -541,6 +555,8 @@ def late_entry_report():
 print("✅ PATCH v10 AI Decision Brain загружен (+ фильтр позднего входа "
       f"{LATE_ENTRY_MAX_ATR} ATR).")
 print("   A/B управление:", "ВКЛ" if AI_BRAIN_ENABLED else "ВЫКЛ")
+print("   FORCED_FLIP (разворот у края часа):", f"крайние {(0.5 - FORCED_FLIP_EDGE) * 100:.0f}% диапазона часа, рынки {', '.join(FORCED_FLIP_MARKETS) or '—'}"
+      if FORCED_FLIP_EDGE is not None and FORCED_FLIP_MARKETS else "ВЫКЛ")
 print("   Экспирация: НЕ ИЗМЕНЯЕТСЯ — берётся из существующих настроек _decide().")
 print("   Quant-модель:", "загружена" if globals().get("_QUANT", {}).get("obj") else "не загружена — A/B остаются на старой логике")
 
