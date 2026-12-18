@@ -57,6 +57,8 @@ SIGNAL_RULES = True                # 18.12: правила «брать / не �
 SIGNAL_RULES_EVERY_HOURS = 24      # пересчёт по журналу в фоне раз в N часов (и командой ai_signal_rules_train())
 SIGNAL_RULES_MIN_DATE = "2026-12-17 18:00"   # раньше — индикаторы считались по испорченной истории
 AI_CENTER_AUTO_TRAIN = True        # если модели центра ещё нет — обучить сразу после запуска (в отдельном процессе)
+AI_CENTER_RETRAIN_HOURS = 24       # 18.12: переобучать центр раз в N часов (архив растёт) и сразу, если сменился список
+                                   # перевёрнутых методов; экзамен в сейфе сам включает торговлю, когда центр его пройдёт
 AI_VOTES = os.path.join(os.path.dirname(LOG_FILE), "ai_votes.sqlite3")
 
 if AI_DIR not in sys.path:
@@ -376,7 +378,9 @@ def ai_center_contra(pair, bar_close, direction, wait=True):
     if c is None:
         return None
     s = 1 if direction == "BUY" else -1
-    flat = {f"{mk}: {name}": float(v[0]) for mk, vv in c["votes"].items() for name, v in vv.items() if v[0]}
+    inv = getattr(_aic, "INVERT_METHODS", set())                 # 18.12: счётчик — по исходным голосам (до переворота)
+    flat = {f"{mk}: {name}": float(v[0]) * (-1 if (mk, name) in inv else 1)
+            for mk, vv in c["votes"].items() for name, v in vv.items() if v[0]}
     con = [k for k in CONTRA_METHODS if flat.get(k, 0) * s > 0]
     rev = [k for k in REVERT_METHODS if flat.get(k, 0) * s < 0]
     short = lambda xs: "; ".join(k.split(": ", 1)[1] for k in xs)
@@ -762,6 +766,19 @@ def ai_research(wait=False):
         th.join()
 
 
+def _center_stale():
+    """18.12: почему центр пора переобучить (None — не пора)."""
+    path = os.path.join(AI_DIR, "research", _aic.MODEL_FILE)
+    if not os.path.exists(path):
+        return "модели ещё нет"
+    m = _center_model() or {}
+    if m.get("invert", []) != _aic.invert_signature():
+        return "сменился список перевёрнутых методов"
+    if AI_CENTER_RETRAIN_HOURS and time.time() - os.path.getmtime(path) > AI_CENTER_RETRAIN_HOURS * 3600:
+        return f"прошло {AI_CENTER_RETRAIN_HOURS} ч, архив пополнился"
+    return None
+
+
 def ai_center_train(wait=False):
     """Обучить центр решений сейчас по архиву свечей (в отдельном процессе, ~2–5 мин; бот работает)."""
     if _AI_RS["running"]:
@@ -794,9 +811,11 @@ def _ai_research_scheduler():
     while True:
         time.sleep(60)
         try:
-            if (AI_CENTER and AI_CENTER_AUTO_TRAIN and not _AI_RS["running"]
-                    and not os.path.exists(os.path.join(AI_DIR, "research", _aic.MODEL_FILE))):
-                _ai_research_run("center")                  # модели центра ещё нет — обучить сразу
+            if AI_CENTER and AI_CENTER_AUTO_TRAIN and not _AI_RS["running"]:
+                why = _center_stale()
+                if why:
+                    print(f"🧠 Центр решений: переобучение — {why}")
+                    _ai_research_run("center")              # нет модели / сменился список перевёрнутых методов / пора
             if (SIGNAL_RULES and SIGNAL_RULES_EVERY_HOURS and not _SR["running"]
                     and time.time() - max(_SR["last"], _SR["mtime"] or 0) > SIGNAL_RULES_EVERY_HOURS * 3600):
                 _sr_model()
