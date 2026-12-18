@@ -41,7 +41,7 @@ def _qg_decide(path, cand, te, rep, market):
     """(ставить?, причина, цифры). cand — {model, features, thr}, обученный без тестового отрезка."""
     if QUANT_FORCE_SAVE or not QUANT_GUARD:
         return True, "защита выключена (QUANT_FORCE_SAVE / QUANT_GUARD)", {}
-    n, lo, be = rep["n_sel"], rep["low_sel"], QUANT_BREAKEVEN.get(market, 0.541)
+    n, lo, be = rep["n_sel"], rep["low_sel"], QUANT_BREAKEVEN.get(market, BREAKEVEN["REAL"])
     cmp_ = {"n": n, "new_acc": rep["acc_sel"]}
     if n < QUANT_MIN_N:
         return False, f"мало уверенных прогнозов на тесте: {n} (нужно {QUANT_MIN_N})", cmp_
@@ -113,7 +113,7 @@ def fit_and_report(data, horizon=None, save=True, verbose=True, market="REAL"):
     n_sel, w_sel = int(sel.sum()), int(hit[sel].sum())
     acc_sel = w_sel / n_sel if n_sel else 0.0
     low_sel = (_ci(w_sel, n_sel)[0] / 100) if n_sel else 0.0
-    be = QUANT_BREAKEVEN.get(market, 0.541)
+    be = QUANT_BREAKEVEN.get(market, BREAKEVEN["REAL"])
     rep = {"model": f"GradBoost d3, топ {QUANT_TOP * 100:g}%", "n_train": len(tr), "n_test": n, "acc": acc,
            "ci": (lo, hi), "z": z, "thr": thr, "n_sel": n_sel, "acc_sel": acc_sel, "low_sel": low_sel,
            "test_from": str(te["dt"].min())[:16], "test_to": str(te["dt"].max())[:16],

@@ -27,7 +27,7 @@ importlib.reload(_lab); importlib.reload(_reg)
 
 LAB_ENABLED         = True
 LAB_AUTO_DISABLE    = True      # выключать сетап, только если он УВЕРЕННО ниже безубыточности (CUSUM + интервал Уилсона, ≥100 сделок)
-LAB_PAYOUT          = 0.85      # выплата для безубыточности (54,1%)
+LAB_PAYOUT          = PAYOUT    # 18.12: выплата по рынку (c04): реальные 85% → безубыток 54,1%, OTC 92% → 52,1%
 LAB_CHECK_EVERY_MIN = 120
 LAB_DAILY_HOUR_UTC  = 6
 LAB_SIGNAL_DAYS     = 30        # окно лога сигналов
@@ -38,15 +38,37 @@ if "_LAB" not in globals():
     _LAB = {"alarms": set(), "disabled": [], "daily": None, "research_seen": None, "last": None}
 
 
+def _lab_pay(mkt):
+    """Выплата рынка 0..1 (LAB_PAYOUT — словарь по рынкам; старое число из настроек — для обоих)."""
+    return float(LAB_PAYOUT.get(mkt, PAYOUT[mkt])) if isinstance(LAB_PAYOUT, dict) else float(LAB_PAYOUT)
+
+
+def _lab_signals(log):
+    """18.12: здоровье сетапов — реальные пары против безубытка реальных, OTC — против безубытка OTC."""
+    if log is None or log.empty or "pair" not in log:
+        return []
+    otc = log["pair"].astype(str).str.endswith(" OTC")
+    return (_lab.signals_health(log[~otc], _lab_pay("REAL"), LAB_SIGNAL_DAYS)
+            + _lab.signals_health(log[otc], _lab_pay("OTC"), LAB_SIGNAL_DAYS))
+
+
+def _lab_report(sig, jr, dq, **kw):
+    """Отчёт лаборатории; в шапке — безубыток обоих рынков."""
+    txt = _lab.format_report(sig, jr, dq, _lab_pay("REAL"), **kw)
+    r, o = _lab.breakeven(_lab_pay("REAL")) * 100, _lab.breakeven(_lab_pay("OTC")) * 100
+    return txt.replace(f"Безубыточность {r:.1f}%", f"Безубыточность: реальные {r:.1f}%, OTC {o:.1f}%", 1)
+
+
+
 def _lab_collect():
     try:
         log = _with_outcome(_read_log())
     except Exception as e:
         print("⚠️ Лаборатория: лог сигналов не прочитан:", e)
         log = None
-    sig = _lab.signals_health(log, LAB_PAYOUT, LAB_SIGNAL_DAYS)
+    sig = _lab_signals(log)
     try:
-        jr = _lab.journal_health(AI_J.frame(), AI.book, LAB_PAYOUT)
+        jr = _lab.journal_health(AI_J.frame(), AI.book, _lab_pay("REAL"))   # журнал правил — общий: по строгому безубытку
     except Exception as e:
         print("⚠️ Лаборатория: журнал AI не прочитан:", e)
         jr = []
@@ -78,7 +100,7 @@ def lab_check(only_problems=False, apply=False):
     sig, jr, dq = _lab_collect()
     off = _lab_apply(sig) if apply else []
     _LAB["last"] = (sig, jr, dq)
-    return _lab.format_report(sig, jr, dq, LAB_PAYOUT, disabled=off or None, only_problems=only_problems)
+    return _lab_report(sig, jr, dq, disabled=off or None, only_problems=only_problems)
 
 
 def lab_registry():
@@ -156,11 +178,11 @@ async def _lab_loop():
                 new = alarms - _LAB["alarms"]
                 _LAB["alarms"] = alarms
                 if new or off:
-                    await _lab_send(_lab.format_report(sig, jr, dq, LAB_PAYOUT, disabled=off or None, only_problems=True))
+                    await _lab_send(_lab_report(sig, jr, dq, disabled=off or None, only_problems=True))
                 today = pd.Timestamp.now(tz="UTC")
                 if today.hour >= LAB_DAILY_HOUR_UTC and _LAB["daily"] != today.date():
                     _LAB["daily"] = today.date()
-                    await _lab_send(_lab.format_report(sig, jr, dq, LAB_PAYOUT))
+                    await _lab_send(_lab_report(sig, jr, dq))
                 note = await asyncio.to_thread(_lab_research_note)
                 if note:
                     await _lab_send(note)

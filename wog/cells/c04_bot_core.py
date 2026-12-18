@@ -4,6 +4,20 @@
 # ================== ЯДРО: данные, Telegram-панель, статистика ==================
 API_URL = "https://philologic-resentfully-kimberlee.ngrok-free.dev"  # временная заглушка, чтобы избежать NameError
 
+# 18.12: выплаты и безубыток по рынкам — один словарь на весь проект (wog/market.py):
+#   BREAKEVEN["REAL"] = 54,1% (выплата 85%), BREAKEVEN["OTC"] = 52,1% (92%); _mk.breakeven(pair, payout_pct) — по текущей выплате
+import importlib
+import wog.market as _mk
+importlib.reload(_mk)
+PAYOUT, BREAKEVEN = _mk.PAYOUT, _mk.BREAKEVEN
+
+
+def _shadow_setup(setup):
+    """18.12: теневые и отсеянные записи журнала (не сделки): *_OFF и теневые экспирации FORCED_2M / FORCED_3M."""
+    s = setup.astype(str)
+    return s.str.endswith("_OFF") | s.str.match(r"^[A-Z_]+_\dM$")
+
+
 # -------------------- data & indicators --------------------
 INTERVAL_MAP = {
     "1min":  Interval.in_1_minute,
@@ -91,7 +105,8 @@ def stats_last_24h():
     last24["done"] = last24["timestamp_utc"] + pd.to_timedelta(last24["expiry_min"].astype(int), unit="m")
     mask_done = last24["done"] <= now
     mask_eval = last24.get("evaluated", False).astype(bool) if "evaluated" in last24.columns else True
-    subset = _with_outcome(last24[mask_done & mask_eval].copy())
+    mask_real = ~_shadow_setup(last24["setup"]) if "setup" in last24.columns else True   # 18.12: без *_OFF и теней
+    subset = _with_outcome(last24[mask_done & mask_eval & mask_real].copy())
 
     wins = int((subset["result"] == "WIN").sum())
     losses = int((subset["result"] == "LOSE").sum())
