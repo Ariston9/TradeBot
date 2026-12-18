@@ -2,7 +2,7 @@
 # FABLE — ВТОРОЕ МНЕНИЕ ЦЕНТРА РЕШЕНИЙ (17.12, режим SHADOW; код — wog/fable_center.py).
 # Выполняется ПОСЛЕ c14_ai_engine.py. На свече анализируемой пары центр решений считает признаки, голоса методов
 # и решение; эта ячейка отдаёт ту же сводку + последние свечи модели Claude Fable 5.2 и пишет её решение
-# (BUY / SELL / NO TRADE, P(BUY) на 1/2/3 мин, причина) в fable_votes.sqlite3 с живым исходом.
+# (BUY / SELL / NO TRADE и P(BUY) на экспирацию пользователя — FABLE_EXPIRY_MIN / FORCED_EXPIRY_MIN, причина) в fable_votes.sqlite3 с живым исходом.
 # В Telegram и на кнопку пары НИЧЕГО не уходит. Сетапы бота работают как раньше.
 #
 # Ключ: Colab → слева «🔑 Секреты» → ANTHROPIC_API_KEY (доступ для ноутбука — включить). Без ключа ячейка просто выключена.
@@ -23,6 +23,7 @@ FABLE_MAX_PARALLEL = 2             # одновременных запросов
 FABLE_MAX_DELAY_SEC = 30           # свеча закрылась больше N секунд назад — не спрашивать (вход был бы поздним)
 FABLE_TIMEOUT_SEC = 25
 FABLE_HOLD_STREAM_MIN = 1          # удерживать поток пары до исхода на 1 мин (2/3 мин — если поток ещё открыт)
+FABLE_EXPIRY_MIN = None            # 18.12: экспирация прогноза; None — как у сигналов бота (FORCED_EXPIRY_MIN)
 FABLE_VOTES = os.path.join(os.path.dirname(LOG_FILE), "fable_votes.sqlite3")
 
 import wog.fable_center as _fb
@@ -76,6 +77,15 @@ def _fable_patch_decide():
     _aic.decide = decide
 
 
+def _fable_expiry():
+    """Экспирация, которую задал пользователь: FABLE_EXPIRY_MIN, иначе FORCED_EXPIRY_MIN, иначе 1 мин."""
+    try:
+        h = int(FABLE_EXPIRY_MIN or globals().get("FORCED_EXPIRY_MIN") or 1)
+    except (TypeError, ValueError):
+        h = 1
+    return h if h in (1, 2, 3) else 1
+
+
 def _fable_ask(pair, m1, x, votes, dec, bar_close, pay):
     try:
         cl = _fable_client()
@@ -88,17 +98,17 @@ def _fable_ask(pair, m1, x, votes, dec, bar_close, pay):
         delay = (pd.Timestamp(ts0) - bar_close).total_seconds()
         st = PO.store.get(TV_MAP[pair][0]) if pair in TV_MAP else None       # открытие формирующейся свечи (живой поток)
         live_open = st[2].get("open") if st and isinstance(st[2], dict) else None
-        payload = _fb.build_payload(pair, x, votes, dec, m1, px0, delay, pay, live_open=live_open)
+        payload = _fb.build_payload(pair, x, votes, dec, m1, px0, delay, pay, live_open=live_open, expiry_min=_fable_expiry())
         _FB_CNT["asked"] += 1
         d, u, lat = _fb.ask(cl, payload, model=FABLE_MODEL)
         px, ts = _po_live_price(pair)                        # вход — по цене в момент ответа Fable
         if px is None:
             _FB_CNT["skip_nodata"] += 1
             return
-        direction = d["decision"] if d["decision"] != "NO_TRADE" else ("BUY" if d["p_buy_1"] >= 0.5 else "SELL")
+        direction = d["decision"] if d["decision"] != "NO_TRADE" else ("BUY" if d["p_buy"] >= 0.5 else "SELL")
         otc = int(pair.endswith(" OTC"))
         row = {"ts": pd.Timestamp.now(tz="UTC").isoformat(), "pair": pair, "otc": otc, "bar_close": str(bar_close),
-               "model": FABLE_MODEL, "decision": d["decision"], "expiry": d["expiry"] if d["decision"] != "NO_TRADE" else None,
+               "model": FABLE_MODEL, "decision": d["decision"], "expiry": d["expiry"],   # 18.12: экспирация пользователя
                "direction": direction, "p1": d["p_buy_1"], "p2": d["p_buy_2"], "p3": d["p_buy_3"], "reason": d["reason"],
                "entry_price": px, "entry_ts": pd.Timestamp(ts).isoformat(), "latency_sec": round(lat, 2),
                "delay_sec": round(delay, 1), "payout": pay,
@@ -113,11 +123,11 @@ def _fable_ask(pair, m1, x, votes, dec, bar_close, pay):
         _FB_CNT["lat"] = (_FB_CNT["lat"] + [lat])[-200:]
         if rowid:
             if pair in TV_MAP:
-                hold = (pd.Timestamp(ts) + pd.Timedelta(minutes=FABLE_HOLD_STREAM_MIN, seconds=10)).timestamp()
+                hold = (pd.Timestamp(ts) + pd.Timedelta(minutes=max(FABLE_HOLD_STREAM_MIN, d["expiry"]), seconds=10)).timestamp()
                 PO.last_use[TV_MAP[pair][0]] = max(PO.last_use.get(TV_MAP[pair][0], 0), hold)
             _mm.track(FABLE_J, rowid, {"pair": pair, "entry_price": px, "direction": direction}, _po_live_price, pd.Timestamp(ts))
         if d["decision"] != "NO_TRADE":
-            print(f"🧠 FABLE [{pair}] {d['decision']} {d['expiry']} мин P(BUY) {d['p_buy_1'] * 100:.0f}% · "
+            print(f"🧠 FABLE [{pair}] {d['decision']} {d['expiry']} мин P(BUY) {d['p_buy'] * 100:.0f}% · "
                   f"центр {dec.get('decision')} · {d['reason'][:80]}")
     except Exception as e:
         _FB_CNT["errors"] += 1
@@ -209,10 +219,18 @@ def fable_report(days=None):
     return _fb.report(df, cdf)
 
 
+def _fb_h(r):
+    return int(r.expiry) if not pd.isna(r.expiry) and int(r.expiry) in (1, 2, 3) else 1
+
+
+_fb_p = lambda r: float(getattr(r, f"p{_fb_h(r)}") if not pd.isna(getattr(r, f"p{_fb_h(r)}")) else r.p1)
+_fb_r = lambda r: getattr(r, f"r{_fb_h(r)}", None)
+
+
 def fable_last(n=5):
     df = FABLE_J.frame().tail(n)
     return "\n".join(f"{r.ts[:16]} {r.pair} {r.decision} {'' if pd.isna(r.expiry) else f'{int(r.expiry)} мин '}"
-                     f"P(BUY) {r.p1 * 100:.0f}% | центр {r.c_decision} | {r.r1 or '…'} | {r.reason}"
+                     f"P(BUY) {_fb_p(r) * 100:.0f}% | центр {r.c_decision} | {_fb_r(r) or '…'} | {r.reason}"
                      for r in df.itertuples()) or "записей нет"
 
 
