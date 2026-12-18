@@ -156,8 +156,6 @@ _AI_REGIME_CACHE = {}
 FORCED_FLIP_EDGE = 0.4            # |ранг цены за час − 0,5| ≥ 0,4 — крайние 10% часа; None — выключить разворот
 FORCED_FLIP_MARKETS = ("OTC",)    # где разворачивать: ("OTC",), ("OTC", "REAL") или ()
 REASON_TRANSLATE_RU["FORCED_FLIP_EDGE"] = "Разворот у края диапазона часа: FORCED шёл по тренду в конец движения"
-FORCED_FLIP_NO_TREND = True       # 18.12: в сильном тренде не разворачивать (режим STRONG_TREND или ER60 > порога) — остаётся FORCED
-FORCED_FLIP_MAX_ER = 0.2          # ER60 из свечей анализа (0 — цена на месте, 1 — по прямой); выше — тренд, разворот не делать
 
 # 18.12: RANGE_EDGE — отбой от границы боковика. Коридор бот находит сам (динамически):
 #  • длина — от текущей свечи назад, пока цена держится в полосе ≤ RANGE_EDGE_MAX_ATR × ATR (ATR — среднее за 60 свечей
@@ -297,30 +295,6 @@ def _ctr_side(pair, bc):
     if p is None:
         return {"ctr_side": None, "ctr_p": None}
     return {"ctr_side": "BUY" if p >= 0.5 else "SELL", "ctr_p": round(float(p), 4)}
-
-
-def _tick_cols(pair, direction, res):
-    """18.12: тиковые признаки на момент сигнала для журнала (c12 po_tick_features); пусто, если тиков нет."""
-    keys = ("tk_sec", "tk_n30", "tk_ch10", "tk_ch30", "tk_up30")
-    f = globals().get("po_tick_features")
-    try:
-        atr_abs = float(res["atr_pct"]) / 100 * float(res["entry_price"])
-        tf = f(pair, direction, atr_abs) if callable(f) else None
-    except Exception:
-        tf = None
-    return {k: (tf or {}).get(k) for k in keys}
-
-
-def _er60(raw1):
-    """18.12: эффективность движения за 60 мин из свечей анализа: |сдвиг| / пройденный путь (0 — на месте, 1 — по прямой)."""
-    try:
-        c = raw1["close"].astype(float).to_numpy()[-61:]
-        if len(c) < 61:
-            return None
-        path = float(np.abs(np.diff(c)).sum())
-        return abs(c[-1] - c[0]) / path if path > 0 else 0.0
-    except Exception:
-        return None
 
 
 def _c_expiry(tag):
@@ -522,16 +496,7 @@ def analyze_pair_every_candle(pair):
     rk = _rank60(raw1)                                                # 18.12: ранг закрытия за час — из тех же 150 свечей M1
     if (passes and tag == "FORCED" and FORCED_FLIP_EDGE is not None and mkt in FORCED_FLIP_MARKETS
             and rk is not None):                                      # 18.12: разворот у края диапазона часа
-        edge = (direction == "SELL" and rk <= -FORCED_FLIP_EDGE) or (direction == "BUY" and rk >= FORCED_FLIP_EDGE)
-        if edge and FORCED_FLIP_NO_TREND:                             # 18.12: край часа в сильном тренде — это продолжение, не разворот
-            er_raw = _er60(raw1)
-            trend = (air["mregime"] == "STRONG_TREND") if air and air.get("mregime") else \
-                (er_raw is not None and er_raw > FORCED_FLIP_MAX_ER)
-            if trend:
-                edge = False
-                print(f"⏩ FORCED_FLIP [{pair}] не разворачиваю {direction}: сильный тренд "
-                      f"({'режим STRONG_TREND' if air and air.get('mregime') else f'ER60 {er_raw:.2f}'}), ранг часа {rk + 0.5:.0%}")
-        if edge:
+        if (direction == "SELL" and rk <= -FORCED_FLIP_EDGE) or (direction == "BUY" and rk >= FORCED_FLIP_EDGE):
             flip_from, direction = direction, ("BUY" if direction == "SELL" else "SELL")
             tag, why, filt_why = "FORCED_FLIP", "FORCED_FLIP_EDGE", "FORCED_FLIP_FILTERED"
             print(f"🔄 FORCED_FLIP [{pair}] {flip_from} → {direction}: цена у {'дна' if direction == 'BUY' else 'вершины'} часа "
@@ -556,13 +521,6 @@ def analyze_pair_every_candle(pair):
             print(f"⚠️ центр/FORCED [{pair}]:", e)
         if passes and ctr_live and fv and fv.get("verdict") == "SKIP":  # SKIP — только если фильтр допущен в сейфе
             passes, filt_why = False, "CENTER_SKIP"
-    cc = None
-    if tag in ("FORCED", "FORCED_FLIP", "RANGE_EDGE") and direction in ("BUY", "SELL"):   # 18.12: контр-счётчик (только журнал)
-        _ccf = globals().get("ai_center_contra")
-        try:
-            cc = _ccf(pair, res["bar_close"], direction, wait=need) if callable(_ccf) else None
-        except Exception as e:
-            print(f"⚠️ контр-счётчик [{pair}]:", e)
     srv = None
     if tag == "FORCED" and direction in ("BUY", "SELL"):              # 18.12: правило по журналу сигналов (центр)
         _srf = globals().get("ai_signal_rule")
@@ -617,11 +575,7 @@ def analyze_pair_every_candle(pair):
                     "rng_pos": rng["pos"] if rng else None, "rng_w_atr": rng["w_atr"] if rng else None,
                     "rng_er": rng["er"] if rng else None, "rng_n": rng["n"] if rng else None,
                     "rng_touch": min(rng["t_top"], rng["t_bot"]) if rng else None,
-                    # 18.12: контр-счётчик по голосам центра (по направлению сделки): трендовые методы ЗА / методы отката ПРОТИВ
                     **_ctr_side(pair, res["bar_close"]),                  # 18.12: куда смотрит центр (тень)
-                    "contra_n": cc["contra_n"] if cc else None, "revert_n": cc["revert_n"] if cc else None,
-                    "contra_list": cc["contra_list"] if cc else None, "revert_list": cc["revert_list"] if cc else None,
-                    **(_tick_cols(pair, direction, res) if tag != "RANGE_EDGE" else {}),   # 18.12: тики из памяти (журнал; без RANGE_EDGE)
                 }
                 exp = _c_expiry("FORCED" if tag in ("FORCED_FLIP", "RANGE_EDGE") else tag)
                 if passes:
@@ -707,7 +661,6 @@ print("   RANGE_EDGE (отбой от границ боковика, корид�
       f"рынки {', '.join(RANGE_EDGE_MARKETS) or '—'}" if RANGE_EDGE and RANGE_EDGE_MARKETS else "ВЫКЛ")
 print("   FORCED_FLIP (разворот у края часа):", f"крайние {(0.5 - FORCED_FLIP_EDGE) * 100:.0f}% диапазона часа, рынки {', '.join(FORCED_FLIP_MARKETS) or '—'}"
       if FORCED_FLIP_EDGE is not None and FORCED_FLIP_MARKETS else "ВЫКЛ")
-print("   FORCED_FLIP в сильном тренде:", "не разворачивает (STRONG_TREND или ER60 > " + str(FORCED_FLIP_MAX_ER) + ")" if FORCED_FLIP_NO_TREND else "разворачивает")
 print("   Экспирация: НЕ ИЗМЕНЯЕТСЯ — берётся из существующих настроек _decide().")
 print("   Quant-модель:", "загружена" if globals().get("_QUANT", {}).get("obj") else "не загружена — A/B остаются на старой логике")
 
