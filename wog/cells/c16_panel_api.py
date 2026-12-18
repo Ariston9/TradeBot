@@ -343,15 +343,10 @@ def _panel_secs(ts):
 async def _h_candles(request):
     pair = _pair_arg(request)
     n = max(30, min(int(request.query.get("n", 120)), 300))
-    warm = globals().get("po_prewarm")
-    if callable(warm) and globals().get("PO_PREWARM") and not await asyncio.to_thread(warm, pair):
-        # 18.12: поток пары ещё не свежий — прогрев идёт в фоне; график пока из архива, через 30 с обновится живыми свечами
-        df, err = None, "поток прогревается"
-    else:
-        try:
-            df, err = await asyncio.to_thread(_fetch, pair, "1min", n)
-        except Exception as e:
-            df, err = None, f"{type(e).__name__}: {e}"
+    try:
+        df, err = await asyncio.to_thread(_fetch, pair, "1min", n)
+    except Exception as e:
+        df, err = None, f"{type(e).__name__}: {e}"
     if df is not None and not df.empty:
         t, src = _panel_secs(df["dt_utc"]), df
     else:
