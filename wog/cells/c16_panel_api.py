@@ -213,7 +213,7 @@ def signal_track(pair, setup, expiry, payout=None):
     """Сетап + рынок (OTC/реальные) + экспирация."""
     d = _track_log()
     otc = str(pair).endswith(" OTC")
-    be = 1 / (1 + (payout / 100.0)) if payout else (0.521 if otc else 0.541)
+    be = _mk.breakeven(otc, payout)                          # 18.12: общий словарь безубытка (c04 / wog/market.py)
     g = d[(d["setup"].astype(str) == str(setup)) & (d["_otc"] == otc)
           & (pd.to_numeric(d["expiry_min"], errors="coerce") == float(expiry or 0))]
     return {"breakeven": round(be * 100, 1),
@@ -316,7 +316,8 @@ async def _h_stats(request):
         df["setup"] = "?"
     df["market"] = np.where(df["pair"].astype(str).str.endswith(" OTC"), "OTC", "Реальный рынок")
     df["_all"] = "Всего"
-    return _ok({"days": days, "breakeven": 54.1,
+    return _ok({"days": days, "breakeven": round(BREAKEVEN["REAL"] * 100, 1),
+                "breakeven_otc": round(BREAKEVEN["OTC"] * 100, 1),
                 "total": (_stats_rows(df, "_all") or [None])[0],
                 "markets": _stats_rows(df, "market"), "setups": _stats_rows(df, "setup"),
                 "pairs": _stats_rows(df, "pair")[:20]})
