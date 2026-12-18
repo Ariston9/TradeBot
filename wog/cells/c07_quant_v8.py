@@ -68,7 +68,7 @@ QUANT_MIN_CONF = 0.50       # 15.12: не используется — вмес�
 QUANT_MODE     = "off"      # 18.12: выключена (в тени 36% на живой цене). "shadow" — прогнозы в CSV как QUANT_OFF; "live" — сигналы QUANT
 QUANT_TOP      = 0.1       # доля самых уверенных прогнозов (10% минут); порог выбирается на проверочных данных
 QUANT_MIN_N    = 300        # минимум уверенных прогнозов на тесте, чтобы модель могла быть принята
-QUANT_BREAKEVEN = {"REAL": 0.541, "OTC": 0.521}   # безубыток при выплате 85% / 92%
+QUANT_BREAKEVEN = BREAKEVEN                         # 18.12: общий словарь (c04 / wog/market.py): 85% → 54,1%, 92% → 52,1%
 QUANT_WARMUP   = 400        # свечей M1, нужных для признаков модели вживую
 TRAIN_PAIRS    = ["EUR/USD", "GBP/USD", "USD/JPY", "USD/CHF", "USD/CAD",
               "AUD/USD", "AUD/CAD", "AUD/CHF", "EUR/JPY", "GBP/JPY", "GBP/CHF", "GBP/AUD", "EUR/GBP", "AUD/JPY", "CAD/JPY", "CAD/CHF", "CHF/JPY"] # "EUR/GBP", "AUD/JPY", "CAD/JPY", "CAD/CHF", "CHF/JPY"

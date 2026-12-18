@@ -162,6 +162,17 @@ for _t in (_old_bot, globals().get("_AUTOSCAN_TASK")):   # повторный з
     if _t is not None and not _t.done():
         _t.cancel()
 
+# 18.12: список пар собирается заново — настройки из ячейки 4 (PO_REAL, PO_OTC, PO_OTC_EXCLUDE) применяются
+# (c12 собирает его при загрузке, до ячейки 4)
+if callable(globals().get("_po_build_pairs")):
+    try:
+        _po_build_pairs()
+        _n_otc = sum(str(p).endswith(" OTC") for p in EVERY_CANDLE_PAIRS)
+        print(f"📋 Пары для анализа: реальных {len(EVERY_CANDLE_PAIRS) - _n_otc}, OTC {_n_otc} "
+              f"(PO_REAL = {PO_REAL}, PO_OTC = {PO_OTC!r})")
+    except Exception as e:
+        print("⚠️ Список пар не пересобран, остаётся прежний:", type(e).__name__, e)
+
 _loop = asyncio.get_event_loop()
 _AUTOSCAN_TASK = _loop.create_task(autoscan_loop())
 _BOT_TASK = _loop.create_task(_run_polling(_old_bot))
