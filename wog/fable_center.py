@@ -20,7 +20,11 @@ import pandas as pd
 
 MODEL = "claude-fable-5-2"
 PRICE = {"in": 8.0, "out": 40.0, "cache_w": 10.0, "cache_r": 0.20}     # $ за 1 млн токенов (Fable 5.2, 17.12.2026)
-BREAKEVEN = {0: 1 / 1.85, 1: 1 / 1.92}                                 # реальные (85%) / OTC (92%) — как в центре
+try:                                        # 18.12: выплаты и безубыток — один словарь на проект (wog/market.py)
+    from wog import market as _mk
+except ImportError:
+    import market as _mk
+BREAKEVEN = {0: _mk.BREAKEVEN["REAL"], 1: _mk.BREAKEVEN["OTC"]}      # реальные (85%) / OTC (92%) — как в центре
 
 # признаки центра, которые передаются Fable как есть. Только то, чего нет в голосах методов: непрерывные значения
 # (голос по ним — лишь «выше/ниже порога») и расстояния до свингов и зон. Признаки −1/0/+1 (структура, BOS, CHoCH,

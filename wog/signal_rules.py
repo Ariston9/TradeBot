@@ -31,7 +31,11 @@ MIN_N_SEARCH, MIN_N_VALID, MIN_N_VAULT = 60, 30, 30
 FDR_Q = 0.10
 TOP_SINGLE = 30                    # лучшие одиночные условия, из которых строятся пары
 QS = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
-BREAKEVEN = {0: 1 / 1.85, 1: 1 / 1.92}   # реальные 85% / OTC 92% — если в журнале нет выплаты
+try:                                        # 18.12: выплаты и безубыток — один словарь на проект (wog/market.py)
+    from wog import market as _mk
+except ImportError:
+    import market as _mk
+BREAKEVEN = {0: _mk.BREAKEVEN["REAL"], 1: _mk.BREAKEVEN["OTC"]}   # реальные 85% / OTC 92% — если в журнале нет выплаты
 OUT_SUFFIX = ("_OFF", "_2M", "_3M", "_RND")
 
 # признаки архива (центр): со знаком — поворачиваются по сделке; без знака — как есть
