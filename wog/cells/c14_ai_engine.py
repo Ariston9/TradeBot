@@ -350,6 +350,39 @@ def ai_center_forced(pair, bar_close, direction, lean=None, wait=True):
     return _aic.decide_forced(_center_model(), c["x"], pair, direction, lean)
 
 
+# 18.12: контр-счётчик — для журнала signals (c10); фильтром пока не работает
+CONTRA_WAIT_SEC = 2.0     # сколько секунд сигнал может ждать расчёт голосов центра (0 — не ждать, только готовые)
+CONTRA_METHODS = ("momentum: тренд M1", "momentum: DI", "liquidity: FVG", "candles: Micro BOS",
+                  "candles: цвет свечи (без поглощения)", "momentum: импульс M5", "momentum: ускорение",
+                  "state: сильный тренд (ADX ≥ 25)", "structure: BOS M15", "structure: CHoCH M30", "state: направление режима")
+REVERT_METHODS = ("stats: перекупленность: откат (RSI/стохастик/Боллинджер, 2 из 3)", "stats: z-score откат",
+                  "state: боковик: против края", "liquidity: зона спроса/предложения M15", "liquidity: зона спроса/предложения M5",
+                  "stats: RSI откат (70/30)", "stats: стохастик откат", "stats: Боллинджер откат", "stats: ранг цены за час")
+
+
+def ai_center_contra(pair, bar_close, direction, wait=True):
+    """18.12: {"contra_n", "revert_n", "contra_list", "revert_list"} для сигнала direction на свече bar_close или None.
+    contra_n — сколько «трендовых» методов (CONTRA_METHODS) голосуют ЗА направление сигнала (по журналу: FORCED на OTC
+    при таких голосах чаще проигрывал); revert_n — сколько методов отката (REVERT_METHODS) голосуют ПРОТИВ сигнала."""
+    if direction not in ("BUY", "SELL"):
+        return None
+    c = ai_center_now(pair, bar_close, wait)
+    if c is None and not wait and CONTRA_WAIT_SEC:              # центр на этом рынке ничего не решает — сигнал не задерживаем
+        box = []                                                # дольше CONTRA_WAIT_SEC: считаем в потоке и ждём недолго
+        th = threading.Thread(target=lambda: box.append(ai_center_now(pair, bar_close, True)), daemon=True)
+        th.start()
+        th.join(CONTRA_WAIT_SEC)
+        c = box[0] if box else None
+    if c is None:
+        return None
+    s = 1 if direction == "BUY" else -1
+    flat = {f"{mk}: {name}": float(v[0]) for mk, vv in c["votes"].items() for name, v in vv.items() if v[0]}
+    con = [k for k in CONTRA_METHODS if flat.get(k, 0) * s > 0]
+    rev = [k for k in REVERT_METHODS if flat.get(k, 0) * s < 0]
+    short = lambda xs: "; ".join(k.split(": ", 1)[1] for k in xs)
+    return {"contra_n": len(con), "revert_n": len(rev), "contra_list": short(con), "revert_list": short(rev)}
+
+
 def _ai_center_step(pair, m1, res, px, ts, pay):
     """Модули и решение центра по последней закрытой свече → журнал с живым исходом через 1, 2 и 3 мин."""
     if px is None or ts is None or res.get("bar_close") is None:
