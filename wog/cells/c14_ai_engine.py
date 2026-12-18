@@ -12,6 +12,8 @@
 #   print(ai_status())         # работает ли движок: сколько свечей проверено, почему нет записей
 #   print(ai_stats())          # фактическая проходимость против оценки
 #   print(ai_last())           # последние решения
+#   print(ai_signal_features())      # 18.12: какие методы центра были ЗА выигрышные / проигрышные сигналы бота
+#   print(ai_signal_explain(10))     # последние сигналы: методы ЗА / ПРОТИВ, модули, режим
 #   ai_signal_rules_train()    # 18.12: правила «брать / не брать» по журналу сигналов (и само раз в сутки)
 #   print(ai_signal_rules_report())  # отчёт: что найдено, экзамен в сейфе, что допущено
 #   ai_update_rulebook()       # (книга правил выключена: AI_ENGINE_RULES = False) пересчитать книгу правил
@@ -454,6 +456,117 @@ def ai_center_report(days=None):
 
 
 ai_votes_report = ai_center_report
+
+
+# ---------------- 18.12: сигналы бота глазами центра — какие методы были «за» выигрыши и проигрыши ----------------
+def _sig_center_join(days=None):
+    """Сигналы из signals (итог по живой цене) + голоса всех методов центра на той же свече той же пары (ai_votes)."""
+    rd = globals().get("_read_log_all") or _read_log
+    log = rd()
+    log = log[log["result_live"].isin(["WIN", "LOSE"]) & log["direction"].isin(["BUY", "SELL"])].copy()
+    log["t"] = pd.to_datetime(log["timestamp_utc"], utc=True, errors="coerce")
+    if days:
+        log = log[log.t >= pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days)]
+    V = AI_VJ.frame()
+    if log.empty or V.empty:
+        return log.iloc[0:0], 0
+    V["t"] = pd.to_datetime(V["bar_close"], errors="coerce")
+    V["t"] = V["t"].dt.tz_localize("UTC") if V["t"].dt.tz is None else V["t"].dt.tz_convert("UTC")
+    V = V.drop_duplicates(["pair", "t"], keep="last")[["pair", "t", "modes", "mods", "mregime", "p1", "p2", "p3", "decision"]]
+    J = log.merge(V.rename(columns={"mregime": "c_mregime", "p1": "c_p1", "p2": "c_p2", "p3": "c_p3", "decision": "c_decision"}),
+                  on=["pair", "t"], how="inner")
+    J["d"] = np.where(J["direction"] == "BUY", 1, -1)
+    J["win"] = (J["result_live"] == "WIN").astype(int)
+    J["fam"] = J["setup"].astype(str)
+    return J, len(log)
+
+
+def _two_prop_p(w1, n1, w2, n2):
+    from math import sqrt, erf
+    if min(n1, n2) == 0:
+        return 1.0
+    p = (w1 + w2) / (n1 + n2)
+    se = sqrt(p * (1 - p) * (1 / n1 + 1 / n2))
+    if se == 0:
+        return 1.0
+    z = abs(w1 / n1 - w2 / n2) / se
+    return 2 * (1 - 0.5 * (1 + erf(z / sqrt(2))))
+
+
+def ai_signal_features(setup=None, days=None, min_n=15, top=8):
+    """18.12: по каждому сигналу бота (FORCED, FORCED_FLIP, RANGE_EDGE, A/B…) — голоса всех методов центра на той же свече.
+    Для каждого метода: выигрыш сигналов, когда метод был ЗА направление сигнала, и когда ПРОТИВ.
+    setup — один сетап (например "FORCED_FLIP"), иначе все по отдельности; days — за последние N дней."""
+    J, n_all = _sig_center_join(days)
+    if J.empty:
+        return ("📊 Сигналы глазами центра: нет совпадений сигналов с журналом центра (ai_votes). Центр пишет свечу, "
+                "если у пары ≥ 1000 свечей истории; подождите, пока накопится.")
+    lines = [f"📊 СИГНАЛЫ ГЛАЗАМИ ЦЕНТРА: {len(J)} из {n_all} сигналов с итогом нашлись в журнале центра "
+             f"({J.t.min():%d.%m %H:%M} — {J.t.max():%d.%m %H:%M} UTC). «ЗА» — метод голосовал в сторону сигнала."]
+    fams = [setup] if setup else [f for f, g in J.groupby("fam") if len(g) >= 2 * min_n]
+    for fam in fams:
+        g = J[J.fam == fam]
+        if g.empty:
+            continue
+        base = g.win.mean()
+        lines.append(f"\n■ {fam}: {len(g)} сигналов, выигрыш {base * 100:.1f}%")
+        rows = []
+        votes = [json.loads(m) if isinstance(m, str) else {} for m in g.modes]
+        names = sorted({k for v in votes for k in v})
+        win, d = g.win.to_numpy(), g.d.to_numpy()
+        for nm in names:
+            a = np.array([v.get(nm, 0) for v in votes]) * d
+            fo, ag = a > 0, a < 0
+            if fo.sum() < min_n or ag.sum() < min_n:
+                continue
+            wf, wa = win[fo].mean(), win[ag].mean()
+            rows.append((wf - wa, nm, wf, int(fo.sum()), wa, int(ag.sum()),
+                         _two_prop_p(int(win[fo].sum()), int(fo.sum()), int(win[ag].sum()), int(ag.sum()))))
+        if not rows:
+            lines.append(f"  мало данных: нет методов с ≥ {min_n} голосами и «за», и «против»")
+        else:
+            rows.sort(reverse=True)
+            fmt = lambda r: (f"  {r[1]}: ЗА {r[2] * 100:.0f}% ({r[3]}) · ПРОТИВ {r[4] * 100:.0f}% ({r[5]}) · разница {r[0] * 100:+.0f} п."
+                             + (" ✓" if r[6] < 0.05 else ""))
+            lines.append("  помогали (сигнал чаще выигрывал, когда метод был ЗА):")
+            lines += [fmt(r) for r in rows[:top] if r[0] > 0]
+            lines.append("  мешали (сигнал чаще выигрывал, когда метод был ПРОТИВ):")
+            lines += [fmt(r) for r in sorted(rows)[:top] if r[0] < 0]
+        mods = [json.loads(m) if isinstance(m, str) else {} for m in g.mods]
+        mline = []
+        for mk in _aic.MOD_KEYS:
+            sc = np.array([float(m.get(mk, 0) or 0) for m in mods]) * d
+            fo, ag = sc > 0.2, sc < -0.2
+            if fo.sum() >= min_n and ag.sum() >= min_n:
+                mline.append(f"{_aic.MODULES[mk][0]}: ЗА {win[fo].mean() * 100:.0f}% ({int(fo.sum())}) / ПРОТИВ {win[ag].mean() * 100:.0f}% ({int(ag.sum())})")
+        if mline:
+            lines.append("  модули (оценка > 0,2 в сторону сигнала / против): " + "; ".join(mline))
+        for reg, gg in g.groupby("c_mregime"):
+            if len(gg) >= min_n:
+                lines.append(f"  режим {reg}: {gg.win.mean() * 100:.0f}% ({len(gg)})")
+    lines.append("\n✓ — разница вряд ли случайна (p < 0,05). Методов много, часть «✓» всё равно может быть случайной: "
+                 "доверять тому, что повторяется изо дня в день. Правила «брать / не брать» по этим данным с экзаменом "
+                 "в сейфе ищет ai_signal_rules_train().")
+    return "\n".join(lines)
+
+
+def ai_signal_explain(n=10, setup=None):
+    """18.12: последние сигналы с итогом: сколько методов центра было ЗА и ПРОТИВ, какие модули, режим, решение центра."""
+    J, _ = _sig_center_join()
+    if setup:
+        J = J[J.fam == setup]
+    if J.empty:
+        return "Нет сигналов с журналом центра."
+    out = []
+    for r in J.sort_values("t").tail(n).itertuples():
+        v = json.loads(r.modes) if isinstance(r.modes, str) else {}
+        fo = [k.split(": ", 1)[-1] for k, x in v.items() if x * r.d > 0]
+        ag = [k.split(": ", 1)[-1] for k, x in v.items() if x * r.d < 0]
+        m = json.loads(r.mods) if isinstance(r.mods, str) else {}
+        ms = ", ".join(f"{_aic.MODULES[k][0][:12]} {float(m.get(k, 0)) * r.d:+.2f}" for k in _aic.MOD_KEYS if k in m)
+        out.append(f"{r.t:%d.%m %H:%M} {r.pair} {r.direction} {r.fam} → {r.result_live} | режим {r.c_mregime} | "
+                   f"ЗА {len(fo)}, ПРОТИВ {len(ag)}\n   модули (по ходу сделки): {ms}\n   против: {', '.join(ag[:8]) or '—'}")
+    return "\n".join(out)
 
 
 def _ai_safe(pair):
