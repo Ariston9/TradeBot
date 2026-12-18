@@ -21,7 +21,7 @@ from BinaryOptionsToolsV2.pocketoption import PocketOptionAsync
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 
 # ---------------------------- НАСТРОЙКИ -------------------------------
-PO_REAL          = True     # анализировать реальные пары из вашего списка
+PO_REAL          = False   # анализировать реальные пары из вашего списка
 PO_OTC           = "ALL"   # "ALL" — все валютные OTC-пары брокера, "SAME" — OTC-версии ваших пар, "OFF" — без OTC
 PO_OTC_EXCLUDE   = {"SYPUSD_otc", "XAGUSD_otc", "XNGUSD_otc", "XPDUSD_otc", "XPTUSD_otc"}   # OTC-активы, которых нет в аккаунте
 PO_MIN_PAYOUT    = 70       # пары с выплатой ниже, %, не анализируются. Безубыточность = 100 / (100 + выплата)
