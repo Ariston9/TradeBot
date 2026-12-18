@@ -123,6 +123,8 @@ def build_dataset(log, candles_dir, asset_of, min_date=MIN_DATE, log_fn=print):
     d["t"] = pd.to_datetime(d["timestamp_utc"], utc=True, errors="coerce")
     d = d[d.t.notna() & (d.t >= pd.Timestamp(min_date, tz="UTC"))]
     d["fam"] = d["setup"].map(family)
+    real_off = (d["setup"] == "FORCED_OFF") & d["reasons"].astype(str).str.contains("FORCED_REAL_OFF")
+    d.loc[real_off, "fam"] = "FORCED"         # 18.12: выключен настройкой (FORCED_REAL = False), не фильтром — учебный
     d = d[d.fam.notna() & d["result_live"].isin(["WIN", "LOSE"]) & d["direction"].isin(["BUY", "SELL"])]
     if d.empty:
         return pd.DataFrame()
