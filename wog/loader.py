@@ -13,7 +13,7 @@ CELLS_DIR = os.path.join(os.path.dirname(__file__), "cells")
 CELLS = [
     "c03_settings.py", "c04_bot_core.py", "c05_patch_v7.py", "c06_autoscan_v7_2.py",
     "c07_quant_v8.py", "c08_quant_guard.py", "c09_learning_engine.py", "c10_ai_brain_v10.py",
-    "c11_meta_model.py", "c12_po_feed.py", "c12b_po_ticks.py", "c12c_time_guard.py", "c13_backtest.py", "c14_ai_engine.py", "c14b_fable_shadow.py", "c15_lab.py",
+    "c11_meta_model.py", "c12_po_feed.py", "c12b_po_ticks.py", "c12c_time_guard.py", "c12d_po_manual.py", "c13_backtest.py", "c14_ai_engine.py", "c14b_fable_shadow.py", "c15_lab.py",
     "c16_panel_api.py",
 ]
 LAUNCH = "c17_launch.py"
