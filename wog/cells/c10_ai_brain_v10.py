@@ -157,6 +157,25 @@ FORCED_FLIP_EDGE = 0.4            # |ранг цены за час − 0,5| ≥ 
 FORCED_FLIP_MARKETS = ("OTC",)    # где разворачивать: ("OTC",), ("OTC", "REAL") или ()
 REASON_TRANSLATE_RU["FORCED_FLIP_EDGE"] = "Разворот у края диапазона часа: FORCED шёл по тренду в конец движения"
 
+# 18.12: RANGE_EDGE — отбой от границы боковика. Коридор бот находит сам (динамически):
+#  • длина — от текущей свечи назад, пока цена держится в полосе ≤ RANGE_EDGE_MAX_ATR × ATR (ATR — среднее за 60 свечей
+#    этой пары, т.е. узость — относительно её волатильности); короче RANGE_EDGE_MIN_N свечей — не коридор;
+#  • границы — уровни касаний (второй максимум / второй минимум: одиночный прокол тенью границу не сдвигает);
+#    каждая граница тронута не меньше RANGE_EDGE_TOUCHES раз (отдельными заходами), цена не ползёт в одну сторону (ER);
+#  • у нижней границы (RANGE_EDGE_ZONE ширины, но не меньше 0,25 ATR) → BUY, у верхней → SELL; в середине — как раньше.
+# История, 7 реальных пар × 3 мес., вход по закрытию: касаний ≥ 3 — 52,5–52,7% на 1–2 мин (≈12 сигналов в день на пару),
+# ≥ 4 — 53–54% (≈2,4), ≥ 2 — 51,6% (≈50); фиксированный коридор 20 свечей — 51,1–51,7% (≈18). OTC — по журналу.
+RANGE_EDGE = True
+RANGE_EDGE_MARKETS = ("OTC",)
+RANGE_EDGE_MIN_N = 12             # самый короткий коридор, свечей M1
+RANGE_EDGE_MAX_N = 90             # дальше назад не искать
+RANGE_EDGE_MAX_ATR = 4.0          # ширина коридора не больше N × ATR
+RANGE_EDGE_TOUCHES = 3            # касаний каждой границы (отдельных заходов)
+RANGE_EDGE_MAX_ER = 0.35          # эффективность движения в коридоре (0 — пила, 1 — прямая)
+RANGE_EDGE_ZONE = 0.15            # «у границы» — доля ширины коридора (не меньше 0,25 ATR)
+REASON_TRANSLATE_RU["RANGE_EDGE_BUY"] = "Боковик: цена у нижней границы коридора — отбой вверх"
+REASON_TRANSLATE_RU["RANGE_EDGE_SELL"] = "Боковик: цена у верхней границы коридора — отбой вниз"
+
 # 17.12: центр решений в момент анализа (c14: ai_center_now / ai_center_forced). Один сигнал на пару за свечу, приоритет:
 # 1) подтверждённые A/B; 2) сигнал центра (CENTER) — только при AI_CENTER_MODE = "LIVE" и только по рынку × экспирации,
 # прошедшим экзамен в сейфе; 3) FORCED — если для рынка допущен фильтр FORCED центра, идёт только с его согласия.
@@ -197,6 +216,60 @@ def _ai_regime(pair, bc):
         _AI_REGIME_CACHE.clear()
     _AI_REGIME_CACHE[key] = out
     return out
+
+def _touch_groups(mask):
+    n, prev = 0, False
+    for m in mask:
+        if m and not prev:
+            n += 1
+        prev = bool(m)
+    return n
+
+
+def _range_edge(raw1):
+    """18.12: динамический коридор → {"dir", "lo", "hi", "pos", "w_atr", "n", "t_top", "t_bot", "er"} или None (коридора нет)."""
+    try:
+        d = raw1[["high", "low", "close"]].astype(float)
+        if len(d) < 61 + RANGE_EDGE_MIN_N:
+            return None
+        h, l, c = d["high"].to_numpy(), d["low"].to_numpy(), d["close"].to_numpy()
+        pc = np.r_[np.nan, c[:-1]]
+        tr = np.nanmax(np.c_[h - l, np.abs(h - pc), np.abs(l - pc)], axis=1)
+        atr = float(np.nanmean(tr[-60:]))
+        if not atr > 0:
+            return None
+        i = len(c) - 1
+        hi, lo, j = h[i - 1], l[i - 1], i - 1                      # от свечи перед текущей — назад, пока полоса узкая
+        while j - 1 >= 0 and i - j < RANGE_EDGE_MAX_N:
+            nh, nl = max(hi, h[j - 1]), min(lo, l[j - 1])
+            if nh - nl > RANGE_EDGE_MAX_ATR * atr:
+                break
+            hi, lo, j = nh, nl, j - 1
+        n = i - j
+        if n < RANGE_EDGE_MIN_N:
+            return None
+        H, L, C = h[j:i], l[j:i], c[j:i + 1]
+        top, bot = float(np.sort(H)[-2]), float(np.sort(L)[1])
+        w = top - bot
+        if w <= 0:
+            return None
+        tol = max(0.15 * w, 0.1 * atr)
+        tt, tb = _touch_groups(H >= top - tol), _touch_groups(L <= bot + tol)
+        path = float(np.abs(np.diff(C)).sum())
+        er = abs(C[-1] - C[0]) / path if path > 0 else 0.0
+        cur = c[i]
+        out = {"lo": bot, "hi": top, "pos": round((cur - bot) / w, 3), "w_atr": round(w / atr, 2), "n": int(n),
+               "t_top": int(tt), "t_bot": int(tb), "er": round(er, 3), "dir": None}
+        if tt < RANGE_EDGE_TOUCHES or tb < RANGE_EDGE_TOUCHES or er > RANGE_EDGE_MAX_ER:
+            return out
+        if cur < bot - atr or cur > top + atr:                      # текущая свеча уже пробила коридор — не отбой
+            return out
+        z = max(RANGE_EDGE_ZONE * w, 0.25 * atr)
+        out["dir"] = "BUY" if cur <= bot + z else "SELL" if cur >= top - z else None
+        return out
+    except Exception:
+        return None
+
 
 def _rank60(raw1):
     """18.12: ранг закрытия последней свечи среди закрытий 60 последних свечей M1, минус 0,5: −0,5 — дно часа, +0,5 — вершина
@@ -398,6 +471,14 @@ def analyze_pair_every_candle(pair):
     air = (_ai_regime(pair, res["bar_close"]) if tag == "FORCED" and (pair.endswith(" OTC") or mkt in FORCED_FLIP_MARKETS)
            else None)
     flip_from = None
+    rng = _range_edge(raw1) if tag == "FORCED" and RANGE_EDGE and mkt in RANGE_EDGE_MARKETS else None
+    forced_dir = direction if tag == "FORCED" else None
+    if rng and rng["dir"]:                                            # 18.12: отбой от границы узкого коридора — свой сетап
+        direction, passes, tag, why = rng["dir"], True, "RANGE_EDGE", "RANGE_EDGE_" + rng["dir"]
+        filt_why = "RANGE_EDGE_FILTERED"
+        print(f"↔️ RANGE_EDGE [{pair}] {direction}: коридор {rng['lo']:.6g}–{rng['hi']:.6g} — {rng['n']} свечей, "
+              f"{rng['w_atr']} ATR, касаний {rng['t_bot']}/{rng['t_top']}, "
+              f"цена на {rng['pos']:.0%} коридора" + (f"; FORCED был {forced_dir}" if forced_dir != direction else ""))
     rk = _rank60(raw1)                                                # 18.12: ранг закрытия за час — из тех же 150 свечей M1
     if (passes and tag == "FORCED" and FORCED_FLIP_EDGE is not None and mkt in FORCED_FLIP_MARKETS
             and rk is not None):                                      # 18.12: разворот у края диапазона часа
@@ -407,7 +488,7 @@ def analyze_pair_every_candle(pair):
             print(f"🔄 FORCED_FLIP [{pair}] {flip_from} → {direction}: цена у {'дна' if direction == 'BUY' else 'вершины'} часа "
                   f"(ранг {rk + 0.5:.0%})")
     if passes and FORCED_AI_FILTER and air:
-        blk = FORCED_AI_BLOCK if tag == "FORCED" else [b for b in FORCED_AI_BLOCK if b == "PRICE_STEP_RECENT"]
+        blk = FORCED_AI_BLOCK if tag == "FORCED" else [b for b in FORCED_AI_BLOCK if b == "PRICE_STEP_RECENT"]   # FLIP / RANGE_EDGE
         hit = [b for b in blk if b == air["mregime"] or (b == "PRICE_STEP_RECENT" and air["step"])]
         if hit:
             passes, filt_why = False, "FORCED_AI_" + hit[0]
@@ -448,7 +529,7 @@ def analyze_pair_every_candle(pair):
     res.update(prob=50.0, points=0, agree=0, grade="C", lean=lean)
     if passes:
         res.update(dir=direction,
-                   expiry=_c_expiry("FORCED" if tag == "FORCED_FLIP" else tag),
+                   expiry=_c_expiry("FORCED" if tag in ("FORCED_FLIP", "RANGE_EDGE") else tag),
                    setup=tag, reasons=[why] + warns)
     else:
         res.update(dir="NONE", expiry=None, setup=None, reasons=[filt_why])
@@ -475,8 +556,13 @@ def analyze_pair_every_candle(pair):
                     "sr_verdict": srv,                                    # 18.12: правило по журналу сигналов
                     "flip_from": flip_from,                               # 18.12: каким было направление FORCED до разворота
                     "rank60": round(rk + 0.5, 3) if rk is not None else None,   # 18.12: место цены в диапазоне часа: 0 — дно, 1 — вершина
+                    "forced_dir": forced_dir,                             # 18.12: направление FORCED на этой свече
+                    "rng_lo": rng["lo"] if rng else None, "rng_hi": rng["hi"] if rng else None,
+                    "rng_pos": rng["pos"] if rng else None, "rng_w_atr": rng["w_atr"] if rng else None,
+                    "rng_er": rng["er"] if rng else None, "rng_n": rng["n"] if rng else None,
+                    "rng_touch": min(rng["t_top"], rng["t_bot"]) if rng else None,
                 }
-                exp = _c_expiry("FORCED" if tag == "FORCED_FLIP" else tag)
+                exp = _c_expiry("FORCED" if tag in ("FORCED_FLIP", "RANGE_EDGE") else tag)
                 if passes:
                     log_signal(pair, direction, 50.0, exp, res["entry_price"],
                                dict(extra, setup=tag), ts=ts)
@@ -555,6 +641,9 @@ def late_entry_report():
 print("✅ PATCH v10 AI Decision Brain загружен (+ фильтр позднего входа "
       f"{LATE_ENTRY_MAX_ATR} ATR).")
 print("   A/B управление:", "ВКЛ" if AI_BRAIN_ENABLED else "ВЫКЛ")
+print("   RANGE_EDGE (отбой от границ боковика, коридор — динамически):",
+      f"{RANGE_EDGE_MIN_N}–{RANGE_EDGE_MAX_N} свечей, ≤ {RANGE_EDGE_MAX_ATR:g} ATR, касаний ≥ {RANGE_EDGE_TOUCHES}, край {RANGE_EDGE_ZONE:.0%}, "
+      f"рынки {', '.join(RANGE_EDGE_MARKETS) or '—'}" if RANGE_EDGE and RANGE_EDGE_MARKETS else "ВЫКЛ")
 print("   FORCED_FLIP (разворот у края часа):", f"крайние {(0.5 - FORCED_FLIP_EDGE) * 100:.0f}% диапазона часа, рынки {', '.join(FORCED_FLIP_MARKETS) or '—'}"
       if FORCED_FLIP_EDGE is not None and FORCED_FLIP_MARKETS else "ВЫКЛ")
 print("   Экспирация: НЕ ИЗМЕНЯЕТСЯ — берётся из существующих настроек _decide().")
