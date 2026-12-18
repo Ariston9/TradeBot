@@ -285,6 +285,18 @@ def _rank60(raw1):
         return None
 
 
+def _tick_cols(pair, direction, res):
+    """18.12: тиковые признаки на момент сигнала для журнала (c12 po_tick_features); пусто, если тиков нет."""
+    keys = ("tk_sec", "tk_n30", "tk_ch10", "tk_ch30", "tk_up30")
+    f = globals().get("po_tick_features")
+    try:
+        atr_abs = float(res["atr_pct"]) / 100 * float(res["entry_price"])
+        tf = f(pair, direction, atr_abs) if callable(f) else None
+    except Exception:
+        tf = None
+    return {k: (tf or {}).get(k) for k in keys}
+
+
 def _er60(raw1):
     """18.12: эффективность движения за 60 мин из свечей анализа: |сдвиг| / пройденный путь (0 — на месте, 1 — по прямой)."""
     try:
@@ -594,6 +606,7 @@ def analyze_pair_every_candle(pair):
                     # 18.12: контр-счётчик по голосам центра (по направлению сделки): трендовые методы ЗА / методы отката ПРОТИВ
                     "contra_n": cc["contra_n"] if cc else None, "revert_n": cc["revert_n"] if cc else None,
                     "contra_list": cc["contra_list"] if cc else None, "revert_list": cc["revert_list"] if cc else None,
+                    **(_tick_cols(pair, direction, res) if tag != "RANGE_EDGE" else {}),   # 18.12: тики из памяти (журнал; без RANGE_EDGE)
                 }
                 exp = _c_expiry("FORCED" if tag in ("FORCED_FLIP", "RANGE_EDGE") else tag)
                 if passes:
