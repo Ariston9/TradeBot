@@ -130,8 +130,10 @@ def _pog_poll_once(now=None):
         if cur is not None and cur[0] != m:                             # минута закончилась → живая закрытая свеча
             _pog_close_minute(a, cur)
             cur = None
-        if a not in _POG["conn"]:
-            _POG["conn"][a] = m + 60                                    # первая полная минута после подключения
+        if a not in _POG["conn"]:                                       # 18.12: если брокер отдал OHLC текущей минуты
+            full = ft == ft and int(ft // 60) * 60 == m                 # (метка формирующейся свечи = минута получения),
+            _POG["conn"][a] = m if full else m + 60                     # минута подключения полная — поток свежий через ≤ 60 с
+                                                                        # (раньше — первая полная минута после неё, до 2 мин)
         if cur is None:
             cur = [m, o, h, l, c]
         else:

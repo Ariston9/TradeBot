@@ -12,7 +12,9 @@ import time, threading, collections
 
 PO_MANUAL_STREAMS = 2       # потоки для ручных пар сверх PO_MAX_STREAMS (лимит Pocket Option ~10)
 PO_MANUAL_HOLD_SEC = 300    # поток ручной пары держится за ней N секунд после последнего запроса
-PO_MANUAL_FRESH_WAIT = 65   # новый поток ручной пары: ждать свежую свечу до закрытия минуты, но не дольше N секунд
+PO_MANUAL_FRESH_WAIT = 25   # ручной запрос (панель / Telegram) ждёт свежий поток не дольше N секунд, потом —
+                            # «поток прогревается, повторите» (без медленного снимка history: панель не зависает)
+PO_WARM_MSG = "⏳ Поток пары прогревается — повторите через 20–40 с"
 PO_PREWARM = True           # выбор пары в панели сразу открывает ей поток в фоне
 PO_TICK_MEM = 600           # сколько последних обновлений цены потока держать в памяти (≈ 2–10 мин)
 
@@ -38,6 +40,9 @@ def _live_steps(self, asset, t0, marks):
         man = self.manual = {}
     if not auto:
         man[asset] = time.time()
+    bg = bool(getattr(_PO_BG, "on", False))                  # фоновый прогрев: ждёт сколько нужно, без снимка history
+    inter = not auto and not bg                              # ручной запрос, пользователь ждёт ответа
+    t_end = time.time() + PO_MANUAL_FRESH_WAIT
     if self.fail_until.get(asset, 0) > time.time() and asset not in self.store:
         return None
     task, st = self.tasks.get(asset), self.store.get(asset)
@@ -67,24 +72,36 @@ def _live_steps(self, asset, t0, marks):
             mark("снимок history (потоки заняты)", t)
             return snap
         t = time.time()
-        wait_until = time.time() + (PO_TIMEOUT if st is None else 15)
+        full_until = time.time() + (PO_TIMEOUT if st is None else 15)
+        wait_until = min(full_until, t_end) if inter else full_until
         while asset not in self.store and asset not in self.errors and time.time() < wait_until:
             time.sleep(0.2)
         mark("первый ответ потока" if asset in self.store else "поток не ответил", t)
         if asset not in self.store:
+            if inter and asset not in self.errors and time.time() < full_until:
+                raise RuntimeError(PO_WARM_MSG)              # поток ещё открывается — не закрываем, ответ «повторите»
             self.fail_until[asset] = time.time() + 300
             self._close(asset)
+    if inter and self.store.get(asset) is None and self.tasks.get(asset) is not None and not self.tasks[asset].done():
+        while self.store.get(asset) is None and asset not in self.errors and time.time() < t_end:
+            time.sleep(0.2)                                  # поток открывает прогрев — ждём его первый ответ
+        if self.store.get(asset) is None and asset not in self.errors:
+            raise RuntimeError(PO_WARM_MSG)
     st = self.store.get(asset)
     if st is not None and not self._fresh(st):              # поток отдал старую историю (бывает в первом ответе)
         t = time.time()
         # 18.12: ручной запрос ждёт закрытия ближайшей минуты — тогда в потоке появляется свежая свеча
         # (раньше через 8 с брался снимок history, который отстаёт на 6–9 мин, → «Нет свежих котировок»)
-        end = time.time() + (8 if auto else min(PO_MANUAL_FRESH_WAIT, 64 - time.time() % 60))
+        end = time.time() + 8 if auto else (t_end if inter else time.time() + 130)   # прогрев ждёт до 2 мин
         while time.time() < end and not self._fresh(self.store.get(asset) or st):
             time.sleep(0.2)
         st = self.store.get(asset)
         t = mark("ожидание свежей свечи", t)
         if st is None or not self._fresh(st):
+            if inter:
+                raise RuntimeError(PO_WARM_MSG)              # 18.12: не снимок history (отстаёт на 6–9 мин и бывает долгим)
+            if bg:
+                return st
             snap = self._snapshot(asset)                     # свежие свечи через history()
             mark("снимок history (свежей нет)", t)
             return snap
@@ -113,6 +130,21 @@ def _live_steps(self, asset, t0, marks):
 
 
 
+_PO_BG = globals().get("_PO_BG") or threading.local()   # флаг потока фонового прогрева
+if not getattr(_POFeed._snapshot, "_c12d", False):
+    _POFeed._c12d_base_snapshot = _POFeed._snapshot
+
+
+def _snapshot_c12d(self, asset, archive=True):
+    """18.12: ручной запрос по паре, которая прогревается, — без медленного history() (график берёт архив)."""
+    _ac = globals().get("_PO_AUTOSCAN")
+    if asset in _PO_WARMING and not (_ac is not None and _ac.get()) and not getattr(_PO_BG, "on", False):
+        raise RuntimeError(PO_WARM_MSG)
+    return _POFeed._c12d_base_snapshot(self, asset, archive)
+
+
+_snapshot_c12d._c12d = True
+_POFeed._snapshot = _snapshot_c12d
 _POFeed._close = _close
 _POFeed._live_steps = _live_steps
 del _close, _live_steps
@@ -178,6 +210,7 @@ def po_prewarm(pair):
     _PO_WARMING.add(asset)
 
     def _warm():
+        _PO_BG.on = True
         try:
             PO._live(asset)
         except Exception as e:
