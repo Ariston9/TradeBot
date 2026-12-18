@@ -285,6 +285,20 @@ def _rank60(raw1):
         return None
 
 
+def _ctr_side(pair, bc):
+    """18.12: направление центра на этой свече для экспирации FORCED (P(BUY) ≥ 0,5 → BUY), даже если он не допущен:
+    ctr_side, ctr_p — сравнить с итогом сделки: та же сторона — тот же итог."""
+    f = globals().get("ai_center_now")
+    try:
+        c = f(pair, bc, wait=False) if callable(f) else None
+        p = ((c or {}).get("dec") or {}).get("p", {}).get(int(FORCED_EXPIRY_MIN))
+    except Exception:
+        p = None
+    if p is None:
+        return {"ctr_side": None, "ctr_p": None}
+    return {"ctr_side": "BUY" if p >= 0.5 else "SELL", "ctr_p": round(float(p), 4)}
+
+
 def _tick_cols(pair, direction, res):
     """18.12: тиковые признаки на момент сигнала для журнала (c12 po_tick_features); пусто, если тиков нет."""
     keys = ("tk_sec", "tk_n30", "tk_ch10", "tk_ch30", "tk_up30")
@@ -604,6 +618,7 @@ def analyze_pair_every_candle(pair):
                     "rng_er": rng["er"] if rng else None, "rng_n": rng["n"] if rng else None,
                     "rng_touch": min(rng["t_top"], rng["t_bot"]) if rng else None,
                     # 18.12: контр-счётчик по голосам центра (по направлению сделки): трендовые методы ЗА / методы отката ПРОТИВ
+                    **_ctr_side(pair, res["bar_close"]),                  # 18.12: куда смотрит центр (тень)
                     "contra_n": cc["contra_n"] if cc else None, "revert_n": cc["revert_n"] if cc else None,
                     "contra_list": cc["contra_list"] if cc else None, "revert_list": cc["revert_list"] if cc else None,
                     **(_tick_cols(pair, direction, res) if tag != "RANGE_EDGE" else {}),   # 18.12: тики из памяти (журнал; без RANGE_EDGE)
