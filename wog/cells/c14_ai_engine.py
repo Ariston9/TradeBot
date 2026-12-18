@@ -197,7 +197,7 @@ VJ_INVERT_SINCE = "2026-12-18 20:20"
 def _vj_normalize(df):
     if df is None or df.empty or "modes" not in df:
         return df
-    cur = json.dumps(_aic.invert_signature(), ensure_ascii=False)
+    cur = json.dumps(_aic.candidate_signature(), ensure_ascii=False)   # тогда переворачивался весь список кандидатов
     inv = df["inv"] if "inv" in df else pd.Series([None] * len(df), index=df.index, dtype=object)
     t = pd.to_datetime(df["bar_close"], errors="coerce", utc=True)
     legacy = inv.isna() & (t >= pd.Timestamp(VJ_INVERT_SINCE, tz="UTC"))
@@ -382,7 +382,7 @@ def _ai_center_step(pair, m1, res, px, ts, pay):
     x, votes, dec = c["x"], c["votes"], c["dec"]
     if hit is not None and globals().get("_FB_TLS") is not None:   # теневой Fable (c14b) берёт решение из этого потока
         _FB_TLS.last = (pair, x, votes, dec)
-    inv = getattr(_aic, "INVERT_METHODS", set())                 # 18.12: в журнал — исходные голоса методов (до переворота),
+    inv = getattr(_aic, "ACTIVE_INVERT", set())                  # 18.12: в журнал — исходные голоса методов (до переворота),
     flat = {f"{mk}: {name}": int(v[0]) * (-1 if (mk, name) in inv else 1)   # mods — оценки модулей, как их видел центр
             for mk, vv in votes.items() for name, v in vv.items() if v[0]}
     n_for, n_against = sum(v > 0 for v in flat.values()), sum(v < 0 for v in flat.values())
@@ -435,8 +435,8 @@ def ai_center_report(days=None):
             df = df[pd.to_datetime(df.ts, utc=True) >= pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days)]
         lines.append(f"🧠 ЦЕНТР РЕШЕНИЙ — живой журнал: {len(df)} свечей, {str(df.ts.min())[:16]} — {str(df.ts.max())[:16]} UTC")
         for otc, g in df.groupby("otc"):
-            be = 52.1 if otc else 54.1
-            lines.append(f"\n{'OTC' if otc else 'Реальные пары'} (безубыток ~{be}%)")
+            be = BREAKEVEN["OTC" if otc else "REAL"] * 100
+            lines.append(f"\n{'OTC' if otc else 'Реальные пары'} (безубыток ~{be:.1f}%)")
             dec = g[g.decision.isin(["BUY", "SELL"])] if "decision" in g else g.iloc[:0]
             if len(dec):
                 parts = []
@@ -762,8 +762,8 @@ def _center_stale():
     if not os.path.exists(path):
         return "модели ещё нет"
     m = _center_model() or {}
-    if m.get("invert", []) != _aic.invert_signature():
-        return "сменился список перевёрнутых методов"
+    if m.get("invert_candidate") != _aic.candidate_signature():  # 18.12: переворот — только через экзамен при обучении
+        return "сменился список кандидатов на переворот методов (или модель обучена без экзамена переворота)"
     if AI_CENTER_RETRAIN_HOURS and time.time() - os.path.getmtime(path) > AI_CENTER_RETRAIN_HOURS * 3600:
         return f"прошло {AI_CENTER_RETRAIN_HOURS} ч, архив пополнился"
     return None
@@ -830,6 +830,9 @@ if not globals().get("_AI_RS_SCHED"):
 print(f"🧠 Центр решений: {AI_CENTER_MODE if AI_CENTER else 'OFF'}; модель "
       + (f"обучена {(_center_model() or {}).get('trained_at', '')[:16].replace('T', ' ')} UTC" if _center_model()
          else ("ещё нет — обучение начнётся через минуту" if AI_CENTER and AI_CENTER_AUTO_TRAIN else "ещё нет — ai_center_train()")))
+print("   Переворот методов (кандидатов " + str(len(_aic.INVERT_METHODS)) + "): "
+      + ("в бою — сдал экзамен при обучении" if _aic.ACTIVE_INVERT else "в тени — центр работает на исходных голосах; "
+         "в бой — только если при обучении с переворотом в сейфе допущено больше"))
 print("⏸ Книга правил AI Engine выключена (AI_ENGINE_RULES = False); пакет wog_ai — признаки для центра и фильтра FORCED."
       if not AI_ENGINE_RULES else f"✅ AI Engine {wog_ai.__version__} подключён. Режим: {AI_ENGINE_MODE}. Книга правил: "
       + "; ".join(f"{r} 2м {AI.book.posterior(r, 2)['p'] * 100:.0f}% (L {AI.book.posterior(r, 2)['lo'] * 100:.0f}%, n {AI.book.posterior(r, 2)['n']})"
