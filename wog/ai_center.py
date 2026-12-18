@@ -38,7 +38,11 @@ MS_TF = {1: 3, 5: 2, 15: 2}   # структура: таймфрейм → св�
 EXPIRIES = (1, 2, 3)
 CENTER_SIGNED = ["ms1_struct", "ms5_struct", "ms15_struct", "ms15_bos", "ms15_choch", "sd5_side", "sd15_side",
                  "mc_pullback", "mc_breakout", "mc_mom_shift", "mc_exhaust"]
-BREAKEVEN = {0: 1 / 1.85, 1: 1 / 1.92}   # реальные (выплата 85%) / OTC (92%)
+try:                                        # 18.12: выплаты и безубыток — один словарь на проект (wog/market.py)
+    from wog import market as _mk
+except ImportError:
+    import market as _mk
+BREAKEVEN = {0: _mk.BREAKEVEN["REAL"], 1: _mk.BREAKEVEN["OTC"]}   # реальные (выплата 85%) / OTC (92%)
 
 
 def _atr(df, n=14):
@@ -426,16 +430,24 @@ MOD_KEYS = list(MODULES)
 
 
 # 18.12: перевёрнутые методы — по журналу сигналов бота сигнал чаще выигрывал, когда метод голосовал ПРОТИВ.
-# Их голос берётся с обратным знаком везде в центре: оценки модулей, обучение, решения, журнал голосов.
-# После изменения списка центр переобучается сам (c14: модель с другим списком считается устаревшей).
+# INVERT_METHODS — КАНДИДАТЫ на переворот. В бой переворот идёт только после экзамена: при обучении центр учится
+# дважды — с переворотом и без — и переворот остаётся, только если с ним в сейфе допущено больше (или с тем же
+# числом — нижние границы выше безубытка в сумме больше). Иначе модель учится на исходных голосах.
+# ACTIVE_INVERT — с каким списком работает загруженная модель (load_model ставит его из model["invert"]):
+# им считаются голоса везде в центре — оценки модулей, решения, журнал голосов.
+# После изменения списка кандидатов центр переобучается сам (c14: model["invert_candidate"] не совпал).
 # «BOS M15» и «ускорение» из отчёта в центре больше нет: 17.12 убраны как дубли («BOS M15 (продолжение)», «импульс M1»).
 INVERT_METHODS = {("structure", "CHoCH M30"), ("momentum", "импульс M5"), ("momentum", "тренд M1"),
                   ("structure", "структура M15"), ("liquidity", "FVG"), ("momentum", "DI"), ("state", "направление режима")}
 
 
-def module_votes(G):
+ACTIVE_INVERT = set()
+
+
+def module_votes(G, invert=None):
     """Голоса всех методов: {модуль: {метод: массив голосов}} для таблицы признаков G (одна строка — живой анализ).
-    Методы из INVERT_METHODS — с обратным знаком."""
+    Методы из invert (по умолчанию ACTIVE_INVERT — список загруженной модели) — с обратным знаком."""
+    invert = ACTIVE_INVERT if invert is None else invert
     out = {}
     for mk, (_, methods) in MODULES.items():
         out[mk] = {}
@@ -445,12 +457,26 @@ def module_votes(G):
             except Exception:
                 v = np.zeros(len(G))
             v = np.nan_to_num(v)
-            out[mk][name] = -v if (mk, name) in INVERT_METHODS else v
+            out[mk][name] = -v if (mk, name) in invert else v
     return out
 
 
-def invert_signature():
-    return sorted(f"{mk}: {n}" for mk, n in INVERT_METHODS)
+def invert_signature(inv=None):
+    """Список перевёрнутых методов строками; по умолчанию — тот, с которым работает модель (ACTIVE_INVERT)."""
+    return sorted(f"{mk}: {n}" for mk, n in (ACTIVE_INVERT if inv is None else inv))
+
+
+def candidate_signature():
+    """Кандидаты на переворот (INVERT_METHODS) строками."""
+    return invert_signature(INVERT_METHODS)
+
+
+def _invert_from_signature(sig):
+    out = set()
+    for x in sig or []:
+        mk, _, name = str(x).partition(": ")
+        out.add((mk, name))
+    return out
 
 
 def module_scores(G, votes=None):
@@ -526,8 +552,14 @@ def build_center_data(candles_dir, log=print, min_rows=None):
         if F.empty:
             continue
         Y = make_labels(c, horizons=list(EXPIRIES), entry="next_open").reindex(F.index)
-        S = module_scores(F)
+        V = module_votes(F, invert=set())                         # 18.12: исходные голоса и голоса с переворотом —
+        S = module_scores(F, V)                                    # для экзамена переворота (одно построение признаков)
         out = S.astype("float32")
+        if INVERT_METHODS:
+            Vi = {mk: {n: (-v if (mk, n) in INVERT_METHODS else v) for n, v in vv.items()} for mk, vv in V.items()}
+            Si = module_scores(F, Vi).astype("float32")
+            for c in Si.columns:
+                out["inv_" + c] = Si[c].values
         out["mregime"] = F["mregime"].values
         for h in EXPIRIES:
             out[f"y{h}"] = Y[f"y{h}"].values.astype("float32")
@@ -537,7 +569,7 @@ def build_center_data(candles_dir, log=print, min_rows=None):
         out["asset"] = os.path.basename(f)[:-7]
         out["otc"] = int(f.endswith("_otc_60.csv"))
         frames.append(out.reset_index(drop=True))
-        del F, Y, S
+        del F, Y, S, V
     if not frames:
         raise RuntimeError("В архиве нет пар с достаточной историей")
     D = pd.concat(frames, ignore_index=True).sort_values(["asset", "t"]).reset_index(drop=True)
@@ -615,8 +647,9 @@ def _pair_apply(z, assets, pc):
     return _sig(b + a * z)
 
 
-def train(D, out_dir, log=print):
-    """Обучение центра решений и экзамен в сейфе. Модель и отчёт — в <out_dir>/research/."""
+def train(D, out_dir, log=print, invert=None, save=True, extra_head=()):
+    """Обучение центра решений и экзамен в сейфе. Модель и отчёт — в <out_dir>/research/ (save=False — без записи).
+    invert — с каким списком перевёрнутых методов посчитаны оценки модулей в D (пишется в модель)."""
     from wog_ai.market_regime import MARKET_REGIMES
     t_start = time.time()
     rdir = os.path.join(out_dir, "research")
@@ -628,7 +661,8 @@ def train(D, out_dir, log=print):
     model = {"version": 1, "trained_at": datetime.now(timezone.utc).isoformat(), "regimes": list(MARKET_REGIMES),
              "modules": MOD_KEYS, "bounds": {m: [str(x) for x in b] for m, b in bounds.items()},
              "w": {}, "pair": {}, "mod": {}, "thr": {}, "approved": {}, "exam": {}, "calib": {},
-             "invert": invert_signature()}                       # 18.12: с каким списком перевёрнутых методов обучена
+             "invert": invert_signature(set() if invert is None else invert),   # 18.12: с каким переворотом обучена
+             "invert_candidate": candidate_signature()}
     rep = []
     for h in EXPIRIES:
         y = D[f"y{h}"].to_numpy(float)
@@ -725,6 +759,16 @@ def train(D, out_dir, log=print):
         log(" | ".join(line[:3]))
     model["forced"], frep = train_forced(D, seg, list(MARKET_REGIMES), log=log)   # 17.12: фильтр FORCED
     rep += frep + [""]
+    if not save:
+        return model, rep
+    return save_model(model, rep, D, out_dir, log=log, extra_head=extra_head, t_start=t_start)
+
+
+def save_model(model, rep, D, out_dir, log=print, extra_head=(), t_start=None):
+    """Запись модели центра и отчёта (18.12: отдельно от обучения — для экзамена переворота методов)."""
+    rdir = os.path.join(out_dir, "research")
+    t_start = time.time() if t_start is None else t_start
+    bounds = {m: [pd.Timestamp(x) for x in b] for m, b in model["bounds"].items()}
     path_m = os.path.join(rdir, MODEL_FILE)
     if os.path.exists(path_m):
         os.replace(path_m, path_m + ".prev")
@@ -736,16 +780,52 @@ def train(D, out_dir, log=print):
             + (", ".join(f"{'OTC' if m else 'реальные'} {h} мин" for (m, h), v in model["approved"].items() if v) or "ничего — центр отвечает NO TRADE"),
             "Фильтр FORCED допущен: " + (", ".join("OTC" if m else "реальные" for m, v in model["forced"].items() if v.get("approved"))
                                          or "нет — FORCED идёт как раньше, вердикт центра только в журнал"),
-            f"Время: {time.time() - t_start:.0f} с", ""]
+            *extra_head, f"Время: {time.time() - t_start:.0f} с", ""]
     txt = "\n".join(head + rep)
     open(os.path.join(rdir, f"center_report_{datetime.now(timezone.utc):%Y%m%d_%H%M}.md"), "w", encoding="utf-8").write(txt)
     log(f"Центр решений: модель → {path_m}")
     return model, txt
 
 
+def _exam_score(model):
+    """Сколько (рынок × экспирация) и фильтров FORCED допущено и запас нижних границ над безубытком в сейфе."""
+    n, margin = 0, 0.0
+    for (m, h), ok in model.get("approved", {}).items():
+        if ok:
+            n += 1
+            margin += model["exam"][(m, h)]["vault"][2] - BREAKEVEN[m]
+    for m, fm in (model.get("forced") or {}).items():
+        if fm.get("approved"):
+            n += 1
+            margin += fm["exam"]["vault"][2] - BREAKEVEN[m]
+    return n, margin
+
+
 def train_from_archive(candles_dir, out_dir, log=print):
+    """18.12: экзамен переворота методов — центр учится без переворота и с ним; в бой идёт переворот, только если
+    с ним в сейфе допущено больше (при равенстве — больше суммарный запас нижних границ над безубытком)."""
+    t0 = time.time()
     D = build_center_data(candles_dir, log=log)
-    return train(D, out_dir, log=log)
+    inv_cols = [c for c in D.columns if c.startswith("inv_mod_")]
+    if not INVERT_METHODS or not inv_cols:
+        return train(D, out_dir, log=log, invert=set())
+    raw_cols = [c[4:] for c in inv_cols]
+    Di = D.drop(columns=raw_cols).rename(columns={c: c[4:] for c in inv_cols})
+    D = D.drop(columns=inv_cols)
+    log("Экзамен переворота методов: обучение с переворотом ...")
+    mi, ri = train(Di, out_dir, log=log, invert=INVERT_METHODS, save=False)
+    si = _exam_score(mi)
+    log("Экзамен переворота методов: обучение без переворота ...")
+    mr, rr = train(D, out_dir, log=log, invert=set(), save=False)
+    sr = _exam_score(mr)
+    win = si[0] > sr[0] or (si[0] == sr[0] and si[0] > 0 and si[1] > sr[1])
+    line = (f"Переворот методов ({len(INVERT_METHODS)}: {', '.join(n for _, n in sorted(INVERT_METHODS))}): "
+            f"с переворотом допущено {si[0]} (запас {si[1] * 100:+.1f} п.), без — {sr[0]} (запас {sr[1] * 100:+.1f} п.) → "
+            + ("✅ экзамен сдан, переворот в бою" if win else "❌ экзамен не сдан, центр работает на исходных голосах"))
+    log(line)
+    if win:
+        return save_model(mi, ri, Di, out_dir, log=log, extra_head=(line,), t_start=t0)
+    return save_model(mr, rr, D, out_dir, log=log, extra_head=(line,), t_start=t0)
 
 
 # ----------------------------- ФИЛЬТР FORCED: БРАТЬ ЛИ СИГНАЛ (17.12) ------------------------------
@@ -895,11 +975,15 @@ def decide_forced(model, x, pair, direction, lean=None):
 
 # ----------------------------- ЦЕНТР РЕШЕНИЙ: ЖИВОЕ РЕШЕНИЕ ----------------------------------------
 def load_model(out_dir):
+    """Модель центра; заодно ставит ACTIVE_INVERT — список перевёрнутых методов, с которым она обучена (18.12)."""
+    global ACTIVE_INVERT
     path = os.path.join(out_dir, "research", MODEL_FILE)
     try:
-        return pickle.load(open(path, "rb"))
+        m = pickle.load(open(path, "rb"))
     except (FileNotFoundError, EOFError, pickle.UnpicklingError):
         return None
+    ACTIVE_INVERT = _invert_from_signature((m or {}).get("invert"))
+    return m
 
 
 def decide(model, x, pair, payout_pct=None, votes=None):
@@ -915,7 +999,7 @@ def decide(model, x, pair, payout_pct=None, votes=None):
         return out
     reg = out["mregime"]
     Xr = design(S.reshape(1, -1), [reg], [otc], model["regimes"])
-    pay = (payout_pct / 100.0) if payout_pct else (0.92 if otc else 0.85)
+    pay = _mk.payout(otc, payout_pct)
     key = asset_key(pair)
     best, reasons = None, []
     for h in EXPIRIES:
