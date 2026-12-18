@@ -158,7 +158,7 @@ def _ai_shadow(pair):
 class _VoteJournal:
     COLS = ["ts", "pair", "otc", "bar_close", "direction", "net", "n_for", "n_against", "modes", "mregime",
             "entry_price", "payout", "delay_sec", "mods", "mod_p", "p1", "p2", "p3", "decision", "c_expiry", "reason",
-            "sl21", "adx", "bodies", "f_dir", "f_ok", "f_lean", "f_pwin", "f_verdict"]
+            "sl21", "adx", "bodies", "f_dir", "f_ok", "f_lean", "f_pwin", "f_verdict", "inv"]
 
     def __init__(self, path):
         import sqlite3
@@ -186,7 +186,27 @@ class _VoteJournal:
 
     def frame(self):
         with self._con() as c:
-            return pd.read_sql("SELECT rowid AS id, * FROM votes", c)
+            return _vj_normalize(pd.read_sql("SELECT rowid AS id, * FROM votes", c))
+
+
+# 18.12: журнал голосов. modes — исходные голоса методов; inv — список перевёрнутых методов, с которым считались mods.
+# Строки с 18.12 20:20 UTC до этой правки записаны с перевёрнутыми modes и без inv — при чтении приводятся к исходным.
+VJ_INVERT_SINCE = "2026-12-18 20:20"
+
+
+def _vj_normalize(df):
+    if df is None or df.empty or "modes" not in df:
+        return df
+    cur = json.dumps(_aic.invert_signature(), ensure_ascii=False)
+    inv = df["inv"] if "inv" in df else pd.Series([None] * len(df), index=df.index, dtype=object)
+    t = pd.to_datetime(df["bar_close"], errors="coerce", utc=True)
+    legacy = inv.isna() & (t >= pd.Timestamp(VJ_INVERT_SINCE, tz="UTC"))
+    if legacy.any():
+        keys = {f"{mk}: {n}" for mk, n in getattr(_aic, "INVERT_METHODS", set())}
+        df.loc[legacy, "modes"] = [json.dumps({k: (-v if k in keys else v) for k, v in json.loads(m).items()}, ensure_ascii=False)
+                                   if isinstance(m, str) else m for m in df.loc[legacy, "modes"]]
+    df["inv"] = [i if isinstance(i, str) else (cur if lg else "[]") for i, lg in zip(inv, legacy)]
+    return df
 
 
 AI_VJ = _VoteJournal(AI_VOTES)
@@ -397,7 +417,9 @@ def _ai_center_step(pair, m1, res, px, ts, pay):
     x, votes, dec = c["x"], c["votes"], c["dec"]
     if hit is not None and globals().get("_FB_TLS") is not None:   # теневой Fable (c14b) берёт решение из этого потока
         _FB_TLS.last = (pair, x, votes, dec)
-    flat = {f"{mk}: {name}": int(v[0]) for mk, vv in votes.items() for name, v in vv.items() if v[0]}
+    inv = getattr(_aic, "INVERT_METHODS", set())                 # 18.12: в журнал — исходные голоса методов (до переворота),
+    flat = {f"{mk}: {name}": int(v[0]) * (-1 if (mk, name) in inv else 1)   # mods — оценки модулей, как их видел центр
+            for mk, vv in votes.items() for name, v in vv.items() if v[0]}
     n_for, n_against = sum(v > 0 for v in flat.values()), sum(v < 0 for v in flat.values())
     p_ref = dec["p"].get(dec["expiry"] or 1)
     d = dec["decision"] if dec["decision"] != "NO_TRADE" else (("BUY" if p_ref >= 0.5 else "SELL") if p_ref is not None
@@ -412,6 +434,7 @@ def _ai_center_step(pair, m1, res, px, ts, pay):
            "mods": json.dumps(dec["scores"]), "mod_p": json.dumps(dec["mod_p"]),
            "p1": dec["p"].get(1), "p2": dec["p"].get(2), "p3": dec["p"].get(3),
            "decision": dec["decision"], "c_expiry": dec["expiry"], "reason": dec["reason"],
+           "inv": json.dumps(_aic.invert_signature(), ensure_ascii=False),   # 18.12: с какими перевёрнутыми методами считались mods
            # 16.12: для проверки входов на откате после рывка — наклон EMA21 (ATR), ADX, цвет 3 последних свечей (старая → новая)
            "sl21": round(float(x.get("sl21") or 0.0), 3), "adx": round(float(x.get("adx") or 0.0), 1),
            "bodies": "".join("+" if v > 0 else "-" if v < 0 else "0" for v in (m1["close"].values[-3:] - m1["open"].values[-3:]))}
@@ -468,10 +491,11 @@ def ai_center_report(days=None):
                     t = q.groupby("bin", observed=True).agg(p=("p1", "mean"), f=("up", "mean"), n=("up", "size"))
                     lines.append("  калибровка 1 мин (P(BUY) → факт роста): " + "; ".join(
                         f"{r.p * 100:.1f}% → {r.f * 100:.1f}% (n {r.n})" for r in t.itertuples() if r.n >= 20))
-            if "mods" in g and g.mods.notna().any():      # точность модулей: знак оценки модуля против итога 1 мин
-                M = pd.DataFrame([json.loads(m or "{}") for m in g.mods], index=g.index)
-                up = ((g.r1 == "WIN") == (g.direction == "BUY"))
-                okr = g.r1.isin(["WIN", "LOSE"])
+            gm = g[g["inv"] == json.dumps(_aic.invert_signature(), ensure_ascii=False)] if "inv" in g else g
+            if "mods" in gm and gm.mods.notna().any():    # точность модулей: знак оценки против итога 1 мин (18.12: только
+                M = pd.DataFrame([json.loads(m or "{}") for m in gm.mods], index=gm.index)   # строки с текущим переворотом)
+                up = ((gm.r1 == "WIN") == (gm.direction == "BUY"))
+                okr = gm.r1.isin(["WIN", "LOSE"])
                 acc = []
                 for mk in _aic.MOD_KEYS:
                     if mk in M:
@@ -509,7 +533,7 @@ def _sig_center_join(days=None):
         return log.iloc[0:0], 0
     V["t"] = pd.to_datetime(V["bar_close"], errors="coerce")
     V["t"] = V["t"].dt.tz_localize("UTC") if V["t"].dt.tz is None else V["t"].dt.tz_convert("UTC")
-    V = V.drop_duplicates(["pair", "t"], keep="last")[["pair", "t", "modes", "mods", "mregime", "p1", "p2", "p3", "decision"]]
+    V = V.drop_duplicates(["pair", "t"], keep="last")[["pair", "t", "modes", "mods", "mregime", "p1", "p2", "p3", "decision", "inv"]]
     J = log.merge(V.rename(columns={"mregime": "c_mregime", "p1": "c_p1", "p2": "c_p2", "p3": "c_p3", "decision": "c_decision"}),
                   on=["pair", "t"], how="inner")
     J["d"] = np.where(J["direction"] == "BUY", 1, -1)
@@ -570,10 +594,11 @@ def ai_signal_features(setup=None, days=None, min_n=15, top=8):
             lines.append("  мешали (сигнал чаще выигрывал, когда метод был ПРОТИВ):")
             lines += [fmt(r) for r in sorted(rows)[:top] if r[0] < 0]
         mods = [json.loads(m) if isinstance(m, str) else {} for m in g.mods]
-        mline = []
+        same = (g["inv"] == json.dumps(_aic.invert_signature(), ensure_ascii=False)).to_numpy() if "inv" in g else True
+        mline = []                                         # 18.12: оценки модулей — только при текущем списке переворота
         for mk in _aic.MOD_KEYS:
             sc = np.array([float(m.get(mk, 0) or 0) for m in mods]) * d
-            fo, ag = sc > 0.2, sc < -0.2
+            fo, ag = (sc > 0.2) & same, (sc < -0.2) & same
             if fo.sum() >= min_n and ag.sum() >= min_n:
                 mline.append(f"{_aic.MODULES[mk][0]}: ЗА {win[fo].mean() * 100:.0f}% ({int(fo.sum())}) / ПРОТИВ {win[ag].mean() * 100:.0f}% ({int(ag.sum())})")
         if mline:
