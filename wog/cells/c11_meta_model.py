@@ -32,7 +32,7 @@ import numpy as np
 import pandas as pd
 from datetime import datetime, timezone
 
-META_ENABLED = True
+META_ENABLED = False           # 18.12: выключена — по живой цене meta_p не отличает выигрыши от проигрышей
 META_VERSION = 2               # v2: рыночные признаки по ходу сделки + логистическая регрессия
 META_MODEL_PATH = os.path.join(os.path.dirname(LOG_FILE), "meta_model.pkl")
 META_MIN_SAMPLES = 1500        # меньше — не обучаемся

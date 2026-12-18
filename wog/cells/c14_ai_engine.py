@@ -12,7 +12,9 @@
 #   print(ai_status())         # работает ли движок: сколько свечей проверено, почему нет записей
 #   print(ai_stats())          # фактическая проходимость против оценки
 #   print(ai_last())           # последние решения
-#   ai_update_rulebook()       # пересчитать книгу правил по архиву свечей (раз в неделю, при остановленном боте)
+#   ai_signal_rules_train()    # 18.12: правила «брать / не брать» по журналу сигналов (и само раз в сутки)
+#   print(ai_signal_rules_report())  # отчёт: что найдено, экзамен в сейфе, что допущено
+#   ai_update_rulebook()       # (книга правил выключена: AI_ENGINE_RULES = False) пересчитать книгу правил
 #   ai_rollback()              # вернуть предыдущую книгу правил
 #
 # ИССЛЕДОВАНИЯ (бот сам ищет закономерности, проверяет их на независимых данных и решает, что допустить):
@@ -44,9 +46,14 @@ AI_RESEARCH_AUTO = True            # автоматическое исследо
 AI_RESEARCH_EVERY_DAYS = 7         # как часто
 AI_RESEARCH_HOURS_UTC = (0, 6)     # в какие часы UTC можно запускать (ночью, когда реальный рынок спит)
 AI_CENTER = True                   # 16.12: центр решений (wog/ai_center.py): новые признаки + 6 модулей + вероятностный центр
+AI_ENGINE_RULES = False            # 18.12: книга правил AI Engine выключена (анализ, журнал, поиск правил по свечам).
+                                   # Центр решений, фильтр режима FORCED и пакет wog_ai (признаки) работают. True — вернуть.
 AI_CENTER_MODE = "LIVE"            # 17.12: "LIVE" — сигналы центра (CENTER) и фильтр FORCED в работе, но ТОЛЬКО по тому,
                                    # что прошло экзамен в сейфе (рынок × экспирация); остальное — журнал. "SHADOW" — только журнал; "OFF"
 AI_CENTER_BARS = 3000              # 17.12: свечей M1 для решения центра в момент анализа (M30-тренд FORCED — нужно ≥ 1800)
+SIGNAL_RULES = True                # 18.12: правила «брать / не брать» по журналу сигналов (wog/signal_rules.py), часть центра
+SIGNAL_RULES_EVERY_HOURS = 24      # пересчёт по журналу в фоне раз в N часов (и командой ai_signal_rules_train())
+SIGNAL_RULES_MIN_DATE = "2026-12-17 18:00"   # раньше — индикаторы считались по испорченной истории
 AI_CENTER_AUTO_TRAIN = True        # если модели центра ещё нет — обучить сразу после запуска (в отдельном процессе)
 AI_VOTES = os.path.join(os.path.dirname(LOG_FILE), "ai_votes.sqlite3")
 
@@ -112,7 +119,10 @@ def _ai_shadow(pair):
         _AI_LAST[pair] = bc
     px, ts = _po_live_price(pair)
     pay = PO.payout(pair)
-    res = AI.analyze(pair, m1, payout_pct=pay, live_price=px, now=pd.Timestamp.now(tz="UTC"))
+    if AI_ENGINE_RULES:
+        res = AI.analyze(pair, m1, payout_pct=pay, live_price=px, now=pd.Timestamp.now(tz="UTC"))
+    else:                                                           # 18.12: книга правил выключена — только центр
+        res = {"pair": pair, "bar_close": bc.tz_convert(None) if bc.tzinfo else bc, "direction": None, "reasons": []}
     _AI_CNT["calls"] += 1
     if AI_CENTER and AI_CENTER_MODE in ("SHADOW", "LIVE"):
         try:
@@ -125,6 +135,8 @@ def _ai_shadow(pair):
     imp = res.get("impulse_atr")
     if imp == imp and imp is not None:                              # самые сильные свечи за сессию — для ai_status()
         _AI_CNT["top"] = sorted(_AI_CNT["top"] + [(abs(imp), pair, str(res["bar_close"])[11:16])], reverse=True)[:5]
+    if not AI_ENGINE_RULES:
+        return
     if res["direction"] is None:                                    # ни одно правило не сработало — в журнал не пишем
         _AI_CNT["no_rule"] += 1
         return
@@ -204,6 +216,90 @@ def _center_eval(pair, m1, pay):
     return {"x": x, "votes": votes, "dec": _aic.decide(_center_model(), x, pair, pay, votes)}
 
 
+import wog.signal_rules as _sr                                   # 18.12: правила по журналу сигналов
+importlib.reload(_sr)
+_SR = globals().get("_SR") or {"model": None, "mtime": None, "running": False, "last": 0.0, "txt": ""}
+
+
+def _sr_model():
+    path = os.path.join(AI_DIR, "research", _sr.RULES_FILE)
+    try:
+        mt = os.path.getmtime(path)
+    except OSError:
+        return None
+    if _SR["mtime"] != mt:
+        _SR.update(model=_sr.load(os.path.join(AI_DIR, "research")), mtime=mt)
+    return _SR["model"]
+
+
+def _sr_asset(pair):
+    if pair in TV_MAP:
+        return TV_MAP[pair][0]
+    a = pair.replace(" OTC", "").replace("/", "")
+    return a + "_otc" if pair.endswith(" OTC") else a
+
+
+def ai_signal_rules_train(wait=False):
+    """18.12: пересчитать правила «брать / не брать» по журналу сигналов (фоном; wait=True — дождаться и показать отчёт)."""
+    if _SR["running"]:
+        print("⏳ Правила по журналу уже считаются.")
+        return
+
+    def job():
+        _SR["running"] = True
+        try:
+            rd = globals().get("_read_log_all") or _read_log
+            _, txt = _sr.train(rd(), os.path.join(_PO_DIR, "candles"), _sr_asset, os.path.join(AI_DIR, "research"),
+                               min_date=SIGNAL_RULES_MIN_DATE)
+            _SR["txt"] = txt
+            print(txt)
+        except Exception as e:
+            print("⚠️ Правила по журналу:", type(e).__name__, e)
+        finally:
+            _SR.update(running=False, last=time.time())
+
+    t = threading.Thread(target=job, daemon=True)
+    t.start()
+    if wait:
+        t.join()
+    else:
+        print("⏳ Правила по журналу: расчёт запущен в фоне, отчёт появится в выводе.")
+
+
+def ai_signal_rules_report():
+    """Последний отчёт правил по журналу и что сейчас допущено."""
+    m = _sr_model()
+    if not m:
+        return "📒 Правил по журналу ещё нет — ai_signal_rules_train()."
+    txt = _SR["txt"]
+    if not txt:
+        d = os.path.join(AI_DIR, "research")
+        fs = sorted(f for f in os.listdir(d) if f.startswith("signal_rules_report_"))
+        txt = open(os.path.join(d, fs[-1]), encoding="utf-8").read() if fs else ""
+    ok = [k for k, g in m.get("groups", {}).items() if g.get("approved")]
+    return txt + "\n\nДопущено к работе: " + (", ".join(ok) if ok else "ничего — сетапы идут как есть")
+
+
+def ai_signal_rule(pair, bar_close, setup, direction, row, wait=True):
+    """18.12: вердикт правила по журналу для живого сигнала сетапа: TAKE / SKIP (допущено), SHADOW_TAKE / SHADOW_SKIP,
+    NO_RULE, NO_DATA (нужны признаки центра, а их нет — сигнал не трогаем)."""
+    if not SIGNAL_RULES or direction not in ("BUY", "SELL"):
+        return None
+    m = _sr_model()
+    otc = int(str(pair).endswith(" OTC"))
+    g = ((m or {}).get("groups") or {}).get(f"{setup}|{'OTC' if otc else 'REAL'}")
+    if not g or not g.get("rule"):
+        return "NO_RULE"
+    d = 1.0 if direction == "BUY" else -1.0
+    feats = _sr.journal_features(row, d)
+    need_x = any(str(c[0]).startswith("a_") for c in g["rule"]["conds"])
+    c = ai_center_now(pair, bar_close, wait) if need_x else None
+    if need_x and c is None:
+        return "NO_DATA"
+    feats.update(_sr.archive_features(c["x"] if c else {}, d))
+    return _sr.verdict(m, setup, otc, feats)
+
+
 def ai_center_need(pair):
     """True — решение центра нужно анализу СРАЗУ: режим LIVE и для рынка пары что-то допущено в сейфе
     (сигналы центра или фильтр FORCED). Иначе анализ не ждёт центр (он считается в фоне, только журнал)."""
@@ -211,8 +307,10 @@ def ai_center_need(pair):
         return False
     m = _center_model() or {}
     otc = 1 if str(pair).endswith(" OTC") else 0
+    sr = _sr_model() if SIGNAL_RULES else None
     return (any(v for (mk, _), v in (m.get("approved") or {}).items() if mk == otc)
-            or bool(((m.get("forced") or {}).get(otc) or {}).get("approved")))
+            or bool(((m.get("forced") or {}).get(otc) or {}).get("approved"))
+            or any(g.get("approved") and k.endswith("|OTC" if otc else "|REAL") for k, g in ((sr or {}).get("groups") or {}).items()))
 
 
 def ai_center_now(pair, bar_close, wait=True):
@@ -553,7 +651,12 @@ def _ai_research_scheduler():
             if (AI_CENTER and AI_CENTER_AUTO_TRAIN and not _AI_RS["running"]
                     and not os.path.exists(os.path.join(AI_DIR, "research", _aic.MODEL_FILE))):
                 _ai_research_run("center")                  # модели центра ещё нет — обучить сразу
-            if AI_RESEARCH_AUTO and not _AI_RS["running"]:
+            if (SIGNAL_RULES and SIGNAL_RULES_EVERY_HOURS and not _SR["running"]
+                    and time.time() - max(_SR["last"], _SR["mtime"] or 0) > SIGNAL_RULES_EVERY_HOURS * 3600):
+                _sr_model()
+                if time.time() - max(_SR["last"], _SR["mtime"] or 0) > SIGNAL_RULES_EVERY_HOURS * 3600:
+                    ai_signal_rules_train()                 # 18.12: правила по журналу — раз в сутки, в фоне
+            if AI_ENGINE_RULES and AI_RESEARCH_AUTO and not _AI_RS["running"]:
                 last = _ai_research_state().get("last_run")
                 age = (pd.Timestamp.now(tz="UTC") - pd.Timestamp(last)).days if last else 10 ** 6
                 h = pd.Timestamp.now(tz="UTC").hour
@@ -572,6 +675,7 @@ if not globals().get("_AI_RS_SCHED"):
 print(f"🧠 Центр решений: {AI_CENTER_MODE if AI_CENTER else 'OFF'}; модель "
       + (f"обучена {(_center_model() or {}).get('trained_at', '')[:16].replace('T', ' ')} UTC" if _center_model()
          else ("ещё нет — обучение начнётся через минуту" if AI_CENTER and AI_CENTER_AUTO_TRAIN else "ещё нет — ai_center_train()")))
-print(f"✅ AI Engine {wog_ai.__version__} подключён. Режим: {AI_ENGINE_MODE}. Книга правил: "
+print("⏸ Книга правил AI Engine выключена (AI_ENGINE_RULES = False); пакет wog_ai — признаки для центра и фильтра FORCED."
+      if not AI_ENGINE_RULES else f"✅ AI Engine {wog_ai.__version__} подключён. Режим: {AI_ENGINE_MODE}. Книга правил: "
       + "; ".join(f"{r} 2м {AI.book.posterior(r, 2)['p'] * 100:.0f}% (L {AI.book.posterior(r, 2)['lo'] * 100:.0f}%, n {AI.book.posterior(r, 2)['n']})"
                   for r in AI.book.stats))
