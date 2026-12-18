@@ -7,7 +7,7 @@
 # print(po_ticks_status()) — сколько тиков записано. Запись идёт только пока бот работает.
 import os, time, threading, collections, gzip, shutil
 
-PO_TICK_PAIRS = ["EUR/USD OTC", "AUD/CAD OTC", "EUR/USD"]        # [] — запись выключена
+PO_TICK_PAIRS = []        # [] — запись выключена, "EUR/USD OTC", "AUD/CAD OTC", "EUR/USD"
 PO_TICK_DIR   = os.path.join(os.path.dirname(LOG_FILE), "ticks_po")
 
 _PO_TICK_BUF = globals().get("_PO_TICK_BUF") or {}               # актив → очередь (время мс, цена) до записи на Диск
