@@ -104,7 +104,6 @@ def _fetch(pair, interval, n):
     with _data_lock(pair):
         t1 = time.monotonic()
         df, err = get_tv_series(pair, interval, n)
-        time.sleep(TV_DELAY)
     _fetch_note(pair, interval, n, t1 - t0, time.monotonic() - t1)
     return df, err
 
@@ -144,17 +143,26 @@ def _closed_only(df, tf_min, now=None):
     return df.reset_index(drop=True)
 
 
+HTF_CACHE_INCOMPLETE_SEC = 30   # 18.12: свежая закрытая свеча ТФ ещё не пришла — кэш живёт не дольше N секунд
+
+
 def _get_closed(pair, interval, n, ttl=0):
+    """Закрытые свечи ТФ. ttl > 0 — кэш, но только в пределах текущей свечи ТФ (18.12): на закрытии M5/M15
+    кэш сбрасывается, и анализ сразу видит новую закрытую свечу (раньше M5 жил 120 с, M15 — 240 с от загрузки)."""
     key, now_m = (pair, interval), time.monotonic()
+    sec = _TF_MIN[interval] * 60
+    bucket = int(time.time() // sec)                        # номер текущей (формирующейся) свечи ТФ
     hit = _HTF_CACHE.get(key)
-    if ttl and hit and now_m - hit[0] < ttl:
+    if ttl and hit and hit[2] == bucket and now_m - hit[0] < (ttl if hit[3] else min(ttl, HTF_CACHE_INCOMPLETE_SEC)):
         return hit[1], None
     df, err = _fetch(pair, interval, n)
     if df is None:
         return None, _err_text(err)
     df = _closed_only(df, _TF_MIN[interval])
     if ttl:
-        _HTF_CACHE[key] = (now_m, df)
+        last = df["dt_utc"].iloc[-1] if df is not None and not df.empty else None
+        full = last is not None and int(pd.Timestamp(last).timestamp()) // sec == bucket - 1   # последняя закрытая уже есть
+        _HTF_CACHE[key] = (now_m, df, bucket, full)
     return df, None
 
 
