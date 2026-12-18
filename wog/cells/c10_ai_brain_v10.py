@@ -28,7 +28,7 @@ import pandas as pd
 from datetime import datetime, timezone
 
 # ---------------------- НАСТРОЙКИ AI DECISION BRAIN -------------------
-AI_BRAIN_ENABLED = True
+AI_BRAIN_ENABLED = False         # 18.12: выключен — без квант-модели ничего не решал (все A/B проходили с QUANT_MODEL_UNAVAILABLE)
 AI_BRAIN_MIN_QUANT_CONF = 0.56       # ниже — Quant считается нейтральным
 AI_BRAIN_VETO_CONF = 0.60            # сильное несогласие выше этого порога блокирует A/B
 AI_BRAIN_AGREE_BONUS = 3.0           # прибавка к рейтингу A/B при согласии, п.п.
@@ -159,6 +159,7 @@ _LAST_CENTER = {}
 REASON_TRANSLATE_RU["CENTER_EDGE"] = "AI-центр: статистическое преимущество подтверждено в сейфе"
 REASON_TRANSLATE_RU["CENTER_SKIP"] = "AI-центр против этого FORCED (фильтр центра)"
 REASON_TRANSLATE_RU["CENTER_PRIORITY"] = "На этой свече сигнал AI-центра — FORCED не отправлен"
+REASON_TRANSLATE_RU["SIGNAL_RULE_SKIP"] = "AI-центр: правило по журналу сигналов против этого FORCED"
 
 
 def _ai_regime(pair, bc):
@@ -259,7 +260,8 @@ def analyze_pair_every_candle(pair):
     # 15.12: квант-модель даёт прогноз только в самых уверенных случаях (иначе None).
     # "shadow" — прогноз пишется в CSV как QUANT_OFF и проверяется живой ценой, на сигналы не влияет; "live" — сигнал QUANT.
     p_any = None
-    q_on = any(globals().get("_QUANT", {}).values()) or bool(globals().get("_QUANT_H"))
+    q_on = (QUANT_MODE in ("shadow", "live")                         # 18.12: QUANT_MODE = "off" — модель не вызывается
+            and (any(globals().get("_QUANT", {}).values()) or bool(globals().get("_QUANT_H"))))
     raw1q = _get_closed(pair, "1min", QUANT_WARMUP + 50, ttl=0)[0] if q_on and res.get("bar_close") is not None else None
     if raw1q is not None and not raw1q.empty and raw1q["dt_utc"].iloc[-1] != raw1["dt_utc"].iloc[-1]:
         raw1q = None                                                 # история для модели не дошла до той же свечи — пропуск
@@ -392,6 +394,22 @@ def analyze_pair_every_candle(pair):
             print(f"⚠️ центр/FORCED [{pair}]:", e)
         if passes and ctr_live and fv and fv.get("verdict") == "SKIP":  # SKIP — только если фильтр допущен в сейфе
             passes, filt_why = False, "CENTER_SKIP"
+    srv = None
+    if tag == "FORCED" and direction in ("BUY", "SELL"):              # 18.12: правило по журналу сигналов (центр)
+        _srf = globals().get("ai_signal_rule")
+        if callable(_srf):
+            try:
+                srv = _srf(pair, res["bar_close"], "FORCED", direction, {
+                    "timestamp_utc": res["bar_close"].isoformat(),
+                    "entry_live_utc": live_ts.isoformat() if live_ts else None, "lean": lean,
+                    "trend_m1": res.get("trend_m1"), "trend_m5": res.get("trend_m5"), "trend_m15": res.get("trend_m15"),
+                    "trend_m30": res.get("trend_m30"), "entry_drift_atr": _entry_drift_atr(res, direction, live_px),
+                    "atr_pct": res.get("atr_pct"), "ai_er60": air["er60"] if air else None,
+                    "ai_sl21": air["sl21"] if air else None, "ai_mregime": air["mregime"] if air else None}, wait=need)
+            except Exception as e:
+                print(f"⚠️ правило по журналу [{pair}]:", e)
+        if passes and ctr_live and srv == "SKIP":                    # SKIP — только если правило допущено в сейфе
+            passes, filt_why = False, "SIGNAL_RULE_SKIP"
     if passes and ctr_sig:
         passes, filt_why = False, "CENTER_PRIORITY"
 
@@ -422,6 +440,7 @@ def analyze_pair_every_candle(pair):
                     "ctr_dec": cdec.get("decision"), "ctr_reason": cdec.get("reason"),
                     "ctr_p2": (cdec.get("p") or {}).get(2),
                     "ctr_verdict": fv.get("verdict") if fv else None, "ctr_pwin": fv.get("p_win") if fv else None,
+                    "sr_verdict": srv,                                    # 18.12: правило по журналу сигналов
                 }
                 exp = _c_expiry(tag)
                 if passes:
