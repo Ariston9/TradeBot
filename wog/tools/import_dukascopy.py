@@ -84,7 +84,7 @@ def _imp_check(duk, ref, asset):
 
 
 def import_dukascopy():
-    real = [TV_MAP[p][0] for p in _PO_REAL_PAIRS if p in TV_MAP]
+    real = [PAIR_MAP[p][0] for p in _PO_REAL_PAIRS if p in PAIR_MAP]
     lines = [f"Импорт истории M1 в архив реальных пар{' (ТОЛЬКО ОТЧЁТ)' if IMP_DRY_RUN else ''}:"]
     for asset in real:
         duk = _imp_load(asset)

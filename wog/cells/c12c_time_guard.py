@@ -456,8 +456,12 @@ def _pog_get_hist(self, symbol, exchange=None, interval=None, n_bars=300, **kw):
                 _POG["blocked"][symbol] += 1
                 raise RuntimeError(f"Pocket Option: по {symbol} нет {PO_GUARD_MIN_CONT} мин непрерывной истории")
         return df.tail(n_bars)
-    out = df.resample(f"{k}min", label="left", closed="left").agg(
-        {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}).dropna()
+    rs = df.resample(f"{k}min", label="left", closed="left")
+    out = rs.agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}).dropna()
+    cnt = rs["close"].count().reindex(out.index)
+    for _ in range(2):        # 19.12: последние свечи M5/M15 — только полные (все k минут): формирующаяся и та, чья
+        if len(out) and cnt.iloc[len(out) - 1] < k:   # последняя минута ещё не пришла, не попадают в анализ
+            out, cnt = out.iloc[:-1], cnt.iloc[:-1]
     out.index.name = "datetime"
     return out.tail(n_bars)
 
