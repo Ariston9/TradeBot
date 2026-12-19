@@ -232,7 +232,7 @@ _LAST_CENTER = {}
 REASON_TRANSLATE_RU["CENTER_EDGE"] = "AI-центр: статистическое преимущество подтверждено в сейфе"
 REASON_TRANSLATE_RU["CENTER_SKIP"] = "AI-центр против этого FORCED (фильтр центра)"
 REASON_TRANSLATE_RU["CENTER_PRIORITY"] = "На этой свече сигнал AI-центра — FORCED не отправлен"
-REASON_TRANSLATE_RU["SIGNAL_RULE_SKIP"] = "AI-центр: правило по журналу сигналов против этого FORCED"
+REASON_TRANSLATE_RU["SIGNAL_RULE_SKIP"] = "AI-центр: правило по журналу сигналов против этого сигнала"
 
 
 _wilson_lo = _ind.wilson_lo                 # 19.12: общий Уилсон (wog/indicators.py)
@@ -661,22 +661,6 @@ def analyze_pair_every_candle(pair):
             print(f"⚠️ центр/FORCED [{pair}]:", e)
         if passes and ctr_live and fv and fv.get("verdict") == "SKIP":  # SKIP — только если фильтр допущен в сейфе
             passes, filt_why = False, "CENTER_SKIP"
-    srv = None
-    if tag == "FORCED" and direction in ("BUY", "SELL"):              # 18.12: правило по журналу сигналов (центр)
-        _srf = globals().get("ai_signal_rule")
-        if callable(_srf):
-            try:
-                srv = _srf(pair, res["bar_close"], "FORCED", direction, {
-                    "timestamp_utc": res["bar_close"].isoformat(),
-                    "entry_live_utc": live_ts.isoformat() if live_ts else None, "lean": lean,
-                    "trend_m1": res.get("trend_m1"), "trend_m5": res.get("trend_m5"), "trend_m15": res.get("trend_m15"),
-                    "trend_m30": res.get("trend_m30"), "entry_drift_atr": _entry_drift_atr(res, direction, live_px),
-                    "atr_pct": res.get("atr_pct"), "ai_er60": air["er60"] if air else None,
-                    "ai_sl21": air["sl21"] if air else None, "ai_mregime": air["mregime"] if air else None}, wait=need)
-            except Exception as e:
-                print(f"⚠️ правило по журналу [{pair}]:", e)
-        if passes and ctr_live and srv == "SKIP":                    # SKIP — только если правило допущено в сейфе
-            passes, filt_why = False, "SIGNAL_RULE_SKIP"
     aw = None                                                         # 19.12: направление по запросу и уровень уверенности
     if tag == "FORCED" and direction in ("BUY", "SELL"):
         _caw = globals().get("ai_center_always")
@@ -719,6 +703,22 @@ def analyze_pair_every_candle(pair):
             tag, direction, why, drift, aw = live_r, forced_dir, live_r, t_drift, None
             if not passes and filt_why == "AI_DIR_FILTERED":
                 filt_why = "FORCED_FILTERED"
+    srv = None
+    if tag in ("FORCED", "AI_DIR") and direction in ("BUY", "SELL"):   # правило по журналу (центр); 19.12: и для AI_DIR
+        _srf = globals().get("ai_signal_rule")
+        if callable(_srf):
+            try:
+                srv = _srf(pair, res["bar_close"], tag, direction, {
+                    "timestamp_utc": res["bar_close"].isoformat(),
+                    "entry_live_utc": live_ts.isoformat() if live_ts else None, "lean": lean,
+                    "trend_m1": res.get("trend_m1"), "trend_m5": res.get("trend_m5"), "trend_m15": res.get("trend_m15"),
+                    "trend_m30": res.get("trend_m30"), "entry_drift_atr": _entry_drift_atr(res, direction, live_px),
+                    "atr_pct": res.get("atr_pct"), "ai_er60": air["er60"] if air else None,
+                    "ai_sl21": air["sl21"] if air else None, "ai_mregime": air["mregime"] if air else None}, wait=need)
+            except Exception as e:
+                print(f"⚠️ правило по журналу [{pair}]:", e)
+        if passes and ctr_live and srv == "SKIP":                    # SKIP — только если правило допущено в сейфе
+            passes, filt_why = False, "SIGNAL_RULE_SKIP"
     if passes and ctr_sig:
         passes, filt_why = False, "CENTER_PRIORITY"
     sh_pass, sh_why = False, None
