@@ -373,13 +373,15 @@ def ai_center_forced(pair, bar_close, direction, lean=None, wait=True):
     return _aic.decide_forced(_center_model(), c["x"], pair, direction, lean)
 
 
-def ai_center_always(pair, bar_close, expiry, forced_dir, wait=True):
+def ai_center_always(pair, bar_close, expiry, forced_dir, wait=True, force=False):
     """19.12: направление по запросу и уровень уверенности (ai_center.decide_always): кто даёт направление — центр
-    (сдал экзамен против FORCED) или FORCED; уровень и его точность в сейфе. None — нет модели / решения центра."""
+    (сдал экзамен против FORCED, или всегда при force=True) или FORCED; уровень и его точность в сейфе.
+    None — нет модели / решения центра."""
     c = ai_center_now(pair, bar_close, wait)
     if c is None:
         return None
-    return _aic.decide_always(_center_model(), (c.get("dec") or {}).get("p") or {}, pair, expiry, forced_dir)
+    return _aic.decide_always(_center_model(), (c.get("dec") or {}).get("p") or {}, pair, expiry, forced_dir,
+                               force=force)
 
 
 def _ai_center_step(pair, m1, res, px, ts, pay):

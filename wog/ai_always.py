@@ -81,9 +81,10 @@ def train_always(D, seg, h, p, y):
     return out, rep
 
 
-def decide_always(model, p_by_h, pair, expiry, forced_dir):
+def decide_always(model, p_by_h, pair, expiry, forced_dir, force=False):
     """Направление по запросу: {"source": CENTER/FORCED, "dir", "p_dir", "grade", "acc", "n", "lo", "be", "approved"}
-    или None (центр не обучен этому режиму / нет вероятности на эту экспирацию)."""
+    или None (центр не обучен этому режиму / нет вероятности на эту экспирацию).
+    force=True (19.12): направление даёт центр и без сданного экзамена; approved показывает, сдан ли он."""
     otc = 1 if str(pair).endswith(" OTC") else 0
     try:
         h = int(expiry)
@@ -93,7 +94,7 @@ def decide_always(model, p_by_h, pair, expiry, forced_dir):
     p = (p_by_h or {}).get(h)
     if a is None or p is None:
         return None
-    src = "CENTER" if a["approved"] or forced_dir not in ("BUY", "SELL") else "FORCED"
+    src = "CENTER" if force or a["approved"] or forced_dir not in ("BUY", "SELL") else "FORCED"
     dirn = ("BUY" if p >= 0.5 else "SELL") if src == "CENTER" else forced_dir
     q = float(p) if dirn == "BUY" else 1.0 - float(p)
     g = GRADES[int(_grade_idx([q], a["grades"][src])[0])]
