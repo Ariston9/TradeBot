@@ -127,10 +127,8 @@ def _meta_fit(tr):
 
 
 def _wilson(w, n, z=1.96):
-    if n == 0:
-        return float("nan")
-    p = w / n
-    return (p + z * z / (2 * n) - z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))) / (1 + z * z / n) * 100
+    """Нижняя граница Уилсона в процентах; n = 0 → NaN (общая формула wog/indicators.py)."""
+    return _ind.wilson_lo(w, n, z) * 100 if n else float("nan")
 
 
 def meta_train(verbose=True):

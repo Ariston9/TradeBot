@@ -37,7 +37,6 @@ EXPIRY_MIN = {"PULLBACK": 4, "REJECTION": 2, "RANGE": 2, "BREAKOUT": 3,
               "BREAKOUT_RETEST": 2, "REVERSAL": 1, "LIQUIDITY_SWEEP": 1,
               "BREAKOUT_FADE": 4, "IMPULSE_FADE": 2}   # экспирация по типу сетапа (FADE работает на 5 мин, на 1 мин слабее)
 SCAN_OFFSET_SEC    = 3           # автосканер стартует через N сек после начала минуты
-TV_DELAY           = 0.5         # пауза между запросами к TradingView
 SCAN_PAIRS = ["EUR/USD", "EUR/CHF", "GBP/USD", "USD/JPY", "USD/CHF", "USD/CAD",
               "AUD/USD", "AUD/CAD", "AUD/CHF", "EUR/JPY", "GBP/JPY", "GBP/CHF", "GBP/AUD",
               "EUR/GBP", "AUD/JPY", "CAD/JPY", "CAD/CHF", "CHF/JPY"]   # быстрый скан = ликвидные пары
@@ -51,7 +50,6 @@ if not os.path.exists(LOG_FILE):
     os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
     pd.DataFrame(columns=_LOG_COLS).to_csv(LOG_FILE, index=False)
 
-TV_LOCK = threading.Lock()        # tvdatafeed не потокобезопасен: одна очередь на все пары (нужна только для TradingView)
 _PAIR_LOCKS, _PAIR_LOCKS_GUARD = {}, threading.Lock()
 FETCH_SLOW_SEC = 5                # 13.12: запрос свечей дольше этого — строка «⏱» в консоли
 _FETCH_T = collections.deque(maxlen=2000)   # время запросов свечей: fetch_timing()
@@ -84,10 +82,7 @@ def _fmt_px(x):
 
 
 def _data_lock(pair):
-    """13.12: у Pocket Option — своя очередь на каждую пару (ожидание потока одной пары не держит другие).
-    У TradingView — одна общая TV_LOCK, как раньше."""
-    if not hasattr(globals().get("tv"), "_live"):
-        return TV_LOCK
+    """13.12: своя очередь на каждую пару (ожидание потока одной пары не держит другие)."""
     with _PAIR_LOCKS_GUARD:
         return _PAIR_LOCKS.setdefault(pair, threading.RLock())
 
@@ -103,7 +98,7 @@ def _fetch(pair, interval, n):
     t0 = time.monotonic()
     with _data_lock(pair):
         t1 = time.monotonic()
-        df, err = get_tv_series(pair, interval, n)
+        df, err = get_series(pair, interval, n)
     _fetch_note(pair, interval, n, t1 - t0, time.monotonic() - t1)
     return df, err
 
@@ -124,7 +119,7 @@ def fetch_timing(minutes=60):
     for r in slow.itertuples():
         lines.append(f"  ⏱ {time.strftime('%H:%M:%S', time.gmtime(r.t))} UTC {r.pair} {r.tf} ({r.n} св.): "
                      f"очередь {r.wait:.1f} с + загрузка {r.load:.1f} с")
-    opens = [r for r in list(getattr(globals().get("tv"), "open_log", [])) if r[0] >= time.time() - minutes * 60]
+    opens = [r for r in list(getattr(globals().get("PO"), "open_log", [])) if r[0] >= time.time() - minutes * 60]
     if opens:                                                   # шаги открытия новых потоков Pocket Option
         lines.append(f"Новых потоков Pocket Option: {len(opens)}; самые долгие:")
         for t, asset, total, marks in sorted(opens, key=lambda r: -r[2])[:5]:
@@ -143,7 +138,7 @@ def _closed_only(df, tf_min, now=None):
     return df.reset_index(drop=True)
 
 
-HTF_CACHE_INCOMPLETE_SEC = 30   # 18.12: свежая закрытая свеча ТФ ещё не пришла — кэш живёт не дольше N секунд
+HTF_CACHE_INCOMPLETE_SEC = 0    # 19.12: последняя закрытая свеча ТФ ещё не пришла (или неполная) — без кэша, запрос каждый раз
 
 
 def _get_closed(pair, interval, n, ttl=0):
@@ -190,27 +185,13 @@ def _m30_adjust(r, t30):
 
 
 # ------------------------- ИНДИКАТОРЫ ---------------------------------
-def _atr(df, n=14):
-    pc = df["close"].shift(1)
-    tr = pd.concat([df["high"] - df["low"], (df["high"] - pc).abs(), (df["low"] - pc).abs()], axis=1).max(axis=1)
-    return tr.ewm(alpha=1 / n, adjust=False).mean()
-
-
-def _rsi(close, n=14):
-    d = close.diff()
-    ru = d.clip(lower=0).ewm(alpha=1 / n, adjust=False).mean()
-    rd = (-d.clip(upper=0)).ewm(alpha=1 / n, adjust=False).mean()
-    rsi = 100 - 100 / (1 + ru / rd.replace(0, np.nan))
-    rsi = rsi.where(rd != 0, 100.0)
-    return rsi.where(~((rd == 0) & (ru == 0)), 50.0).fillna(50.0)
+_atr, _rsi = _ind.atr, _ind.rsi             # 19.12: общие ATR / RSI (wog/indicators.py, подключён в c04)
 
 
 def _prep(df):
     d = df[["dt_utc", "open", "high", "low", "close"]].copy().reset_index(drop=True)
     c = d["close"]
-    d["ema9"] = c.ewm(span=9, adjust=False).mean()
-    d["ema21"] = c.ewm(span=21, adjust=False).mean()
-    d["ema50"] = c.ewm(span=50, adjust=False).mean()
+    d["ema9"], d["ema21"], d["ema50"] = _ind.ema(c, 9), _ind.ema(c, 21), _ind.ema(c, 50)
     d["atr"] = _atr(d)
     d["rsi"] = _rsi(c)
     return d
