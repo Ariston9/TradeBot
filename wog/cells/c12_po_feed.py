@@ -1,18 +1,8 @@
-# Перенесено из Colab-ноутбука WOG_v9_2.ipynb (ячейка 12) без изменений логики.
-# Выполняется загрузчиком wog/loader.py в общем пространстве имён ноутбука.
-
 # ======================================================================
-# POCKET OPTION FEED v7 — реальные пары + OTC, котировки Pocket Option, обновление SSID из Telegram
-# Вставить ОТДЕЛЬНОЙ ЯЧЕЙКОЙ последней перед «СТАБИЛЬНЫЙ ЗАПУСК ДЛЯ COLAB»
-# (после v7, v7.2, v8, v9.1, v10). Нужен секрет Colab PO_SSID = строка 42["auth",{...}].
-#
-# • Источник ВСЕХ котировок (анализ, оценка сделок, обучение, тест сетапов) — Pocket Option.
-# • OTC-пары добавляются как отдельные пары «EUR/USD OTC»: в логе и статистике не смешиваются с реальными.
-# • Telegram: два раздела — «Реальный рынок» и «OTC», на кнопках выплата.
-# • SSID: бот сам сообщает в Telegram, если данные пропали; новый SSID — командой /ssid, без перезапуска.
-#   Статус в Telegram: /po. Обе команды работают только для PO_ADMIN_IDS.
-# • Ограничения Pocket Option: ~5,5 ч истории и ~10 потоков. Поэтому живой поток M1 только у
-#   анализируемых пар (топ по выплате), M5/M15 строятся из M1, архив по всем парам копится на Диске.
+# POCKET OPTION FEED — единственный источник котировок (анализ, оценка сделок, обучение, тесты).
+# Секрет Colab PO_SSID = 42["auth",{...}]; новый SSID — /ssid, статус — /po (только PO_ADMIN_IDS).
+# OTC — отдельные пары «EUR/USD OTC». Лимиты PO: ~5,5 ч истории, ~10 потоков → живой поток M1
+# только у анализируемых пар, M5/M15 из M1, архив всех пар копится на Диске.
 # ======================================================================
 import asyncio, threading, time, os, re, inspect, warnings, json, hashlib, contextvars, collections
 import pandas as pd
@@ -46,7 +36,6 @@ if "_PO_REAL_PAIRS" not in globals() or not any(str(p).endswith(" OTC") for p in
     _PO_REAL_PAIRS = [p for p in EVERY_CANDLE_PAIRS if not p.endswith(" OTC")]   # ваш список реальных пар (из ячейки v7.2)
 _PO_DIR = os.path.dirname(LOG_FILE)                      # папка TradeBot_logs/PO (из ячейки настроек)
 os.makedirs(os.path.join(_PO_DIR, "candles"), exist_ok=True)
-TV_DELAY = 0.0
 
 _PO_FEED_VERSION = 15   # 15: потоки пар открываются параллельно (13.12); 14: исправление времени свечей (сдвиг сервера +2 ч)
 _PO_SSID_FILE = os.path.join(_PO_DIR, ".po_ssid.json")    # SSID из /ssid (переживает перезапуск Colab)
@@ -152,7 +141,7 @@ def _po_frame(rows, period=60):
 
 
 class _POFeed:
-    """Подключение к Pocket Option в отдельном потоке. Интерфейс get_hist как у tvdatafeed."""
+    """Подключение к Pocket Option в отдельном потоке; свечи — PO.get_hist(symbol, interval=..., n_bars=...)."""
     _PERIOD = {Interval.in_1_minute: 60, Interval.in_5_minute: 300, Interval.in_15_minute: 900}
 
     def __init__(self):
@@ -267,7 +256,7 @@ class _POFeed:
         data = self.payouts()
         if not data:
             return -1.0                                          # выплаты неизвестны — не блокируем
-        v = data.get(TV_MAP[pair][0]) if pair in TV_MAP else None
+        v = data.get(PAIR_MAP[pair][0]) if pair in PAIR_MAP else None
         return float(v) if v is not None else None
 
     # ---- архив свечей M1 на Диске ----
@@ -323,9 +312,9 @@ class _POFeed:
         while True:
             n_ok = 0
             for pair in list(EVERY_CANDLE_PAIRS):
-                if pair not in TV_MAP:
+                if pair not in PAIR_MAP:
                     continue
-                asset = TV_MAP[pair][0]
+                asset = PAIR_MAP[pair][0]
                 try:
                     self.collect["ok"][asset] = (time.time(), self.refresh_archive(asset))
                     self.collect["err"].pop(asset, None)
@@ -609,7 +598,7 @@ class _POFeed:
             self.snap[asset] = (ts, rows)
         return (ts, rows, None)
 
-    # ---- то, что вызывает бот (как tvdatafeed.get_hist) ----
+    # ---- то, что вызывает бот ----
     def get_hist(self, symbol, exchange=None, interval=None, n_bars=300, **kw):
         period = self._PERIOD.get(interval, 60)
         asset, live = symbol, None
@@ -650,25 +639,24 @@ if getattr(_old_po, "_ver", 0) != _PO_FEED_VERSION:              # новая в
     PO = _POFeed()
 else:
     PO.__class__ = _POFeed                                       # та же версия: новый код методов без переподключения
-tv = PO                                                          # все функции бота теперь читают Pocket Option
 
 # ---------------------- список пар: реальные + OTC --------------------
 _PO_LOOKALIKE = str.maketrans("АВСЕНКМОРТХУ", "ABCEHKMOPTXY")   # кириллица, похожая на латиницу
 
 
 def _po_check_real_pairs():
-    """Пара из списка, которой нет в TV_MAP, добавляется сама; кириллица в названии исправляется."""
+    """Пара из списка, которой нет в PAIR_MAP, добавляется сама; кириллица в названии исправляется."""
     fixed = []
     for p in _PO_REAL_PAIRS:
         q = str(p).strip().upper().translate(_PO_LOOKALIKE).replace(" ", "")
-        if q != p and p not in TV_MAP:
+        if q != p and p not in PAIR_MAP:
             print(f"⚠️ Пара {p!r} написана с ошибкой (кириллица или пробелы), исправлено на {q!r}")
-        p = q if p not in TV_MAP else p
-        if p not in TV_MAP:
+        p = q if p not in PAIR_MAP else p
+        if p not in PAIR_MAP:
             if not re.fullmatch(r"[A-Z]{3}/[A-Z]{3}", p):
                 print(f"⚠️ Пара {p!r} пропущена: название должно быть вида EUR/CHF")
                 continue
-            TV_MAP[p] = (p.replace("/", ""), "PO")
+            PAIR_MAP[p] = (p.replace("/", ""), "PO")
         if p not in fixed:
             fixed.append(p)
     _PO_REAL_PAIRS[:] = fixed
@@ -680,14 +668,14 @@ def _po_build_pairs():
     _otc_pairs = []
     if PO_OTC != "OFF":
         if PO_OTC == "SAME":
-            assets = [TV_MAP[p][0] + "_otc" for p in _PO_REAL_PAIRS if p in TV_MAP]
+            assets = [PAIR_MAP[p][0] + "_otc" for p in _PO_REAL_PAIRS if p in PAIR_MAP]
         else:
             assets = sorted(a for a in PO.payouts()
                             if re.fullmatch(r"[A-Z]{6}_otc", a) and a[:3] not in _PO_CRYPTO and a[3:6] not in _PO_CRYPTO
                             and a not in PO_OTC_EXCLUDE)
         for a in assets:
             p = f"{a[:3]}/{a[3:6]} OTC"
-            TV_MAP[p] = (a, "PO")
+            PAIR_MAP[p] = (a, "PO")
             _otc_pairs.append(p)
     EVERY_CANDLE_PAIRS = (list(_PO_REAL_PAIRS) if PO_REAL else []) + _otc_pairs
 
@@ -699,7 +687,7 @@ _PO_BASE_DECIDE = getattr(_decide, "_po_base", _decide)
 
 def _po_step_recent(pair, bar_close):
     """Была ли по паре ступенька цены за последние PO_STEP_BLOCK_MIN минут до закрытия сигнальной свечи."""
-    t = PO.step_at.get(TV_MAP[pair][0]) if pair in TV_MAP else None
+    t = PO.step_at.get(PAIR_MAP[pair][0]) if pair in PAIR_MAP else None
     if t is None or bar_close is None:
         return False
     bc = pd.Timestamp(bar_close)
@@ -723,7 +711,7 @@ REASON_TRANSLATE_RU.update({"PRICE_STEP": "Скачок цены в данных
 # ---- живая цена: вход «по текущей» и результат по живой цене на момент экспирации ----
 def _po_live_price(pair):
     """(цена, время UTC) последнего обновления живого потока; (None, None), если потока нет или он старше PO_LIVE_MAX_AGE."""
-    asset = TV_MAP[pair][0] if pair in TV_MAP else None
+    asset = PAIR_MAP[pair][0] if pair in PAIR_MAP else None
     st = PO.store.get(asset) if asset else None
     if not st or not isinstance(st[2], dict) or st[2].get("close") is None or time.time() - st[0] > PO_LIVE_MAX_AGE:
         return None, None
@@ -738,8 +726,8 @@ def _po_track_live(pair, direction, expiry_min, setup, bar_close, entry, entry_t
         return
     key = (bar_close.isoformat(), str(pair), str(direction), str(int(expiry_min)), str(setup or ""))
     exit_at = entry_ts + timedelta(minutes=int(expiry_min))
-    if pair in TV_MAP:
-        PO.last_use[TV_MAP[pair][0]] = exit_at.timestamp() + 5     # не закрывать поток до экспирации
+    if pair in PAIR_MAP:
+        PO.last_use[PAIR_MAP[pair][0]] = exit_at.timestamp() + 5     # не закрывать поток до экспирации
 
     def _done():
         px, ts = _po_live_price(pair)
@@ -829,8 +817,8 @@ def _po_track_s5(res, entry, entry_ts, kind):
     kind: S5 — вход по точке на S5; TIMEOUT — точки не было, вход по текущей цене в конце ожидания."""
     key = (res["bar_close"].isoformat(), str(res["pair"]), str(res["dir"]), str(int(res["expiry"])), str(res.get("setup") or ""))
     exit_at = entry_ts + timedelta(minutes=int(res["expiry"]))
-    if res["pair"] in TV_MAP:
-        PO.last_use[TV_MAP[res["pair"]][0]] = max(PO.last_use.get(TV_MAP[res["pair"]][0], 0), exit_at.timestamp() + 5)
+    if res["pair"] in PAIR_MAP:
+        PO.last_use[PAIR_MAP[res["pair"]][0]] = max(PO.last_use.get(PAIR_MAP[res["pair"]][0], 0), exit_at.timestamp() + 5)
 
     def _done():
         px, ts = _po_live_price(res["pair"])
@@ -883,7 +871,7 @@ def _po_allowed():
         real_open = _po_real_open()
         ok = [(p, PO.payout(p)) for p in EVERY_CANDLE_PAIRS
               if (real_open or _is_otc(p))                                   # реальные — только в сессию
-              and PO.fail_until.get(TV_MAP.get(p, ("",))[0], 0) <= time.time()]   # и не те, что сейчас не отдают свечи
+              and PO.fail_until.get(PAIR_MAP.get(p, ("",))[0], 0) <= time.time()]   # и не те, что сейчас не отдают свечи
         ok = sorted([(p, v) for p, v in ok if v is not None and (v < 0 or v >= PO_MIN_PAYOUT)],
                     key=lambda x: (_is_otc(x[0]), -x[1]))               # сначала реальные пары, потом OTC
         _PO_ALLOWED.update(t=time.time(), set={p for p, _ in ok[:PO_MAX_STREAMS]})
@@ -927,9 +915,6 @@ def kb_main(pair_selected=None):
     if otc:
         rows.append([InlineKeyboardButton(text=f"©️ OTC (выплата от {PO_MIN_PAYOUT}%)", callback_data="ACT|NOP")])
         rows += [[btn(p, "▫️") for p in otc[i:i + 3]] for i in range(0, len(otc), 3)]
-    if pair_selected and not _is_otc(pair_selected):             # у OTC нет графика на TradingView
-        rows.append([InlineKeyboardButton(text="📈 Открыть график TradingView", web_app=WebAppInfo(
-            url=f"https://ariston9.github.io/TradeBot/chart.html?symbol={pair_selected.replace('/', '')}"))])
     rows.append([
         InlineKeyboardButton(text="🔄 Обновить", callback_data="ACT|REFRESH"),
         InlineKeyboardButton(text="📊 Статистика", callback_data="ACT|STATS"),
@@ -1041,7 +1026,7 @@ async def _po_ssid_handler(message):
 
 def _po_short_status():
     now = time.time()
-    arch = [PO._arch_get(TV_MAP[p][0]) for p in EVERY_CANDLE_PAIRS if p in TV_MAP]
+    arch = [PO._arch_get(PAIR_MAP[p][0]) for p in EVERY_CANDLE_PAIRS if p in PAIR_MAP]
     hours = [(d.index.max() - d.index.min()).total_seconds() / 3600 for d in arch if d is not None and not d.empty]
     last = f"{int((now - PO.last_ok) / 60)} мин назад" if PO.last_ok else "ещё не было"
     return (f"📡 Pocket Option: {'✅ на связи' if PO.state == 'ok' else '⚠️ ' + PO.state}\n"
@@ -1091,7 +1076,7 @@ def po_status():
     last = PO.collect["last"]
     lines.append("Архив M1 (сбор по всем парам " + (f"был {int((now - last) / 60)} мин назад" if last else "идёт, ещё не завершён") + "):")
     for pair in EVERY_CANDLE_PAIRS:
-        asset = TV_MAP[pair][0]
+        asset = PAIR_MAP[pair][0]
         df = PO._arch_get(asset)
         v = PO.payout(pair)
         pay = "нет" if v is None else ("?" if v < 0 else f"{v:.0f}%")
@@ -1105,7 +1090,7 @@ def po_status():
 
 
 # время history(): измеряем сразу по OTC-паре (OTC торгуется и в выходные)
-_otc_assets = [TV_MAP[p][0] for p in EVERY_CANDLE_PAIRS if p in TV_MAP and str(p).endswith(" OTC")]
+_otc_assets = [PAIR_MAP[p][0] for p in EVERY_CANDLE_PAIRS if p in PAIR_MAP and str(p).endswith(" OTC")]
 for _a in _otc_assets[:3]:
     try:
         PO._run(PO._history(_a), 120)
@@ -1118,7 +1103,7 @@ _otc = _otc_assets
 
 def po_time_check(pair=None):
     """Сравнить время последней свечи history() и потока с текущим временем UTC."""
-    asset = TV_MAP[pair][0] if pair else (_otc[0] if _otc else None)
+    asset = PAIR_MAP[pair][0] if pair else (_otc[0] if _otc else None)
     if asset is None:
         return "Нет OTC-пары для проверки."
     name = "history" if hasattr(PO.client, "history") else "candles"
