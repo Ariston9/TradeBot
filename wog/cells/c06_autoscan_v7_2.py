@@ -188,7 +188,7 @@ def stats_by_setup(min_n=1):
             lines.append(f"{name:<16} сделок: {n:>4}  винрейт: {w / n * 100:5.1f}%  (ДИ {lo:.0f}–{hi:.0f}%)")
     st = d["setup"].astype(str)
     shadow = _shadow_setup(d["setup"])                                  # 18.12: *_OFF и FORCED_2M/3M — не сделки
-    c_set = st.isin(["FORCED", "FORCED_FLIP", "RANGE_EDGE", "QUANT"])   # 18.12: RANGE_EDGE — только в «ИТОГО C»
+    c_set = st.isin(["FORCED", "FORCED_FLIP", "RANGE_EDGE", "QUANT", "AI_DIR"])   # 18.12: RANGE_EDGE — только в «ИТОГО C»
     for title, mask in (("ИТОГО A/B", ~shadow & ~c_set & (st != "CENTER")),
                         ("ИТОГО C", c_set),
                         ("ИТОГО AI-центр", st == "CENTER")):            # 17.12: сигналы центра решений
@@ -208,11 +208,13 @@ REASON_TRANSLATE_RU.update({
 })
 
 
-def panel_text_analysis(pair, direction, prob, expiry, updated_str, price=None, reasons=None, live=None):
+def panel_text_analysis(pair, direction, prob, expiry, updated_str, price=None, reasons=None, live=None, advisory=False):
     text = f"{panel_text_header()}\n\n*Текущий анализ:* {pair}\n"
     if direction in ("BUY", "SELL") and expiry:
         g = _grade(prob)
         text += ("🔼 Покупать 🟢\n" if direction == "BUY" else "📊 Продавать 🔴\n")
+        if advisory:                                            # 19.12: направление по запросу, фильтры против входа
+            text += "⚠️ Фильтры против входа — направление показано по запросу, для справки\n"
         if g == "C":
             text += "⚠️ Качество: *C — слабый сигнал* (без подтверждённого сетапа)\n"
         else:
@@ -260,7 +262,7 @@ async def autoscan_loop():
                     if err:
                         print(f"[{pair}] {err}")
                         return None
-                    return res if res and res["dir"] in ("BUY", "SELL") else None
+                    return res if res and res["dir"] in ("BUY", "SELL") and not res.get("advisory") else None
 
                 # 13.12: один дайджест на свечу (правило проекта). Раньше каждая пара шла отдельным сообщением.
                 tasks = [asyncio.create_task(_scan_one(p)) for p in _autoscan_pairs()]
@@ -282,7 +284,7 @@ async def autoscan_loop():
                     res, err = await analyze_pair_for_user(SIGNAL_CHAT_ID, pair)
                     if err:
                         print(f"[{pair}] {err}")
-                    elif res and res["dir"] in ("BUY", "SELL") and res["is_new"]:
+                    elif res and res["dir"] in ("BUY", "SELL") and res.get("is_new") and not res.get("advisory"):
                         why = [REASON_TRANSLATE_RU[r] for r in res["reasons"] if r in REASON_TRANSLATE_RU][:2]
                         await bot.send_message(SIGNAL_CHAT_ID, (
                             f"📡 *Авто-сигнал*\nПара: {pair}\nНаправление: *{res['dir']}*\n"

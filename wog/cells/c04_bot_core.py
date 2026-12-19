@@ -271,7 +271,7 @@ async def on_pick_pair(cb: types.CallbackQuery):
     text = panel_text_analysis(
         pair=res["pair"], direction=res["dir"], prob=res["prob"],
         expiry=res["expiry"], updated_str=upd, price=res["entry_price"], reasons=res.get("reasons", []),
-        live=res.get("entry_live")
+        live=res.get("entry_live"), advisory=res.get("advisory", False)
     )
 
     await _safe_edit(cb.message, text, reply_markup=kb_main(pair), parse_mode="Markdown")
@@ -320,7 +320,7 @@ async def on_refresh(cb: types.CallbackQuery):
     text = panel_text_analysis(
         pair=res["pair"], direction=res["dir"], prob=res["prob"],
         expiry=res["expiry"], updated_str=upd, price=res["entry_price"], reasons=res.get("reasons", []),
-        live=res.get("entry_live")
+        live=res.get("entry_live"), advisory=res.get("advisory", False)
     )
     await _safe_edit(cb.message, text, reply_markup=kb_main(pair), parse_mode="Markdown")
 
