@@ -357,10 +357,7 @@ def _acorr(G):
 
 
 # Модуль → методы. Метод: функция(таблица признаков) → массив голосов (+1 BUY, −1 SELL, 0 — воздерживается).
-# 17.12: исправлен масштаб (rsi14, stoch_k, bb_pos, pct_rank60 в пакете центрированы — раньше «RSI выше/ниже 50» всегда
-# голосовал SELL, RSI/стохастик/Боллинджер-откаты и «боковик: против края» — почти всегда BUY) и убраны дубли:
-# «сильный тренд (ADX ≥ 25)» = «направление режима» (96%), «ускорение» = «импульс M1» (98%), три отката → один,
-# BOS M15/M30 без CHoCH, цвет свечи без поглощения, RSI в «Силе движения» — только 60–70 / 30–40 (выше — откат).
+# 17.12: исправлен масштаб (rsi14, stoch_k, bb_pos, pct_rank60 центрированы) и убраны дубли методов (совпадали на 96–98%).
 # Новый метод — одна строка; модуль = сумма голосов / число методов (от −1 до +1).
 MODULES = {
     "state": ("Состояние рынка", {
@@ -744,6 +741,9 @@ def train(D, out_dir, log=print, invert=None, save=True, extra_head=()):
         model["calib"][h] = cal
         line.append("Калибровка в СЕЙФЕ (обещанная P(BUY) → фактическая доля роста): "
                     + "; ".join(f"{a} → {pm * 100:.1f}% / факт {ym * 100:.1f}% (n {n})" for a, pm, ym, n in cal))
+        aw, arep = train_always(D, seg, h, p, y)              # 19.12: «направление всегда» — центр против FORCED, уровни
+        model.setdefault("always", {}).update(aw)
+        line += arep
         imp = np.abs(np.asarray(w[:len(MOD_KEYS)]))
         line.append("Вес модулей (без учёта режима): " + ", ".join(f"{MODULES[k][0]} {v:+.3f}" for k, v in zip(MOD_KEYS, w[:len(MOD_KEYS)])))
         rep += line + [""]
@@ -753,6 +753,13 @@ def train(D, out_dir, log=print, invert=None, save=True, extra_head=()):
     if not save:
         return model, rep
     return save_model(model, rep, D, out_dir, log=log, extra_head=extra_head, t_start=t_start)
+
+
+# 19.12: «направление всегда» (экзамен центр против FORCED, уровни сигнала) — в wog/ai_always.py
+try:
+    from wog.ai_always import train_always, decide_always, GRADES, ALWAYS_STRIDE, ALWAYS_MIN_DIS, GRADE_Q
+except ImportError:
+    from ai_always import train_always, decide_always, GRADES, ALWAYS_STRIDE, ALWAYS_MIN_DIS, GRADE_Q
 
 
 def save_model(model, rep, D, out_dir, log=print, extra_head=(), t_start=None):
@@ -771,6 +778,9 @@ def save_model(model, rep, D, out_dir, log=print, extra_head=(), t_start=None):
             + (", ".join(f"{'OTC' if m else 'реальные'} {h} мин" for (m, h), v in model["approved"].items() if v) or "ничего — центр отвечает NO TRADE"),
             "Фильтр FORCED допущен: " + (", ".join("OTC" if m else "реальные" for m, v in model["forced"].items() if v.get("approved"))
                                          or "нет — FORCED идёт как раньше, вердикт центра только в журнал"),
+            "Направление по запросу даёт центр (вместо FORCED): "
+            + (", ".join(f"{'OTC' if m else 'реальные'} {h} мин" for (m, h), v in sorted((model.get("always") or {}).items())
+                         if v.get("approved")) or "нигде — направление даёт FORCED, центр задаёт уровень уверенности"),
             *extra_head, f"Время: {time.time() - t_start:.0f} с", ""]
     txt = "\n".join(head + rep)
     open(os.path.join(rdir, f"center_report_{datetime.now(timezone.utc):%Y%m%d_%H%M}.md"), "w", encoding="utf-8").write(txt)
