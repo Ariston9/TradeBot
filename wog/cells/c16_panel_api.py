@@ -209,15 +209,20 @@ def _track_stats(g, be, label):
     return out
 
 
-def signal_track(pair, setup, expiry, payout=None):
-    """Сетап + рынок (OTC/реальные) + экспирация."""
+def signal_track(pair, setup, expiry, payout=None, grade=None):
+    """Сетап + рынок (OTC/реальные) + экспирация. 19.12: если у сигнала есть уровень центра (сильный / средний /
+    слабый, колонка aw_grade журнала) и сделок этого уровня уже ≥ TRACK_MIN_N — статистика по ним; иначе по всему сетапу."""
     d = _track_log()
     otc = str(pair).endswith(" OTC")
     be = _mk.breakeven(otc, payout)                          # 18.12: общий словарь безубытка (c04 / wog/market.py)
     g = d[(d["setup"].astype(str) == str(setup)) & (d["_otc"] == otc)
           & (pd.to_numeric(d["expiry_min"], errors="coerce") == float(expiry or 0))]
-    return {"breakeven": round(be * 100, 1),
-            "group": _track_stats(g, be, f"{setup} · {'OTC' if otc else 'реальные'} · {expiry} мин")}
+    label = f"{setup} · {'OTC' if otc else 'реальные'} · {expiry} мин"
+    if grade and "aw_grade" in g.columns:
+        gg = g[g["aw_grade"].astype(str) == str(grade)]
+        if len(gg) >= TRACK_MIN_N:
+            g, label = gg, f"{label} · {grade}"
+    return {"breakeven": round(be * 100, 1), "group": _track_stats(g, be, label)}
 
 
 async def _h_signal(request):
@@ -233,11 +238,15 @@ async def _h_signal(request):
                 "atr_pct", "trend_m1", "trend_m5", "trend_m15", "trend_m30", "bar_close", "age_sec", "reasons")
         out = {k: res.get(k) for k in keep}
         out["reasons_ru"] = [REASON_TRANSLATE_RU.get(r, r) for r in res.get("reasons", [])]
+        out["advisory"] = bool(res.get("advisory"))               # 19.12: направление по запросу, фильтры против входа
+        if out["advisory"]:
+            out["reasons_ru"].insert(0, "Фильтры против входа — направление показано по запросу, для справки")
         out["grade"] = out.get("grade") or (_grade(res["prob"]) if res.get("dir") in ("BUY", "SELL") else None)
         out["payout"] = await asyncio.to_thread(PO.payout, pair)
         if res.get("dir") in ("BUY", "SELL"):
             try:
-                out["track"] = await asyncio.to_thread(signal_track, pair, res.get("setup"), res.get("expiry"), out["payout"])
+                out["track"] = await asyncio.to_thread(signal_track, pair, res.get("setup"), res.get("expiry"), out["payout"],
+                                                       (res.get("ai_grade") or {}).get("grade"))
             except Exception as e:
                 print("⚠️ статистика сигнала:", e)
     out["updated"] = datetime.now(timezone.utc)
