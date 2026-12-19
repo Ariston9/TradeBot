@@ -778,6 +778,8 @@ def _center_stale():
         return "сменился список кандидатов на переворот методов (или модель обучена без экзамена переворота)"
     if "always" not in m:                                        # 19.12: модель без экзамена «направление всегда»
         return "в модели нет экзамена «центр против FORCED» и уровней уверенности"
+    if m.get("sym") != getattr(_aic, "SYMMETRIC", None):           # 19.12: обучение с зеркалом (центр без перекоса BUY/SELL)
+        return "модель обучена без зеркала — давала перекос в одну сторону"
     if AI_CENTER_RETRAIN_HOURS and time.time() - os.path.getmtime(path) > AI_CENTER_RETRAIN_HOURS * 3600:
         return f"прошло {AI_CENTER_RETRAIN_HOURS} ч, архив пополнился"
     return None
