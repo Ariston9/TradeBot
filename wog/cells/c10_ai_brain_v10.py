@@ -208,11 +208,7 @@ REASON_TRANSLATE_RU["CENTER_PRIORITY"] = "На этой свече сигнал 
 REASON_TRANSLATE_RU["SIGNAL_RULE_SKIP"] = "AI-центр: правило по журналу сигналов против этого FORCED"
 
 
-def _wilson_lo(w, n, z=1.96):
-    if n <= 0:
-        return 0.0
-    p = w / n
-    return (p + z * z / (2 * n) - z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))) / (1 + z * z / n)
+_wilson_lo = _ind.wilson_lo                 # 19.12: общий Уилсон (wog/indicators.py)
 
 
 def overlay_exam(tag, mkt, force=False):
@@ -434,7 +430,7 @@ def analyze_pair_every_candle(pair):
     res = _decide(pair, raw1, raw5, raw15, now=now, enforce_fresh=True)
     _lp = globals().get("_po_live_price", lambda p: (None, None))
     live_px, live_ts = _lp(pair)                                     # текущая цена из потока
-    _t = getattr(globals().get("PO"), "tasks", {}).get(TV_MAP.get(pair, (None,))[0])
+    _t = getattr(globals().get("PO"), "tasks", {}).get(PAIR_MAP.get(pair, (None,))[0])
     if live_px is None and _t is not None and not _t.done():          # 17.12: поток только открылся — ждём первую живую цену
         _end = time.time() + PO_LIVE_WAIT_SEC
         while live_px is None and time.time() < _end:
