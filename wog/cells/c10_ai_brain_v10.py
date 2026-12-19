@@ -157,14 +157,7 @@ FORCED_FLIP_EDGE = 0.4            # |ранг цены за час − 0,5| ≥ 
 FORCED_FLIP_MARKETS = ("OTC",)    # где разворачивать: ("OTC",), ("OTC", "REAL") или ()
 REASON_TRANSLATE_RU["FORCED_FLIP_EDGE"] = "Разворот у края диапазона часа: FORCED шёл по тренду в конец движения"
 
-# 18.12: RANGE_EDGE — отбой от границы боковика. Коридор бот находит сам (динамически):
-#  • длина — от текущей свечи назад, пока цена держится в полосе ≤ RANGE_EDGE_MAX_ATR × ATR (ATR — среднее за 60 свечей
-#    этой пары, т.е. узость — относительно её волатильности); короче RANGE_EDGE_MIN_N свечей — не коридор;
-#  • границы — уровни касаний (второй максимум / второй минимум: одиночный прокол тенью границу не сдвигает);
-#    каждая граница тронута не меньше RANGE_EDGE_TOUCHES раз (отдельными заходами), цена не ползёт в одну сторону (ER);
-#  • у нижней границы (RANGE_EDGE_ZONE ширины, но не меньше 0,25 ATR) → BUY, у верхней → SELL; в середине — как раньше.
-# История, 7 реальных пар × 3 мес., вход по закрытию: касаний ≥ 3 — 52,5–52,7% на 1–2 мин (≈12 сигналов в день на пару),
-# ≥ 4 — 53–54% (≈2,4), ≥ 2 — 51,6% (≈50); фиксированный коридор 20 свечей — 51,1–51,7% (≈18). OTC — по журналу.
+# 18.12: RANGE_EDGE — отбой от границы узкого коридора (коридор ищется динамически: длина, касания границ, ER).
 RANGE_EDGE = True
 RANGE_EDGE_MARKETS = ("OTC",)
 RANGE_EDGE_MIN_N = 12             # самый короткий коридор, свечей M1
@@ -183,17 +176,32 @@ REASON_TRANSLATE_RU["RANGE_EDGE_SELL"] = "Боковик: цена у верхн
 # Экзамен — по рынку (OTC / реальные): последние OVERLAY_EXAM_LAST сделок надстройки с живым итогом (тень, которая прошла
 # бы фильтры, + бой), их не меньше OVERLAY_EXAM_MIN_N и нижняя граница точности (95%, Уилсон) выше безубытка рынка (BREAKEVEN).
 # OVERLAY_EXAM_SINCE — с какого времени (UTC) считать сделки: у RANGE_EDGE с 18.12 вход только внутри коридора.
-OVERLAY_MODE = {"FORCED_FLIP": "exam", "RANGE_EDGE": "exam", "TREND_FORCED": "exam"}
+# 19.12: FORCED_FLIP и RANGE_EDGE выключены (тень 19.12: FLIP 23,8% на 21, RANGE_EDGE — 1 сделка).
+OVERLAY_MODE = {"FORCED_FLIP": "off", "RANGE_EDGE": "off", "TREND_FORCED": "exam", "SLOPE_FORCED": "exam",
+                "STRONG_FORCED": "exam", "LEAN_FORCED": "exam"}
 OVERLAY_EXAM_MIN_N = 100
 OVERLAY_EXAM_LAST = 300
 OVERLAY_EXAM_TTL = 1800           # экзамен пересчитывается не чаще раза в N секунд
 OVERLAY_EXAM_SINCE = {"RANGE_EDGE": "2026-12-18 22:00"}
-# 19.12: TREND_FORCED — центр (AI_DIR) против тренда, FORCED по тренду: тренд M15 за FORCED, M5 и M30 не против.
-# Журнал 19.12 16:13–16:45: в таких случаях FORCED 62% (26 сделок); утро 19.12 и архив свечей — около 48–50%.
-# Поэтому — тень и экзамен: в бою FORCED вместо центра, когда в таких случаях FORCED прав чаще половины
-# (нижняя граница > OVERLAY_EXAM_BAR, а не безубытка: правило выбирает сторону, а не решает, входить ли).
-OVERLAY_EXAM_BAR = {"TREND_FORCED": 0.5}
-REASON_TRANSLATE_RU["TREND_FORCED"] = "Центр против тренда M15 — направление FORCED (по тренду)"
+# 19.12: правила «центр против FORCED → FORCED». Срабатывают, когда центр (AI_DIR) и FORCED дали разные направления:
+#  TREND_FORCED  — тренд M15 за FORCED, M5 и M30 не против;
+#  SLOPE_FORCED  — наклон EMA21 за FORCED больше ARB_SLOPE_MIN ATR;
+#  STRONG_FORCED — режим рынка STRONG_TREND;
+#  LEAN_FORCED   — сила перевеса FORCED ≥ ARB_LEAN_MIN.
+# Журналы 19.12 16:13–16:45 и 17:40–18:27 (расхождений 73 и 46), FORCED прав: тренды все за FORCED 71% / 100% (17 / 3),
+# наклон > 1 ATR 59% / 71% (49 / 28), STRONG_TREND 57% / 79% (30 / 19), перевес ≥ 3 56% / 65% (57 / 37).
+# Утро 19.12 (240 расхождений, старый центр) — ни одно не подтвердилось (42–50%). Поэтому каждое — тень и экзамен:
+# в бою FORCED вместо центра, когда в таких случаях FORCED прав чаще половины (нижняя граница > OVERLAY_EXAM_BAR —
+# правило выбирает сторону, а не решает, входить ли). Совпало несколько допущенных — берётся первое по списку.
+ARB_SLOPE_MIN = 1.0
+ARB_LEAN_MIN = 3
+ARB_RULES = ("TREND_FORCED", "SLOPE_FORCED", "STRONG_FORCED", "LEAN_FORCED")
+OVERLAY_EXAM_BAR = {k: 0.5 for k in ARB_RULES}
+REASON_TRANSLATE_RU.update({
+    "TREND_FORCED": "Центр против тренда M15 — направление FORCED (по тренду)",
+    "SLOPE_FORCED": "Центр против наклона EMA21 — направление FORCED",
+    "STRONG_FORCED": "Сильный тренд, центр против FORCED — направление FORCED",
+    "LEAN_FORCED": "Сильный перевес FORCED, центр против — направление FORCED"})
 _OVERLAY_EXAM, _OVERLAY_LOCK = {}, threading.Lock()
 REASON_TRANSLATE_RU["SHADOW_MODE"] = "Надстройка в тени: экзамен ещё не сдан — в бою FORCED"
 
@@ -275,10 +283,26 @@ def _trend_for(res, d):
     return t15 == sg and t5 != -sg and t30 != -sg
 
 
+def _arb_hit(rule, res, d, lean, air):
+    """19.12: сработало ли правило «центр против FORCED» для направления FORCED d."""
+    sg = 1 if d == "BUY" else -1
+    if rule == "TREND_FORCED":
+        return _trend_for(res, d)
+    if rule == "SLOPE_FORCED":
+        return bool(air) and air.get("sl21") is not None and air["sl21"] * sg > ARB_SLOPE_MIN
+    if rule == "STRONG_FORCED":
+        return bool(air) and air.get("mregime") == "STRONG_TREND"
+    if rule == "LEAN_FORCED":
+        return lean is not None and lean >= ARB_LEAN_MIN
+    return False
+
+
 def overlay_report():
     """print(overlay_report()) — надстройки FORCED: режим, экзамен по рынкам."""
     lines = ["Надстройки FORCED (бой — только после тени и экзамена):"]
     for tag, mode in OVERLAY_MODE.items():
+        if mode == "off":                                            # 19.12: выключенные не показываем
+            continue
         for mkt in ("OTC", "REAL"):
             r = overlay_exam(tag, mkt, force=True)
             st = "в бою" if r["live"] else {"exam": "в тени", "shadow": "только тень", "off": "выключена"}.get(r["mode"], r["mode"])
@@ -675,23 +699,26 @@ def analyze_pair_every_candle(pair):
                 filt_why = "AI_DIR_FILTERED"
         if aw and aw["dir"] != direction:                             # уровень — только для выданного направления
             aw = None
-    tshadow, t_ok, t_why = None, False, None                        # 19.12: центр против тренда → FORCED (тень + экзамен)
-    if (tag == "AI_DIR" and forced_dir in ("BUY", "SELL") and direction != forced_dir
-            and OVERLAY_MODE.get("TREND_FORCED", "live") != "off" and _trend_for(res, forced_dir)):
+    tshadow, c_dir = [], direction                                  # 19.12: центр против FORCED → FORCED (тень + экзамен)
+    hits = ([r for r in ARB_RULES if OVERLAY_MODE.get(r, "live") != "off" and _arb_hit(r, res, forced_dir, lean, air)]
+            if tag == "AI_DIR" and forced_dir in ("BUY", "SELL") and direction != forced_dir else [])
+    if hits:
         t_drift = _entry_drift_atr(res, forced_dir, live_px)
         t_late = LATE_ENTRY_MAX_ATR is not None and t_drift is not None and t_drift > LATE_ENTRY_MAX_ATR
-        if overlay_exam("TREND_FORCED", mkt)["live"]:
+        t_ok = passes and not t_late and not ctr_sig
+        t_why = "SHADOW_MODE" if t_ok else ("LATE_ENTRY" if t_late else "CENTER_PRIORITY" if ctr_sig else filt_why)
+        live_r = next((r for r in hits if overlay_exam(r, mkt)["live"]), None)
+        for r in hits:
+            if r != live_r:
+                tshadow.append((r, t_ok, t_why))
+        if live_r:
             if passes and t_late:
                 passes, filt_why = False, "LATE_ENTRY"
             elif not passes and filt_why == "LATE_ENTRY" and not t_late:
                 passes = True
-            tag, direction, why, drift, aw = "TREND_FORCED", forced_dir, "TREND_FORCED", t_drift, None
+            tag, direction, why, drift, aw = live_r, forced_dir, live_r, t_drift, None
             if not passes and filt_why == "AI_DIR_FILTERED":
                 filt_why = "FORCED_FILTERED"
-        else:
-            tshadow = ("TREND_FORCED", forced_dir, "TREND_FORCED", t_drift)
-            t_ok = passes and not t_late and not ctr_sig
-            t_why = "SHADOW_MODE" if t_ok else ("LATE_ENTRY" if t_late else "CENTER_PRIORITY" if ctr_sig else filt_why)
     if passes and ctr_sig:
         passes, filt_why = False, "CENTER_PRIORITY"
     sh_pass, sh_why = False, None
@@ -712,14 +739,14 @@ def analyze_pair_every_candle(pair):
     res.update(prob=50.0, points=0, agree=0, grade="C", lean=lean, ai_grade=aw)
     if passes:
         res.update(dir=direction,
-                   expiry=_c_expiry("FORCED" if tag in ("FORCED_FLIP", "RANGE_EDGE", "AI_DIR", "TREND_FORCED") else tag),
+                   expiry=_c_expiry("FORCED" if tag in ("FORCED_FLIP", "RANGE_EDGE", "AI_DIR") + ARB_RULES else tag),
                    setup=tag, reasons=[why] + warns)
     else:
         res.update(dir="NONE", expiry=None, setup=None, reasons=[filt_why])
         _ac = globals().get("_PO_AUTOSCAN")
         manual = not (_ac is not None and _ac.get())
         if (ALWAYS_DIRECTION and manual and not ctr_sig and direction in ("BUY", "SELL")
-                and tag in ("FORCED", "AI_DIR", "TREND_FORCED")):                     # 19.12: по запросу — направление всегда
+                and tag in ("FORCED", "AI_DIR") + ARB_RULES):                     # 19.12: по запросу — направление всегда
             res.update(dir=direction, expiry=_c_expiry("FORCED"), setup=tag, advisory=True, reasons=[filt_why] + warns)
 
     if LOG_FORCED and direction in ("BUY", "SELL"):
@@ -754,7 +781,7 @@ def analyze_pair_every_candle(pair):
                     "aw_src": aw["source"] if aw else None, "aw_grade": aw["grade"] if aw else None,
                     "aw_p": aw["p_dir"] if aw else None,
                 }
-                exp = _c_expiry("FORCED" if tag in ("FORCED_FLIP", "RANGE_EDGE", "AI_DIR", "TREND_FORCED") else tag)
+                exp = _c_expiry("FORCED" if tag in ("FORCED_FLIP", "RANGE_EDGE", "AI_DIR") + ARB_RULES else tag)
                 if passes:
                     log_signal(pair, direction, 50.0, exp, res["entry_price"],
                                dict(extra, setup=tag), ts=ts)
@@ -778,12 +805,12 @@ def analyze_pair_every_candle(pair):
                         reasons=json.dumps([sh_why] + ([shadow[2]] if sh_pass else []) + warns, ensure_ascii=False),
                         entry_drift_atr=_entry_drift_atr(res, s_dir, live_px)), ts=ts)
                     _track(pair, s_dir, s_exp, s_tag + "_OFF", ts, live_px, live_ts)
-                if tshadow:                                       # 19.12: тень TREND_FORCED — по живой цене (экзамен)
+                for r, t_ok, t_why in tshadow:                    # 19.12: тени правил «центр против FORCED» (экзамен)
                     s_exp = _c_expiry("FORCED")
-                    log_signal(pair, tshadow[1], 50.0, s_exp, res["entry_price"], dict(
-                        extra, setup="TREND_FORCED_OFF", flip_from=direction, entry_drift_atr=tshadow[3],
-                        reasons=json.dumps([t_why] + (["TREND_FORCED"] if t_ok else []) + warns, ensure_ascii=False)), ts=ts)
-                    _track(pair, tshadow[1], s_exp, "TREND_FORCED_OFF", ts, live_px, live_ts)
+                    log_signal(pair, forced_dir, 50.0, s_exp, res["entry_price"], dict(
+                        extra, setup=r + "_OFF", flip_from=c_dir, entry_drift_atr=_entry_drift_atr(res, forced_dir, live_px),
+                        reasons=json.dumps([t_why] + ([r] if t_ok else []) + warns, ensure_ascii=False)), ts=ts)
+                    _track(pair, forced_dir, s_exp, r + "_OFF", ts, live_px, live_ts)
                 _LAST_FORCED[pair] = res["bar_close"]
 
     if ctr_sig:                                                    # 17.12: сигнал центра — вместо C/FORCED на этой свече
