@@ -325,7 +325,7 @@ async def _h_stats(request):
 
 def _panel_candles_fallback(pair, n):
     """Запасной путь для графика: разовый снимок history() или архив на Диске (без живого потока)."""
-    asset = TV_MAP[pair][0] if pair in TV_MAP else None
+    asset = PAIR_MAP[pair][0] if pair in PAIR_MAP else None
     if asset is None:
         return None
     try:
