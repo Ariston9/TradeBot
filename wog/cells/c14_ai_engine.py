@@ -147,8 +147,8 @@ def _ai_shadow(pair):
     _AI_CNT["logged"] += 1
     rowid = AI_J.log(res)
     if rowid and px is not None:
-        if pair in TV_MAP:
-            PO.last_use[TV_MAP[pair][0]] = (pd.Timestamp.now(tz="UTC") + pd.Timedelta(minutes=3, seconds=10)).timestamp()
+        if pair in PAIR_MAP:
+            PO.last_use[PAIR_MAP[pair][0]] = (pd.Timestamp.now(tz="UTC") + pd.Timedelta(minutes=3, seconds=10)).timestamp()
         _mm.track(AI_J, rowid, res, _po_live_price, pd.Timestamp(ts))
     est = "" if res["p"] is None else f"оценка {res['p'] * 100:.0f}% (L {res['lo'] * 100:.0f}%)"
     print(f"🤖 AI [{pair}] {res['action']} {res['direction']} {res['expiry'] or '-'} мин {est} {','.join(res['reasons'])}")
@@ -257,8 +257,8 @@ def _sr_model():
 
 
 def _sr_asset(pair):
-    if pair in TV_MAP:
-        return TV_MAP[pair][0]
+    if pair in PAIR_MAP:
+        return PAIR_MAP[pair][0]
     a = pair.replace(" OTC", "").replace("/", "")
     return a + "_otc" if pair.endswith(" OTC") else a
 
