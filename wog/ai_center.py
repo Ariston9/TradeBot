@@ -45,10 +45,11 @@ except ImportError:
 BREAKEVEN = {0: _mk.BREAKEVEN["REAL"], 1: _mk.BREAKEVEN["OTC"]}   # реальные (выплата 85%) / OTC (92%)
 
 
-def _atr(df, n=14):
-    pc = df["close"].shift()
-    tr = pd.concat([df["high"] - df["low"], (df["high"] - pc).abs(), (df["low"] - pc).abs()], axis=1).max(axis=1)
-    return tr.ewm(alpha=1 / n, adjust=False).mean()
+try:                                        # 19.12: общие индикаторы и Уилсон (wog/indicators.py)
+    from wog import indicators as _ind
+except ImportError:
+    import indicators as _ind
+_atr = _ind.atr
 
 
 def _resample(m1, tf):
@@ -226,17 +227,11 @@ def micro_features(m1, a1, F):
 # 17.12: тот же расчёт, что у сетапа FORCED (c06 _lean_direction + фильтр тренда c10), по закрытым свечам каждого ТФ:
 # s = 2·тренд M15 + тренд M5 + тренд M1 + 2·тренд M30 ± EMA9/EMA21 ± цена/EMA21 ± цвет свечи ± RSI/50,
 # RSI ≥ 75 → −3, ≤ 25 → +3; s = 0 → по цвету свечи. forced_ok — проходит фильтр тренда (M5 и M15 не против, один «за»).
-def _ema(x, n):
-    return x.ewm(span=n, adjust=False).mean()
+_ema = _ind.ema
 
 
 def _rsi14(c):
-    d = c.diff()
-    ru = d.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
-    rd = (-d.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
-    r = 100 - 100 / (1 + ru / rd.replace(0, np.nan))
-    r = r.where(rd != 0, 100.0)
-    return r.where(~((rd == 0) & (ru == 0)), 50.0).fillna(50.0)
+    return _ind.rsi(c, 14)
 
 
 def _trend_bot(df):
@@ -511,11 +506,7 @@ def _logit(p):
     return np.log(p / (1 - p))
 
 
-def _wilson_lo(w, n, z=1.96):
-    if n <= 0:
-        return 0.0
-    p = w / n
-    return (p + z * z / 2 / n - z * math.sqrt(p * (1 - p) / n + z * z / 4 / n / n)) / (1 + z * z / n)
+_wilson_lo = _ind.wilson_lo
 
 
 def design(S, regime, otc, regimes):
