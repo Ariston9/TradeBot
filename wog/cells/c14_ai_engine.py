@@ -333,6 +333,7 @@ def ai_center_need(pair):
     otc = 1 if str(pair).endswith(" OTC") else 0
     sr = _sr_model() if SIGNAL_RULES else None
     return (any(v for (mk, _), v in (m.get("approved") or {}).items() if mk == otc)
+            or any(mk == otc for mk, _ in (m.get("always") or {}))      # 19.12: направление и уровень уверенности по запросу
             or bool(((m.get("forced") or {}).get(otc) or {}).get("approved"))
             or any(g.get("approved") and k.endswith("|OTC" if otc else "|REAL") for k, g in ((sr or {}).get("groups") or {}).items()))
 
@@ -370,6 +371,15 @@ def ai_center_forced(pair, bar_close, direction, lean=None, wait=True):
     if c is None:
         return None
     return _aic.decide_forced(_center_model(), c["x"], pair, direction, lean)
+
+
+def ai_center_always(pair, bar_close, expiry, forced_dir, wait=True):
+    """19.12: направление по запросу и уровень уверенности (ai_center.decide_always): кто даёт направление — центр
+    (сдал экзамен против FORCED) или FORCED; уровень и его точность в сейфе. None — нет модели / решения центра."""
+    c = ai_center_now(pair, bar_close, wait)
+    if c is None:
+        return None
+    return _aic.decide_always(_center_model(), (c.get("dec") or {}).get("p") or {}, pair, expiry, forced_dir)
 
 
 def _ai_center_step(pair, m1, res, px, ts, pay):
@@ -764,6 +774,8 @@ def _center_stale():
     m = _center_model() or {}
     if m.get("invert_candidate") != _aic.candidate_signature():  # 18.12: переворот — только через экзамен при обучении
         return "сменился список кандидатов на переворот методов (или модель обучена без экзамена переворота)"
+    if "always" not in m:                                        # 19.12: модель без экзамена «направление всегда»
+        return "в модели нет экзамена «центр против FORCED» и уровней уверенности"
     if AI_CENTER_RETRAIN_HOURS and time.time() - os.path.getmtime(path) > AI_CENTER_RETRAIN_HOURS * 3600:
         return f"прошло {AI_CENTER_RETRAIN_HOURS} ч, архив пополнился"
     return None
