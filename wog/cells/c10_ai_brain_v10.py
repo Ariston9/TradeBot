@@ -194,12 +194,15 @@ REASON_TRANSLATE_RU["SHADOW_MODE"] = "Надстройка в тени: экза
 # 19.12: «направление всегда». На запрос пользователя (нажатие пары / «Получить сигнал», панель) бот всегда выдаёт
 # направление: если FORCED отсеян фильтрами — направление всё равно показывается с пометкой, почему фильтры против,
 # в журнал как сделка не идёт. Автосканер шлёт только сигналы, прошедшие фильтры, как раньше.
-# Кто даёт направление: центр (AI_DIR) — если сдал экзамен против FORCED (ai_center: где они расходятся, центр прав
-# чаще; см. print(ai_center_report())); иначе FORCED. К сигналу — уровень уверенности (сильный / средний / слабый)
-# и его настоящая точность в сейфе.
+# Кто даёт направление: центр (AI_DIR) — его комбинация модулей; FORCED — только запасной, если у центра нет модели
+# для этого рынка / экспирации. AI_DIR_SOURCE = "EXAM" — центр даёт направление, только сдав экзамен против FORCED
+# (ai_center: где они расходятся, центр прав чаще; см. print(ai_center_report())). К сигналу — уровень (сильный /
+# средний / слабый). Направление FORCED на той же свече пишется в журнал (forced_dir) — для сравнения центра с FORCED.
 ALWAYS_DIRECTION = True      # False — как раньше: отсеянный FORCED показывается как «входа нет»
-AI_DIR_LIVE = True           # False — центр не заменяет FORCED даже после экзамена (только уровень уверенности)
+AI_DIR_LIVE = True           # False — центр не заменяет FORCED никогда (только уровень уверенности)
+AI_DIR_SOURCE = "CENTER"     # 19.12: "CENTER" — направление всегда даёт центр; "EXAM" — только после экзамена
 REASON_TRANSLATE_RU["AI_DIRECTION"] = "Направление AI-центра: на экзамене он угадывал чаще, чем FORCED"
+REASON_TRANSLATE_RU["AI_DIRECTION_NOEXAM"] = "Направление AI-центра (экзамен против FORCED ещё не сдан)"
 
 # 18.12: блокеры свечи для C-сигналов, как у A/B: напр. ("SPIKE", "LOW_VOLATILITY") — сигнал не отправляется, пишется как
 # <сетап>_OFF с этой причиной и проверяется живой ценой. () — не блокировать (по журналу 18.12: C на OTC с LOW_VOLATILITY
@@ -641,10 +644,11 @@ def analyze_pair_every_candle(pair):
     if tag == "FORCED" and direction in ("BUY", "SELL"):
         _caw = globals().get("ai_center_always")
         try:
-            aw = _caw(pair, res["bar_close"], _c_expiry("FORCED"), direction, wait=need) if callable(_caw) else None
+            aw = (_caw(pair, res["bar_close"], _c_expiry("FORCED"), direction, wait=need,
+                       force=AI_DIR_SOURCE == "CENTER") if callable(_caw) else None)
         except Exception as e:
             print(f"⚠️ центр/направление [{pair}]:", e)
-        if aw and aw["source"] == "CENTER" and ctr_live and AI_DIR_LIVE:   # центр сдал экзамен — его направление
+        if aw and aw["source"] == "CENTER" and ctr_live and AI_DIR_LIVE:   # направление центра (сдан экзамен / AI_DIR_SOURCE)
             if aw["dir"] != direction:
                 was_late, direction = late, aw["dir"]
                 drift = _entry_drift_atr(res, direction, live_px)
@@ -653,7 +657,7 @@ def analyze_pair_every_candle(pair):
                     passes, filt_why = False, "LATE_ENTRY"
                 elif not passes and was_late and filt_why == "LATE_ENTRY" and not late:   # поздним был только FORCED
                     passes = True
-            tag, why = "AI_DIR", "AI_DIRECTION"
+            tag, why = "AI_DIR", ("AI_DIRECTION" if aw.get("approved") else "AI_DIRECTION_NOEXAM")
             if passes:
                 filt_why = "AI_DIR_FILTERED"
         if aw and aw["dir"] != direction:                             # уровень — только для выданного направления
