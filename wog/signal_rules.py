@@ -63,11 +63,11 @@ def family(setup):
     return s or None
 
 
-def _wilson(w, n, z=1.96):
-    if n == 0:
-        return 0.0
-    p = w / n
-    return (p + z * z / 2 / n - z * math.sqrt(p * (1 - p) / n + z * z / 4 / n / n)) / (1 + z * z / n)
+try:                                        # 19.12: общие индикаторы и Уилсон (wog/indicators.py)
+    from wog import indicators as _ind
+except ImportError:
+    import indicators as _ind
+_wilson = _ind.wilson_lo
 
 
 # ----------------------------- признаки сигнала --------------------------------------------------

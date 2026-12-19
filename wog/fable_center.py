@@ -99,10 +99,11 @@ def _num(v, nd=3):
     return None if not math.isfinite(f) else round(f, nd)
 
 
-def _atr(df, n=14):
-    pc = df["close"].shift()
-    tr = pd.concat([df["high"] - df["low"], (df["high"] - pc).abs(), (df["low"] - pc).abs()], axis=1).max(axis=1)
-    return tr.ewm(alpha=1 / n, adjust=False).mean()
+try:                                        # 19.12: общие индикаторы и Уилсон (wog/indicators.py)
+    from wog import indicators as _ind
+except ImportError:
+    import indicators as _ind
+_atr = _ind.atr
 
 
 def _rs(df, tf):
@@ -124,16 +125,12 @@ def _candles(df, ref, atr):
             for tf, n in CANDLES_N.items()}
 
 
-def _ema(x, n):
-    return x.ewm(span=n, adjust=False).mean()
+_ema = _ind.ema
 
 
 def _rsi(c, n=14):
-    d = c.diff()
-    ru = d.clip(lower=0).ewm(alpha=1 / n, adjust=False).mean()
-    rd = (-d.clip(upper=0)).ewm(alpha=1 / n, adjust=False).mean()
-    r = 100 - 100 / (1 + ru / rd.replace(0, np.nan))
-    return float(r.fillna(50).iloc[-1]) if len(r) else 50.0
+    """Последнее значение RSI (общая формула wog/indicators.py)."""
+    return float(_ind.rsi(c, n).iloc[-1]) if len(c) else 50.0
 
 
 def _stoch(d, n=14, k=3):
@@ -343,11 +340,7 @@ class FableJournal:
 
 
 # ----------------------------- отчёт -------------------------------------------------------------
-def _wilson_lo(w, n, z=1.96):
-    if n == 0:
-        return 0.0
-    p = w / n
-    return (p + z * z / (2 * n) - z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))) / (1 + z * z / n)
+_wilson_lo = _ind.wilson_lo
 
 
 def _wr(r, min_n=20):

@@ -8,7 +8,9 @@ API_URL = "https://philologic-resentfully-kimberlee.ngrok-free.dev"  # врем�
 #   BREAKEVEN["REAL"] = 54,1% (выплата 85%), BREAKEVEN["OTC"] = 52,1% (92%); _mk.breakeven(pair, payout_pct) — по текущей выплате
 import importlib
 import wog.market as _mk
+import wog.indicators as _ind                 # 19.12: ATR / RSI / EMA / Уилсон — одна реализация на проект
 importlib.reload(_mk)
+importlib.reload(_ind)
 PAYOUT, BREAKEVEN = _mk.PAYOUT, _mk.BREAKEVEN
 
 
@@ -25,14 +27,14 @@ INTERVAL_MAP = {
     "15min": Interval.in_15_minute,
 }
 
-def get_tv_series(pair: str, interval: str = "5min", n_bars: int = 300):
-    if pair not in TV_MAP:
-        return None, {"error": f"Пара {pair} не найдена в TV_MAP"}
-    sym, ex = TV_MAP[pair]
+def get_series(pair: str, interval: str = "5min", n_bars: int = 300):
+    if pair not in PAIR_MAP:
+        return None, {"error": f"Пара {pair} не найдена в PAIR_MAP"}
+    sym, ex = PAIR_MAP[pair]
     try:
-        df = tv.get_hist(symbol=sym, exchange=ex, interval=INTERVAL_MAP[interval], n_bars=n_bars)
+        df = PO.get_hist(symbol=sym, exchange=ex, interval=INTERVAL_MAP[interval], n_bars=n_bars)
         if df is None or df.empty:
-            return None, {"error": "Пустой ответ от TradingView"}
+            return None, {"error": "Пустой ответ от Pocket Option"}
         df = df.reset_index().rename(columns={"datetime": "datetime"})
         for c in ["open", "high", "low", "close"]:
             df[c] = df[c].astype(float)
