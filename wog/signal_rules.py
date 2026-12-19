@@ -43,6 +43,20 @@ ARCH_SIGNED = ["pct_rank60", "bb_pos", "rsi14", "stoch_k", "z_close20", "impulse
                "q30_roc3", "accel", "macd_hist", "sl21", "sl_ema20", "m5_sl_ema20", "m15_sl_ema20", "m30_sl_ema20",
                "di_diff", "m30_lv_side", "m1_lv_side", "sd5_side", "sd15_side", "forced_lean"]
 ARCH_PLAIN = ["adx", "vol_exp", "ac1_60", "rz1"]
+# 19.12: методы центра, которых нет среди чисел выше: структура, BOS/CHoCH, ликвидность, свечные модели, микроцена.
+# Голос −1 / 0 / +1, повёрнутый по сделке: +1 — метод за направление сигнала. (столбец «вверх», столбец «вниз» или None)
+ARCH_VOTES = {"v_struct1": ("ms1_struct", None), "v_struct5": ("ms5_struct", None), "v_struct15": ("ms15_struct", None),
+              "v_struct30": ("m30_struct", None), "v_bos15": ("ms15_bos", None), "v_bos30": ("m30_bos", None),
+              "v_choch1": ("ms1_choch", None), "v_choch15": ("ms15_choch", None), "v_choch30": ("m30_choch", None),
+              "v_sweep": ("sweep_l", "sweep_h"), "v_falsebo": ("false_bo_dn", "false_bo_up"), "v_fvg": ("fvg_up5", "fvg_dn5"),
+              "v_pin": ("pin_bull", "pin_bear"), "v_engulf": ("engulf", None), "v_microbos": ("bos_up5", "bos_dn5"),
+              "v_pullback": ("mc_pullback", None), "v_breakout": ("mc_breakout", None), "v_momshift": ("mc_mom_shift", None),
+              "v_exhaust": ("mc_exhaust", None), "v_regime": ("mr_dir", None)}
+VOTES_RU = {"v_struct1": "структура M1 (HH/HL)", "v_struct5": "структура M5", "v_struct15": "структура M15",
+            "v_struct30": "структура M30", "v_bos15": "BOS M15", "v_bos30": "BOS M30", "v_choch1": "CHoCH M1",
+            "v_choch15": "CHoCH M15", "v_choch30": "CHoCH M30", "v_sweep": "снятие ликвидности", "v_falsebo": "ложный пробой",
+            "v_fvg": "FVG", "v_pin": "пин-бар", "v_engulf": "поглощение", "v_microbos": "Micro BOS", "v_pullback": "Micro Pullback",
+            "v_breakout": "Micro Breakout", "v_momshift": "Momentum Shift", "v_exhaust": "затухание", "v_regime": "направление режима"}
 ARCH_SWINGS = [1, 5, 15]           # ms{tf}_to_sw_h / _l → «до свинга по ходу» и «от свинга сзади»
 NAMES_RU = {"lean": "перевес FORCED", "t1": "тренд M1 по ходу", "t5": "тренд M5 по ходу", "t15": "тренд M15 по ходу",
             "t30": "тренд M30 по ходу", "agree_n": "трендов за сделку", "against_n": "трендов против",
@@ -102,6 +116,10 @@ def archive_features(x, d):
     g = (lambda k: _num(x.get(k))) if hasattr(x, "get") else (lambda k: np.nan)
     out = {f"a_{k}": g(k) * d for k in ARCH_SIGNED}
     out.update({f"a_{k}": g(k) for k in ARCH_PLAIN})
+    for k, (up, dn) in ARCH_VOTES.items():                # 19.12: голоса методов центра по ходу сделки
+        a = g(up)
+        b = 0.0 if dn is None else g(dn)
+        out[k] = float(np.sign((0.0 if a != a else a) - (0.0 if b != b else b))) * d if (a == a or b == b) else np.nan
     for tf in ARCH_SWINGS:
         h, l = g(f"ms{tf}_to_sw_h"), g(f"ms{tf}_to_sw_l")
         out[f"a_room{tf}"] = h if d > 0 else l            # до свинга по ходу сделки
@@ -114,6 +132,8 @@ def _ru(name):
         return f"до свинга M{name[6:]} по ходу (ATR)"
     if name.startswith("a_back"):
         return f"до свинга M{name[6:]} позади (ATR)"
+    if name.startswith("v_"):
+        return VOTES_RU.get(name, name) + " за сделку"
     if name.startswith("a_"):
         return name[2:] + (" по ходу" if name[2:] in ARCH_SIGNED else "")
     return NAMES_RU.get(name, name)
