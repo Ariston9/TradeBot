@@ -16,7 +16,7 @@ _PO_TICK_SEEN = globals().get("_PO_TICK_SEEN") or {}              # время �
 
 
 def _po_tick_assets():
-    return {TV_MAP[p][0] for p in PO_TICK_PAIRS if p in globals().get("TV_MAP", {})}
+    return {PAIR_MAP[p][0] for p in PO_TICK_PAIRS if p in globals().get("PAIR_MAP", {})}
 
 
 def _po_tick_poll():
@@ -110,7 +110,7 @@ def po_ticks_status():
     store = getattr(globals().get("PO"), "store", {})
     lines = [f"Тики Pocket Option → {PO_TICK_DIR}"]
     for p in PO_TICK_PAIRS:
-        a = TV_MAP[p][0] if p in globals().get("TV_MAP", {}) else None
+        a = PAIR_MAP[p][0] if p in globals().get("PAIR_MAP", {}) else None
         lines.append(f"  {p} ({a}): {_PO_TICK_N.get(a, 0)} тиков с запуска, {'поток открыт' if a in store else 'потока нет'}")
     return "\n".join(lines)
 
@@ -135,7 +135,7 @@ def _po_allowed():
     out = []
     hold = now + 60 * int(globals().get("SCAN_EVERY_MIN", 1) or 1)     # 17.12: до следующего прохода автосканера
     for p in order:
-        a = TV_MAP.get(p, (None,))[0]
+        a = PAIR_MAP.get(p, (None,))[0]
         if a in active:
             out.append(p)
             # автосканер смотрит пару раз в SCAN_EVERY_MIN минут, а поток считается ненужным через 120 с —

@@ -10,7 +10,7 @@
 # Идея: вместо ручной формулы «перевеса индикаторов» модель САМА взвешивает ~42 признака:
 #   M1 (импульс, z-score, EMA-расстояния, RSI, форма свечи, серии, расстояние до экстремумов,
 #   режим волатильности) + M5 + M15 (тренд, наклон, RSI, позиция в диапазоне) + время суток +
-#   очки ВСЕХ 7 ваших сетапов (со знаком). Обучается на истории TradingView и проверяется
+#   очки ВСЕХ 7 ваших сетапов (со знаком). Обучается на истории свечей Pocket Option и проверяется
 #   на ОТЛОЖЕННОМ периоде, которого не видела (walk-forward). Бот показывает направление
 #   всегда, а честную точность вы видите в отчёте обучения и в stats_quant_by_confidence().
 #
@@ -29,31 +29,27 @@ for _n, _v in (("FORCED_MIN_LEAN", 0), ("FORCED_REQUIRE_SESSION", False),
 
 
 def _ci(w, n, z=1.96):
-    """95% доверительный интервал Уилсона для доли побед, в процентах."""
-    p = w / n
-    den = 1 + z * z / n
-    c = (p + z * z / (2 * n)) / den
-    h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / den
-    return (c - h) * 100, (c + h) * 100
+    """95% доверительный интервал Уилсона для доли побед, в процентах (общая формула wog/indicators.py)."""
+    lo, hi = _ind.wilson(w, n, z)
+    return lo * 100, hi * 100
 
 
 def _fetch_hist(pair, interval, n):
-    """Как get_tv_series, но БЕЗ проверки «последняя свеча не старше часа» — чтобы обучать и в выходные."""
-    if pair not in TV_MAP:
-        return None, {"error": f"Пара {pair} не найдена в TV_MAP"}
-    sym, ex = TV_MAP[pair]
+    """Как get_series, но БЕЗ проверки «последняя свеча не старше часа» — чтобы обучать и в выходные."""
+    if pair not in PAIR_MAP:
+        return None, {"error": f"Пара {pair} не найдена в PAIR_MAP"}
+    sym, ex = PAIR_MAP[pair]
     t0 = time.monotonic()
     with _data_lock(pair):                       # 13.12: очередь своей пары, а не общая на все
         t1 = time.monotonic()
         try:
-            df = tv.get_hist(symbol=sym, exchange=ex, interval=INTERVAL_MAP[interval], n_bars=n)
-            time.sleep(TV_DELAY)
+            df = PO.get_hist(symbol=sym, exchange=ex, interval=INTERVAL_MAP[interval], n_bars=n)
         except Exception as e:
             return None, {"error": str(e)}
         finally:
             _fetch_note(pair, interval, n, t1 - t0, time.monotonic() - t1)
     if df is None or df.empty:
-        return None, {"error": "Пустой ответ от TradingView"}
+        return None, {"error": "Пустой ответ от Pocket Option"}
     df = df.reset_index()
     for c in ("open", "high", "low", "close"):
         df[c] = df[c].astype(float)
@@ -125,17 +121,13 @@ def _sel_frame(raw1):
     d["dt_utc"] = pd.to_datetime(d["dt_utc"], utc=True)
     d = d.drop_duplicates("dt_utc", keep="last").sort_values("dt_utc").reset_index(drop=True)
     o, h, l, c = (d[k].astype(float) for k in ("open", "high", "low", "close"))
-    tr = pd.concat([h - l, (h - c.shift()).abs(), (l - c.shift()).abs()], axis=1).max(axis=1)
-    atr = tr.ewm(alpha=1 / 14, adjust=False).mean()
+    atr = _ind.atr(d, 14)
     f = pd.DataFrame({"dt": d["dt_utc"]})
     for n in (1, 2, 3, 5, 10):
         f[f"r{n}"] = (c - c.shift(n)) / atr
     for sp in (9, 21, 50):
-        f[f"d_ema{sp}"] = (c - c.ewm(span=sp, adjust=False).mean()) / atr
-    dl = c.diff()
-    up = dl.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
-    dn = (-dl.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
-    rsi = 100 - 100 / (1 + up / dn)
+        f[f"d_ema{sp}"] = (c - _ind.ema(c, sp)) / atr
+    rsi = _ind.rsi(c, 14)
     f["rsi"], f["rsi_chg"] = rsi - 50, rsi.diff()
     rg = (h - l).replace(0, np.nan)
     f["body"], f["uw"], f["lw"] = (c - o) / rg, (h - np.maximum(o, c)) / rg, (np.minimum(o, c) - l) / rg
@@ -449,7 +441,7 @@ def train_quant_models_all(market="OTC", horizons=None, pairs=None, n_bars=None,
     if pairs is None:
         if market == "OTC":
             base = globals().get("_PO_REAL_PAIRS") or TRAIN_PAIRS
-            pairs = [p + " OTC" for p in base if (p + " OTC") in TV_MAP]
+            pairs = [p + " OTC" for p in base if (p + " OTC") in PAIR_MAP]
         else:
             pairs = TRAIN_PAIRS
     pairs = [p for p in pairs if str(p).endswith(" OTC") == (market == "OTC")]

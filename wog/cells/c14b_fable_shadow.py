@@ -96,7 +96,7 @@ def _fable_ask(pair, m1, x, votes, dec, bar_close, pay):
             _FB_CNT["skip_nodata"] += 1
             return
         delay = (pd.Timestamp(ts0) - bar_close).total_seconds()
-        st = PO.store.get(TV_MAP[pair][0]) if pair in TV_MAP else None       # открытие формирующейся свечи (живой поток)
+        st = PO.store.get(PAIR_MAP[pair][0]) if pair in PAIR_MAP else None       # открытие формирующейся свечи (живой поток)
         live_open = st[2].get("open") if st and isinstance(st[2], dict) else None
         payload = _fb.build_payload(pair, x, votes, dec, m1, px0, delay, pay, live_open=live_open, expiry_min=_fable_expiry())
         _FB_CNT["asked"] += 1
@@ -122,9 +122,9 @@ def _fable_ask(pair, m1, x, votes, dec, bar_close, pay):
         _FB_CNT["ok"] += 1
         _FB_CNT["lat"] = (_FB_CNT["lat"] + [lat])[-200:]
         if rowid:
-            if pair in TV_MAP:
+            if pair in PAIR_MAP:
                 hold = (pd.Timestamp(ts) + pd.Timedelta(minutes=max(FABLE_HOLD_STREAM_MIN, d["expiry"]), seconds=10)).timestamp()
-                PO.last_use[TV_MAP[pair][0]] = max(PO.last_use.get(TV_MAP[pair][0], 0), hold)
+                PO.last_use[PAIR_MAP[pair][0]] = max(PO.last_use.get(PAIR_MAP[pair][0], 0), hold)
             _mm.track(FABLE_J, rowid, {"pair": pair, "entry_price": px, "direction": direction}, _po_live_price, pd.Timestamp(ts))
         if d["decision"] != "NO_TRADE":
             print(f"🧠 FABLE [{pair}] {d['decision']} {d['expiry']} мин P(BUY) {d['p_buy'] * 100:.0f}% · "
