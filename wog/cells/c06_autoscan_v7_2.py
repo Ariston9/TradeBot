@@ -18,7 +18,7 @@ import pandas as pd
 from datetime import datetime, timezone
 
 # ---------------------------- НАСТРОЙКИ -------------------------------
-SCAN_EVERY_MIN = 1      # автосканер раз в N минут (по закрытию свечи M1); 1 — каждую свечу
+SCAN_EVERY_MIN = 3      # автосканер раз в N минут (по закрытию свечи M1); 1 — каждую свечу
 SCAN_DIGEST_WAIT_SEC = 8    # сколько ждать все пары, чтобы прислать сигналы одним дайджестом; опоздавшие — отдельно
 SIGNAL_MODE = "EVERY_CANDLE"      # "EVERY_CANDLE" или "STRICT"
 EVERY_CANDLE_PAIRS = ["EUR/USD", "EUR/CHF", "GBP/USD", "USD/JPY", "USD/CHF", "USD/CAD",
