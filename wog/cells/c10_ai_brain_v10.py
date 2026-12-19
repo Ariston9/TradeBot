@@ -191,6 +191,16 @@ OVERLAY_EXAM_SINCE = {"RANGE_EDGE": "2026-12-18 22:00"}
 _OVERLAY_EXAM, _OVERLAY_LOCK = {}, threading.Lock()
 REASON_TRANSLATE_RU["SHADOW_MODE"] = "Надстройка в тени: экзамен ещё не сдан — в бою FORCED"
 
+# 19.12: «направление всегда». На запрос пользователя (нажатие пары / «Получить сигнал», панель) бот всегда выдаёт
+# направление: если FORCED отсеян фильтрами — направление всё равно показывается с пометкой, почему фильтры против,
+# в журнал как сделка не идёт. Автосканер шлёт только сигналы, прошедшие фильтры, как раньше.
+# Кто даёт направление: центр (AI_DIR) — если сдал экзамен против FORCED (ai_center: где они расходятся, центр прав
+# чаще; см. print(ai_center_report())); иначе FORCED. К сигналу — уровень уверенности (сильный / средний / слабый)
+# и его настоящая точность в сейфе.
+ALWAYS_DIRECTION = True      # False — как раньше: отсеянный FORCED показывается как «входа нет»
+AI_DIR_LIVE = True           # False — центр не заменяет FORCED даже после экзамена (только уровень уверенности)
+REASON_TRANSLATE_RU["AI_DIRECTION"] = "Направление AI-центра: на экзамене он угадывал чаще, чем FORCED"
+
 # 18.12: блокеры свечи для C-сигналов, как у A/B: напр. ("SPIKE", "LOW_VOLATILITY") — сигнал не отправляется, пишется как
 # <сетап>_OFF с этой причиной и проверяется живой ценой. () — не блокировать (по журналу 18.12: C на OTC с LOW_VOLATILITY
 # 58,7% на 75 против 48,1% без флага, SPIKE — единичные случаи; блокировка не подтверждена).
@@ -627,6 +637,27 @@ def analyze_pair_every_candle(pair):
                 print(f"⚠️ правило по журналу [{pair}]:", e)
         if passes and ctr_live and srv == "SKIP":                    # SKIP — только если правило допущено в сейфе
             passes, filt_why = False, "SIGNAL_RULE_SKIP"
+    aw = None                                                         # 19.12: направление по запросу и уровень уверенности
+    if tag == "FORCED" and direction in ("BUY", "SELL"):
+        _caw = globals().get("ai_center_always")
+        try:
+            aw = _caw(pair, res["bar_close"], _c_expiry("FORCED"), direction, wait=need) if callable(_caw) else None
+        except Exception as e:
+            print(f"⚠️ центр/направление [{pair}]:", e)
+        if aw and aw["source"] == "CENTER" and ctr_live and AI_DIR_LIVE:   # центр сдал экзамен — его направление
+            if aw["dir"] != direction:
+                was_late, direction = late, aw["dir"]
+                drift = _entry_drift_atr(res, direction, live_px)
+                late = LATE_ENTRY_MAX_ATR is not None and drift is not None and drift > LATE_ENTRY_MAX_ATR
+                if passes and late:
+                    passes, filt_why = False, "LATE_ENTRY"
+                elif not passes and was_late and filt_why == "LATE_ENTRY" and not late:   # поздним был только FORCED
+                    passes = True
+            tag, why = "AI_DIR", "AI_DIRECTION"
+            if passes:
+                filt_why = "AI_DIR_FILTERED"
+        if aw and aw["dir"] != direction:                             # уровень — только для выданного направления
+            aw = None
     if passes and ctr_sig:
         passes, filt_why = False, "CENTER_PRIORITY"
     sh_pass, sh_why = False, None
@@ -644,13 +675,18 @@ def analyze_pair_every_candle(pair):
         elif ctr_sig:
             sh_pass, sh_why = False, "CENTER_PRIORITY"
 
-    res.update(prob=50.0, points=0, agree=0, grade="C", lean=lean)
+    res.update(prob=50.0, points=0, agree=0, grade="C", lean=lean, ai_grade=aw)
     if passes:
         res.update(dir=direction,
-                   expiry=_c_expiry("FORCED" if tag in ("FORCED_FLIP", "RANGE_EDGE") else tag),
+                   expiry=_c_expiry("FORCED" if tag in ("FORCED_FLIP", "RANGE_EDGE", "AI_DIR") else tag),
                    setup=tag, reasons=[why] + warns)
     else:
         res.update(dir="NONE", expiry=None, setup=None, reasons=[filt_why])
+        _ac = globals().get("_PO_AUTOSCAN")
+        manual = not (_ac is not None and _ac.get())
+        if (ALWAYS_DIRECTION and manual and not ctr_sig and direction in ("BUY", "SELL")
+                and tag in ("FORCED", "AI_DIR")):                     # 19.12: по запросу — направление всегда
+            res.update(dir=direction, expiry=_c_expiry("FORCED"), setup=tag, advisory=True, reasons=[filt_why] + warns)
 
     if LOG_FORCED and direction in ("BUY", "SELL"):
         with _DECISION_LOCK:
@@ -680,8 +716,11 @@ def analyze_pair_every_candle(pair):
                     "rng_er": rng["er"] if rng else None, "rng_n": rng["n"] if rng else None,
                     "rng_touch": min(rng["t_top"], rng["t_bot"]) if rng else None,
                     **_ctr_side(pair, res["bar_close"]),                  # 18.12: куда смотрит центр (тень)
+                    # 19.12: направление по запросу: кто дал (CENTER / FORCED), уровень уверенности, P центра за направление
+                    "aw_src": aw["source"] if aw else None, "aw_grade": aw["grade"] if aw else None,
+                    "aw_p": aw["p_dir"] if aw else None,
                 }
-                exp = _c_expiry("FORCED" if tag in ("FORCED_FLIP", "RANGE_EDGE") else tag)
+                exp = _c_expiry("FORCED" if tag in ("FORCED_FLIP", "RANGE_EDGE", "AI_DIR") else tag)
                 if passes:
                     log_signal(pair, direction, 50.0, exp, res["entry_price"],
                                dict(extra, setup=tag), ts=ts)
