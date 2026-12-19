@@ -316,7 +316,7 @@ def ai_signal_rule(pair, bar_close, setup, direction, row, wait=True):
         return "NO_RULE"
     d = 1.0 if direction == "BUY" else -1.0
     feats = _sr.journal_features(row, d)
-    need_x = any(str(c[0]).startswith("a_") for c in g["rule"]["conds"])
+    need_x = any(str(c[0]).startswith(("a_", "v_")) for c in g["rule"]["conds"])   # 19.12: v_ — голоса методов центра
     c = ai_center_now(pair, bar_close, wait) if need_x else None
     if need_x and c is None:
         return "NO_DATA"
