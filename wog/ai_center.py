@@ -645,12 +645,13 @@ def train(D, out_dir, log=print, invert=None, save=True, extra_head=()):
     seg, bounds = split_parts(D)
     S = D[[f"mod_{k}" for k in MOD_KEYS]].to_numpy(float)
     X = design(S, D.mregime.values, D.otc.values, MARKET_REGIMES)
+    Xr_ = design(-S, D.mregime.values, D.otc.values, MARKET_REGIMES)   # 19.12: зеркало
     assets, tt, otc = D.asset.values, D.t.values.astype("datetime64[ns]"), D.otc.values
     model = {"version": 1, "trained_at": datetime.now(timezone.utc).isoformat(), "regimes": list(MARKET_REGIMES),
              "modules": MOD_KEYS, "bounds": {m: [str(x) for x in b] for m, b in bounds.items()},
              "w": {}, "pair": {}, "mod": {}, "thr": {}, "approved": {}, "exam": {}, "calib": {},
              "invert": invert_signature(set() if invert is None else invert),   # 18.12: с каким переворотом обучена
-             "invert_candidate": candidate_signature()}
+             "invert_candidate": candidate_signature(), "sym": SYMMETRIC}
     rep = []
     for h in EXPIRIES:
         y = D[f"y{h}"].to_numpy(float)
@@ -661,7 +662,7 @@ def train(D, out_dir, log=print, invert=None, save=True, extra_head=()):
             continue
         best = None                                         # 1) общая модель: сила регуляризации — по ПРОВЕРКЕ
         for C in C_GRID:
-            w, b0 = _fit_lr(X[tr], y[tr], C)
+            w, b0 = _fit_lr(*mirror_xy(X[tr], y[tr], Xr_[tr]), C)
             ll = _logloss(_sig(X[va] @ w + b0), y[va])
             if best is None or ll < best[0]:
                 best = (ll, C, w, b0)
@@ -682,14 +683,14 @@ def train(D, out_dir, log=print, invert=None, save=True, extra_head=()):
             pc = {}
             for a_ in np.unique(assets[h1]):
                 m = h1[assets[h1] == a_]
-                pc[a_] = _fit_pair(z[m], y[m], K)
+                pc[a_] = _fit_pair(*mirror_z(z[m], y[m]), K)
             kll[K] = _logloss(_pair_apply(z[h2], assets[h2], pc), y[h2])
         K = min(kll, key=kll.get)
         pc = {}
         if K < 1e11:
             for a_ in np.unique(assets[vi]):
                 m = vi[assets[vi] == a_]
-                pc[a_] = _fit_pair(z[m], y[m], K)
+                pc[a_] = _fit_pair(*mirror_z(z[m], y[m]), K)
         model["pair"][h] = {"K": K, "cal": pc}
         p = _pair_apply(z, assets, pc)
         d = np.where(p >= 0.5, 1, -1)
@@ -741,7 +742,7 @@ def train(D, out_dir, log=print, invert=None, save=True, extra_head=()):
         model["calib"][h] = cal
         line.append("Калибровка в СЕЙФЕ (обещанная P(BUY) → фактическая доля роста): "
                     + "; ".join(f"{a} → {pm * 100:.1f}% / факт {ym * 100:.1f}% (n {n})" for a, pm, ym, n in cal))
-        aw, arep = train_always(D, seg, h, p, y)              # 19.12: «направление всегда» — центр против FORCED, уровни
+        aw, arep = train_always(D, seg, h, p, y)  # 19.12: центр против FORCED
         model.setdefault("always", {}).update(aw)
         line += arep
         imp = np.abs(np.asarray(w[:len(MOD_KEYS)]))
@@ -757,9 +758,9 @@ def train(D, out_dir, log=print, invert=None, save=True, extra_head=()):
 
 # 19.12: «направление всегда» (экзамен центр против FORCED, уровни сигнала) — в wog/ai_always.py
 try:
-    from wog.ai_always import train_always, decide_always, GRADES, ALWAYS_STRIDE, ALWAYS_MIN_DIS, GRADE_Q
+    from wog.ai_always import train_always, decide_always, GRADES, ALWAYS_STRIDE, ALWAYS_MIN_DIS, GRADE_Q, mirror_xy, mirror_z, SYMMETRIC
 except ImportError:
-    from ai_always import train_always, decide_always, GRADES, ALWAYS_STRIDE, ALWAYS_MIN_DIS, GRADE_Q
+    from ai_always import train_always, decide_always, GRADES, ALWAYS_STRIDE, ALWAYS_MIN_DIS, GRADE_Q, mirror_xy, mirror_z, SYMMETRIC
 
 
 def save_model(model, rep, D, out_dir, log=print, extra_head=(), t_start=None):
