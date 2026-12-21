@@ -35,7 +35,7 @@ SD_MAX_TOUCH = 2           # после 2 касаний зона считает
 SD_MAX_AGE = 300           # зона старше 300 свечей ТФ забывается
 CAP = 20.0                 # расстояния в ATR(M1), не больше 20
 MS_TF = {1: 3, 5: 2, 15: 2}   # структура: таймфрейм → свинг подтверждается k свечами справа
-EXPIRIES = (1, 2, 3)
+EXPIRIES = (1, 2, 3, 5, 7, 10)
 CENTER_SIGNED = ["ms1_struct", "ms5_struct", "ms15_struct", "ms15_bos", "ms15_choch", "sd5_side", "sd15_side",
                  "mc_pullback", "mc_breakout", "mc_mom_shift", "mc_exhaust"]
 try:                                        # 18.12: выплаты и безубыток — один словарь на проект (wog/market.py)
