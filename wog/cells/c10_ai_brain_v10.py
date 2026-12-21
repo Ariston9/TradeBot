@@ -212,9 +212,9 @@ REASON_TRANSLATE_RU["SHADOW_MODE"] = "Надстройка в тени: экза
 # для этого рынка / экспирации. AI_DIR_SOURCE = "EXAM" — центр даёт направление, только сдав экзамен против FORCED
 # (ai_center: где они расходятся, центр прав чаще; см. print(ai_center_report())). К сигналу — уровень (сильный /
 # средний / слабый). Направление FORCED на той же свече пишется в журнал (forced_dir) — для сравнения центра с FORCED.
-ALWAYS_DIRECTION = False     # False — как раньше: отсеянный FORCED показывается как «входа нет»
-AI_DIR_LIVE = False          # False — центр не заменяет FORCED никогда (только уровень уверенности)
-AI_DIR_SOURCE = "EXAM"     # 19.12: "CENTER" — направление всегда даёт центр; "EXAM" — только после экзамена
+ALWAYS_DIRECTION = True     # False — как раньше: отсеянный FORCED показывается как «входа нет»
+AI_DIR_LIVE = True          # False — центр не заменяет FORCED никогда (только уровень уверенности)
+AI_DIR_SOURCE = "CENTER"     # 19.12: "CENTER" — направление всегда даёт центр; "EXAM" — только после экзамена
 REASON_TRANSLATE_RU["AI_DIRECTION"] = "Направление AI-центра: на экзамене он угадывал чаще, чем FORCED"
 REASON_TRANSLATE_RU["AI_DIRECTION_NOEXAM"] = "Направление AI-центра (экзамен против FORCED ещё не сдан)"
 
