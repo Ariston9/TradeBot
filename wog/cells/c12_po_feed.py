@@ -11,7 +11,7 @@ from BinaryOptionsToolsV2.pocketoption import PocketOptionAsync
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 
 # ---------------------------- НАСТРОЙКИ -------------------------------
-PO_REAL          = False   # анализировать реальные пары из вашего списка
+PO_REAL          = True   # анализировать реальные пары из вашего списка
 PO_OTC           = "ALL"   # "ALL" — все валютные OTC-пары брокера, "SAME" — OTC-версии ваших пар, "OFF" — без OTC
 PO_OTC_EXCLUDE   = {"SYPUSD_otc", "XAGUSD_otc", "XNGUSD_otc", "XPDUSD_otc", "XPTUSD_otc"}   # OTC-активы, которых нет в аккаунте
 PO_MIN_PAYOUT    = 70       # пары с выплатой ниже, %, не анализируются. Безубыточность = 100 / (100 + выплата)
@@ -30,7 +30,7 @@ PO_LIVE_MAX_AGE  = 10       # живая цена из потока считае
 PO_S5_ENTRY      = True     # вход по S5: сигнал выдаётся в момент точки входа на 5-секундных свечах
 PO_S5_PULLBACK_ATR = 0.2    # нужный откат против сигнала от закрытия сигнальной свечи, в долях ATR M1
 PO_S5_CONFIRM    = True     # True — после отката ждать S5-свечу в сторону сигнала; False — вход сразу на откате
-PO_S5_WAIT_SEC   = 7        # сколько секунд ждать точку входа; не дождались — сигнал по текущей цене в конце ожидания
+PO_S5_WAIT_SEC   = 8       # сколько секунд ждать точку входа; не дождались — сигнал по текущей цене в конце ожидания
 
 if "_PO_REAL_PAIRS" not in globals() or not any(str(p).endswith(" OTC") for p in EVERY_CANDLE_PAIRS):
     _PO_REAL_PAIRS = [p for p in EVERY_CANDLE_PAIRS if not p.endswith(" OTC")]   # ваш список реальных пар (из ячейки v7.2)
