@@ -720,14 +720,16 @@ def _ai_research_state():
 def _ai_research_run(what="research"):
     """what="research" — исследование (+ обучение центра решений, если AI_CENTER); "center" — только обучение центра."""
     global AI
-    if what == "center" and not AI_CENTER:
+    if what in ("center", "methods") and not AI_CENTER:
         print("Центр решений выключен (AI_CENTER = False).")
         return
     code = ("import sys, gc, wog.ai_fix as f; f.apply(split_markets=%r, research_days=%r, mtf_quant=%r, center=%r, sideways_fix=%r); "
             % (AI_SPLIT_MARKETS, AI_RESEARCH_DAYS, AI_MTF_QUANT, AI_CENTER, AI_SIDEWAYS_FIX))      # 13.12: с теми же исправлениями, что и бот
     if what == "research":
         code += "from wog_ai import research as r; r.research_cycle(sys.argv[1], sys.argv[2]); gc.collect(); "
-    if AI_CENTER:
+    if what == "methods":                                        # 22.12: оценка методов — только отчёт, модель центра не меняется
+        code += "import wog.method_intel as m; m.run(sys.argv[1], sys.argv[2])"
+    elif AI_CENTER:
         code += ("import wog.ai_center as c; c.FORCED_H = %d; c.train_from_archive(sys.argv[1], sys.argv[2])"
                  % int(globals().get("FORCED_EXPIRY_MIN", 2)))           # 17.12: фильтр FORCED — на экспирации FORCED
     cmd = [sys.executable, "-c", code, os.path.join(_PO_DIR, "candles"), AI_DIR]
@@ -743,6 +745,8 @@ def _ai_research_run(what="research"):
         p.wait()
         if p.returncode == 0 and what == "center":
             print("🧠 Центр решений обучен. Отчёт: print(ai_center_report())")
+        elif p.returncode == 0 and what == "methods":
+            print("🔬 Оценка методов готова. Отчёт: print(ai_methods_report())")
         elif p.returncode == 0:
             AI = _ai_make()                                  # новые правила и фильтры — сразу в работу
             st = _ai_research_state()
@@ -795,6 +799,24 @@ def ai_center_train(wait=False):
     print("🧠 Обучение центра решений запущено в отдельном процессе. Отчёт потом: print(ai_center_report())")
     if wait:
         th.join()
+
+
+def ai_methods_train(wait=False):
+    """22.12: оценить каждый метод центра отдельно (в отдельном процессе; на сигналы не влияет)."""
+    if _AI_RS["running"]:
+        print("Уже идёт исследование или обучение.")
+        return
+    th = threading.Thread(target=_ai_research_run, args=("methods",), daemon=True)
+    th.start()
+    print("🔬 Оценка методов запущена в отдельном процессе. Отчёт потом: print(ai_methods_report())")
+    if wait:
+        th.join()
+
+
+def ai_methods_report():
+    d = os.path.join(AI_DIR, "research")
+    fs = sorted(f for f in (os.listdir(d) if os.path.isdir(d) else []) if f.startswith("method_report_"))
+    return open(os.path.join(d, fs[-1]), encoding="utf-8").read() if fs else "Оценки методов ещё не было: ai_methods_train()"
 
 
 def ai_research_report():
