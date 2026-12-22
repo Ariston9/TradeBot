@@ -159,7 +159,7 @@ def build_dataset(log, candles_dir, asset_of, min_date=MIN_DATE, log_fn=print):
         path = os.path.join(candles_dir, f"{asset_of(pair)}_60.csv")
         if os.path.exists(path):
             try:
-                a = pd.read_csv(path, parse_dates=["datetime"]).drop_duplicates("datetime").set_index("datetime").sort_index()
+                a = pd.read_csv(path, parse_dates=["datetime"], date_format="ISO8601").drop_duplicates("datetime").set_index("datetime").sort_index()
                 a.index = pd.DatetimeIndex(a.index).tz_localize(None) if a.index.tz is None else a.index.tz_convert(None)
                 lo, hi = g.t.min().tz_convert(None) - pd.Timedelta(days=3), g.t.max().tz_convert(None)
                 a = a[(a.index >= lo) & (a.index <= hi)][["open", "high", "low", "close"]].astype(float)

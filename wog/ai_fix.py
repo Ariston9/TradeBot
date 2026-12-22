@@ -155,7 +155,7 @@ def rulebook_from_archive(candles_dir, discovered=None, min_rows=1500, log=print
     rules = build_rules(dict(RULES), discovered or {})
     frames, n_all, n_gap = [], 0, 0
     for f in sorted(glob.glob(os.path.join(candles_dir, "*_60.csv"))):
-        c = pd.read_csv(f, parse_dates=["datetime"]).drop_duplicates("datetime", keep="last").set_index("datetime").sort_index()
+        c = pd.read_csv(f, parse_dates=["datetime"], date_format="ISO8601").drop_duplicates("datetime", keep="last").set_index("datetime").sort_index()
         c = c[["open", "high", "low", "close"]].astype(float)
         if len(c) < min_rows:
             continue

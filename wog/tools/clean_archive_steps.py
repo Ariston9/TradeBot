@@ -21,7 +21,7 @@ for path in sorted(glob.glob(os.path.join(CANDLES, "*_60.csv"))):
         continue
     asset = os.path.basename(path).replace("_60.csv", "")
     with _lock:                                               # пока файл правится, бот его не дописывает
-        df = pd.read_csv(path, index_col="datetime", parse_dates=["datetime"])
+        df = pd.read_csv(path, index_col="datetime", parse_dates=["datetime"], date_format="ISO8601")
         df = df[~df.index.duplicated(keep="last")].sort_index()
         cons = df.index.to_series().diff() == pd.Timedelta(minutes=1)          # соседние минуты без перерыва
         med = (df["high"] - df["low"]).rolling(30, min_periods=5).median()

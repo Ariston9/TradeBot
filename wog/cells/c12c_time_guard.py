@@ -181,7 +181,8 @@ def _pog_write(asset, new):
             return 0
         p = po._arch_path(asset)
         if old is None or old.empty or new.index.min() > old.index.max():
-            new.to_csv(p, mode="a", header=not os.path.exists(p), index_label="datetime")
+            new.to_csv(p, mode="a", header=not os.path.exists(p), index_label="datetime",
+                      date_format="%Y-%m-%d %H:%M:%S")   # 22.12: иначе свеча 00:00 пишется без времени
             merged = new if old is None or old.empty else pd.concat([old, new])
             po.frows[asset] = po.frows.get(asset, 0) + len(new)
             if po.frows[asset] > PO_ARCHIVE_ROWS * 1.1:                       # как в c12: раз в ~7 суток файл без старых свечей

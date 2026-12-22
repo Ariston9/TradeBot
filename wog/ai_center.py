@@ -531,7 +531,7 @@ def build_center_data(candles_dir, log=print, min_rows=None):
     frames = []
     min_rows = CENTER_MIN_ROWS if min_rows is None else min_rows
     for f in sorted(glob.glob(os.path.join(candles_dir, "*_60.csv"))):
-        c = pd.read_csv(f, parse_dates=["datetime"]).drop_duplicates("datetime", keep="last").set_index("datetime").sort_index()
+        c = pd.read_csv(f, parse_dates=["datetime"], date_format="ISO8601").drop_duplicates("datetime", keep="last").set_index("datetime").sort_index()
         c = c[["open", "high", "low", "close"]].astype(float)
         if len(c) < min_rows:
             continue

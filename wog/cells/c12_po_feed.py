@@ -268,7 +268,7 @@ class _POFeed:
             if asset not in self.arch:
                 p = self._arch_path(asset)
                 try:
-                    df = pd.read_csv(p, index_col="datetime", parse_dates=["datetime"]) if os.path.exists(p) else None
+                    df = pd.read_csv(p, index_col="datetime", parse_dates=["datetime"], date_format="ISO8601") if os.path.exists(p) else None
                     if df is not None and len(df) > PO_ARCHIVE_ROWS:
                         df = df.tail(PO_ARCHIVE_ROWS)
                         df.to_csv(p, index_label="datetime")            # обрезаем файл до предела
@@ -288,7 +288,8 @@ class _POFeed:
             if new.empty:
                 return 0
             p = self._arch_path(asset)
-            new.to_csv(p, mode="a", header=not os.path.exists(p), index_label="datetime")
+            new.to_csv(p, mode="a", header=not os.path.exists(p), index_label="datetime",
+                      date_format="%Y-%m-%d %H:%M:%S")   # 22.12: иначе свеча 00:00 пишется без времени
             self.arch[asset] = (new if old is None else pd.concat([old, new])).tail(PO_ARCHIVE_ROWS)
             self.frows[asset] = self.frows.get(asset, 0) + len(new)
             if self.frows[asset] > PO_ARCHIVE_ROWS * 1.1:           # раз в ~7 суток переписываем файл без старых свечей
