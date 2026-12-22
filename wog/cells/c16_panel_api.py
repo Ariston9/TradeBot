@@ -113,15 +113,21 @@ def _pair_arg(request):
 
 
 def _panel_outcome(df):
-    """Итог по живой цене (result_live); если колонки нет — пусто."""
+    """Итог сделки — то же правило, что у «Статистики» в Telegram (_outcome, c04): вход S5 (цена из сигнала) → result_live.
+    22.12: раньше панель брала только result_live, и у части сделок итог не совпадал с Telegram. Нет цены — NO_LIVE."""
+    out = _outcome(df).astype("string")
     if "result_live" in df.columns:
-        return df["result_live"].astype("string").fillna("")
-    return pd.Series("", index=df.index, dtype="string")
+        out = out.where(out != "", df["result_live"].astype("string").fillna(""))
+    return out
 
 
-def _shadow_or_off(setup):
-    s = setup.astype(str)
-    return s.str.endswith("_OFF") | s.str.match(r"^FORCED_\d+M$")
+_shadow_or_off = _shadow_setup                                 # 22.12: одно определение shadow на проект (c04)
+
+
+def _be_mix(pairs):
+    """Безубыток группы, %: OTC и реальные пары — каждая со своим, по числу сделок."""
+    otc = pairs.astype(str).str.endswith(" OTC").mean() if len(pairs) else 0.0
+    return round((BREAKEVEN["OTC"] * otc + BREAKEVEN["REAL"] * (1 - otc)) * 100, 1)
 
 
 # ---------------------------- обработчики -----------------------------
@@ -139,7 +145,7 @@ async def _h_pairs(request):
 
 _PANEL_CACHE = {}
 
-# ---- Статистика похожих сигналов (только по живой цене, result_live) -------------------------------
+# ---- Статистика похожих сигналов (по живой цене: вход S5 → result_live) -------------------------------
 # Точность    — % побед у сигналов того же сетапа, рынка (OTC/реальный) и экспирации, последние TRACK_LAST сделок.
 # Уверенность — нижняя граница точности (95%, Уилсон): ниже неё точность группы почти наверняка не опустится.
 # Стабильность — % последних TRACK_DAYS дней (с ≥ TRACK_DAY_MIN сделками), где точность была выше безубыточности.
@@ -284,15 +290,20 @@ async def _h_feed(request):
     for i, r in df.iterrows():
         live_in = val(r, "entry_live") is not None
         live_out = val(r, "price_live_at_expiry") is not None
+        wait = _S5_PENDING.get(_row_key(r))                    # 22.12: вход S5 есть, итога ещё нет
+        s5 = wait is not None or val(r, "s5_result") in ("WIN", "LOSE", "DRAW")
+        if s5:                                                 # цены и время — того же входа, по которому считается итог
+            e_px, e_t = wait if wait is not None else (val(r, "s5_entry"), val(r, "s5_entry_utc"))
+            x_px, x_t = (None, None) if wait is not None else (val(r, "s5_price_at_expiry"), val(r, "s5_exit_utc"))
         rows.append({"time": r.get("timestamp_utc"), "pair": r.get("pair"), "dir": r.get("direction"),
                      "expiry": r.get("expiry_min"), "prob": r.get("probability"), "setup": r.get("setup"),
-                     "entry": val(r, "entry_live") if live_in else val(r, "entry_price"),
-                     "entry_time": val(r, "entry_live_utc") if live_in else r.get("timestamp_utc"),
-                     "entry_src": "live" if live_in else "candle",
-                     "exit": val(r, "price_live_at_expiry") if live_out else val(r, "price_at_expiry"),
-                     "exit_time": val(r, "exit_live_utc") if live_out else None,
-                     "exit_src": "live" if live_out else ("candle" if val(r, "price_at_expiry") is not None else None),
-                     "result": out.loc[i] or ("PENDING" if not r.get("evaluated") else ""),
+                     "entry": e_px if s5 else val(r, "entry_live") if live_in else val(r, "entry_price"),
+                     "entry_time": e_t if s5 else val(r, "entry_live_utc") if live_in else r.get("timestamp_utc"),
+                     "entry_src": "s5" if s5 else "live" if live_in else "candle",
+                     "exit": x_px if s5 else val(r, "price_live_at_expiry") if live_out else val(r, "price_at_expiry"),
+                     "exit_time": x_t if s5 else val(r, "exit_live_utc") if live_out else None,
+                     "exit_src": "live" if s5 or live_out else ("candle" if val(r, "price_at_expiry") is not None else None),
+                     "result": "PENDING" if wait is not None else out.loc[i] or ("PENDING" if not r.get("evaluated") else ""),
                      "result_candle": val(r, "result"),
                      "reasons_ru": _panel_reasons(val(r, "reasons"))})
     return _ok({"rows": rows})
@@ -303,7 +314,7 @@ def _stats_rows(d, col):
     for key, g in d.groupby(col):
         w, n = int((g["_o"] == "WIN").sum()), int(g["_o"].isin(["WIN", "LOSE"]).sum())
         lo, hi = _ci(w, n) if n else (0, 0)
-        rows.append({"name": str(key), "n": n, "wins": w, "winrate": round(w / n * 100, 1) if n else None,
+        rows.append({"name": str(key), "n": n, "wins": w, "be": _be_mix(g.loc[g["_o"].isin(["WIN", "LOSE"]), "pair"]), "winrate": round(w / n * 100, 1) if n else None,
                      "ci_low": round(lo, 1), "ci_high": round(hi, 1),
                      "draws": int((g["_o"] == "DRAW").sum())})
     return sorted(rows, key=lambda r: -r["n"])

@@ -70,6 +70,29 @@ def _row_key(r):
             str(int(r["expiry_min"])), str(r.get("setup", "")))
 
 
+def _live_tally_lines():
+    """22.12: итоги, завершившиеся с прошлого вывода: сигналы бота и shadow — отдельными строками.
+    Итог — из журнала по общему правилу _outcome (вход S5 → живая цена); пока вход S5 не досчитан, запись ждёт."""
+    done, wait = globals().get("_LIVE_DONE", []), globals().get("_S5_PENDING", {})
+    keys = {k for k in list(done) if k not in wait}
+    if not keys:
+        return []
+    with CSV_LOCK:                                       # журнал читаем после снимка ключей: их итоги уже записаны
+        d = _read_log().tail(3000)
+    d = d[[_row_key(r) in keys for _, r in d.iterrows()]]
+    for k in keys:
+        while k in done:
+            done.remove(k)
+    out, sh = _outcome(d), _shadow_setup(d["setup"])
+    lines = []
+    for name, o in (("✅ Сигналы", out[~sh]), ("👻 Shadow (не сделки)", out[sh])):
+        if len(o):
+            n = o.value_counts()
+            lines.append(f"{name}, оценено live: {len(o)} (WIN: {n.get('WIN', 0)}, LOSE: {n.get('LOSE', 0)}, "
+                         f"ничья: {n.get('DRAW', 0)}" + (f", нет цены: {n['']}" if n.get("", 0) else "") + ")")
+    return lines
+
+
 def evaluate_pending_signals():
     with CSV_LOCK:
         df = _read_log()
@@ -84,7 +107,7 @@ def evaluate_pending_signals():
             continue
         pending.append(i)
     if not pending:
-        print("ℹ️ Новых завершённых сигналов нет.")
+        print("\n".join(_live_tally_lines()) or "ℹ️ Новых завершённых сигналов нет.")
         return
     for i in pending:
         row = df.loc[i]
@@ -109,11 +132,8 @@ def evaluate_pending_signals():
                     cur.at[j, "price_at_expiry"] = pa
                 w += r == "WIN"; l += r == "LOSE"; dr += r == "DRAW"
         cur.to_csv(LOG_FILE, index=False)
-    lt = globals().get("_LIVE_TALLY", {})
-    if lt:
-        print(f"✅ Оценено live: {sum(lt.values())} (WIN: {lt.get('WIN', 0)}, LOSE: {lt.get('LOSE', 0)}, "
-              f"ничья: {lt.get('DRAW', 0)}" + (f", нет цены: {lt['NO_LIVE']}" if lt.get("NO_LIVE") else "") + ")")
-        lt.clear()
+    for line in _live_tally_lines():
+        print(line)
 
 
 # 13.12: свой пул потоков для анализа пар. Общий пул asyncio в Colab — всего 6 потоков на всё
@@ -196,7 +216,7 @@ def stats_by_setup(min_n=1):
         if len(g):
             w = int((g["result"] == "WIN").sum()); lo, hi = _ci(w, len(g))
             lines.append(f"{title:<16} сделок: {len(g):>4}  винрейт: {w / len(g) * 100:5.1f}%  (ДИ {lo:.0f}–{hi:.0f}%)")
-    lines.append(f"Ничьих (не входят в винрейт): {int((df['result'] == 'DRAW').sum())}")
+    lines.append(f"Ничьих (не входят в винрейт): {int(((df['result'] == 'DRAW') & ~_shadow_setup(df['setup'])).sum())}")
     lines.append("ДИ — 95% доверительный интервал. На малых n он огромный: ориентируйтесь на нижнюю границу.")
     return "\n".join(lines)
 

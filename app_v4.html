@@ -158,7 +158,7 @@
         <button data-d="30">30 дней</button><button data-d="0">Всё</button>
       </div>
       <div id="stats"><div class="muted small">Загрузка…</div></div>
-      <div class="muted small" style="margin-top:8px">Жёлтая черта — безубыточность 54,1% при выплате 85%.
+      <div class="muted small" style="margin-top:8px">Жёлтая черта — безубыточность: реальные пары 54,1%, OTC 52,1%, для смешанных групп — по доле сделок.
         Меньше 100 сделок — слишком мало, чтобы судить.</div>
     </div>
   </section>
@@ -505,6 +505,7 @@ async function loadFeed() {
 let statDays = 7;
 function statRow(r, be) {
   if (!r || !r.n) return "";
+  be = r.be ?? be;                                          // безубыток своей группы: OTC и реальные пары различаются
   const good = r.ci_low > be, bad = r.ci_high < be;
   const col = good ? "var(--green)" : bad ? "var(--red)" : "var(--text2)";
   return `<div class="srow"><div class="top"><span>${esc(r.name)}</span>

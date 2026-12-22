@@ -718,7 +718,8 @@ def _po_live_price(pair):
         return None, None
     return float(st[2]["close"]), datetime.fromtimestamp(st[0], timezone.utc)
 
-_LIVE_TALLY = {}     # живые результаты, завершившиеся с прошлого вывода «Оценено»
+_LIVE_DONE = []      # 22.12: ключи завершившихся записей с прошлого вывода «Оценено»; итог берётся из журнала (_outcome)
+_S5_PENDING = {}     # 22.12: ключ → (цена, время) входа S5, итога которого ещё нет: результат сделки пока не окончательный
 
 def _po_track_live(pair, direction, expiry_min, setup, bar_close, entry, entry_ts):
     """Через expiry_min минут после живого входа берёт живую цену и пишет result_live в signals_v7.csv.
@@ -752,7 +753,7 @@ def _po_track_live(pair, direction, expiry_min, setup, bar_close, entry, entry_t
                 cur.to_csv(LOG_FILE, index=False)
         except Exception as e:
             print("⚠️ result_live:", e)
-        _LIVE_TALLY[res] = _LIVE_TALLY.get(res, 0) + 1
+        _LIVE_DONE.append(key)
 
     t = threading.Timer(max(0.0, (exit_at - datetime.now(timezone.utc)).total_seconds()), _done)
     t.daemon = True
@@ -821,12 +822,15 @@ def _po_track_s5(res, entry, entry_ts, kind):
     if res["pair"] in PAIR_MAP:
         PO.last_use[PAIR_MAP[res["pair"]][0]] = max(PO.last_use.get(PAIR_MAP[res["pair"]][0], 0), exit_at.timestamp() + 5)
 
+    _S5_PENDING[key] = (entry, entry_ts)
+
     def _done():
         px, ts = _po_live_price(res["pair"])
         out = ("NO_LIVE" if px is None else "DRAW" if abs(px - entry) < 1e-12
                else "WIN" if (px > entry) == (res["dir"] == "BUY") else "LOSE")
         _po_set_cols(key, {"s5_type": kind, "s5_entry": entry, "s5_entry_utc": entry_ts.isoformat(), "s5_price_at_expiry": px,
                            "s5_exit_utc": ts.isoformat() if ts else None, "s5_result": out})
+        _S5_PENDING.pop(key, None)
 
     t = threading.Timer(max(0.0, (exit_at - datetime.now(timezone.utc)).total_seconds()), _done)
     t.daemon = True

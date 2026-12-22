@@ -238,13 +238,16 @@ evaluate_pending_signals = _learning_engine_evaluate_pending_signals
 
 def _memory_dataset():
     with _MEMORY_LOCK, _memory_connect() as con:
-        rows = con.execute("""SELECT timestamp_utc, features_json, direction, outcome, expiry_min
+        rows = con.execute("""SELECT timestamp_utc, features_json, direction, outcome, expiry_min, setup
             FROM market_memory WHERE outcome IN ('WIN','LOSE')
             ORDER BY timestamp_utc ASC""").fetchall()
     if not rows:
         return pd.DataFrame()
     out = []
-    for ts, raw, direction, outcome, expiry in rows:
+    shadow = _shadow_setup(pd.Series([r[5] for r in rows], dtype=object))   # 22.12: на shadow (не сделки) не учимся
+    for (ts, raw, direction, outcome, expiry, _), sh in zip(rows, shadow):
+        if sh:
+            continue
         try:
             features = json.loads(raw)
             if not all(name in features for name in FEATURE_NAMES):
@@ -270,7 +273,9 @@ def learning_engine_train(force=False, verbose=True):
         if verbose:
             print(f"🧠 Learning Engine: {n}/{LEARNING_MIN_SAMPLES} размеченных ситуаций. Пока накапливаем опыт.")
         return {"status": "insufficient_data", "samples": n}
-    if not force and n - int(_LEARNING_STATE.get("last_train_count", 0)) < LEARNING_RETRAIN_EVERY:
+    last = int(_LEARNING_STATE.get("last_train_count", 0))
+    # 22.12: last > n — счётчик прежней модели, обученной вместе с shadow: иначе переобучения не было бы, пока n его не догонит
+    if not force and last <= n and n - last < LEARNING_RETRAIN_EVERY:
         return {"status": "not_due", "samples": n}
 
     from sklearn.ensemble import HistGradientBoostingClassifier
@@ -382,20 +387,22 @@ def learning_engine_predict(features, direction, expiry=1):
 
 
 def _memory_csv_stats():
-    """Статистика всей истории CSV, в том числе старых записей без признаков."""
+    """Статистика сигналов всей истории CSV, в том числе старых записей без признаков. Shadow — только счётчиком."""
     try:
         with CSV_LOCK:
             df = _with_outcome(_read_log())
         if df.empty or "result" not in df.columns:
-            return {"total": len(df), "evaluated": 0, "wins": 0, "losses": 0, "winrate": None}
+            return {"total": len(df), "shadow": 0, "evaluated": 0, "wins": 0, "losses": 0, "winrate": None}
+        sh = _shadow_setup(df["setup"]) if "setup" in df.columns else pd.Series(False, index=df.index)
+        df = df[~sh]                                                      # 22.12: shadow — не сделки
         result = df["result"].astype(str).str.upper().str.strip()
         wins, losses = int((result == "WIN").sum()), int((result == "LOSE").sum())
         done = wins + losses
-        return {"total": len(df), "evaluated": done, "wins": wins, "losses": losses,
+        return {"total": len(df), "shadow": int(sh.sum()), "evaluated": done, "wins": wins, "losses": losses,
                 "winrate": wins / done if done else None}
     except Exception as e:
         print("⚠️ CSV stats error:", e)
-        return {"total": 0, "evaluated": 0, "wins": 0, "losses": 0, "winrate": None}
+        return {"total": 0, "shadow": 0, "evaluated": 0, "wins": 0, "losses": 0, "winrate": None}
 
 
 def market_memory_import_csv(verbose=True):
@@ -447,25 +454,27 @@ def market_memory_stats():
     try:
         with _MEMORY_LOCK, _memory_connect() as con:
             total = con.execute("SELECT COUNT(*) FROM market_memory").fetchone()[0]
-            done = con.execute("SELECT COUNT(*) FROM market_memory WHERE outcome IN ('WIN','LOSE')").fetchone()[0]
-            wins = con.execute("SELECT COUNT(*) FROM market_memory WHERE outcome='WIN'").fetchone()[0]
+            marks = pd.DataFrame(con.execute("SELECT setup, outcome FROM market_memory WHERE outcome IN ('WIN','LOSE')").fetchall(),
+                                 columns=["setup", "outcome"])
             by_setup = con.execute("""SELECT COALESCE(setup,'(без сетапа)'), COUNT(*),
                 ROUND(100.0*SUM(CASE WHEN outcome='WIN' THEN 1 ELSE 0 END)/COUNT(*),1)
                 FROM market_memory WHERE outcome IN ('WIN','LOSE')
                 GROUP BY setup ORDER BY COUNT(*) DESC""").fetchall()
+        sh = _shadow_setup(marks["setup"])                                # 22.12: общий винрейт — без shadow
+        done, wins, sh_done = int((~sh).sum()), int((marks["outcome"][~sh] == "WIN").sum()), int(sh.sum())
     except Exception as e:
         print("⚠️ Market Memory stats error:", e)
         return {"csv": csv_stats, "error": str(e)}
 
     print("\n===== SIGNAL CSV (вся история) =====")
-    print(f"Всего строк: {csv_stats['total']} | WIN: {csv_stats['wins']} | LOSE: {csv_stats['losses']}")
+    print(f"Сигналов: {csv_stats['total']} (shadow отдельно: {csv_stats['shadow']}) | WIN: {csv_stats['wins']} | LOSE: {csv_stats['losses']}")
     if csv_stats["winrate"] is not None:
         print(f"CSV win rate: {csv_stats['winrate']:.2%}")
     print("\n===== MARKET MEMORY (полные признаки) =====")
-    print(f"Сохранено ситуаций: {total} | размечено WIN/LOSE: {done}")
+    print(f"Сохранено ситуаций: {total} | размечено WIN/LOSE: сигналов {done}, shadow {sh_done}")
     if done:
-        print(f"Win rate памяти: {wins / done:.2%}")
-    print("По сетапам (setup, count, winrate %):")
+        print(f"Win rate памяти (без shadow): {wins / done:.2%}")
+    print("По сетапам (setup, count, winrate %; *_OFF — shadow):")
     for row in by_setup:
         print(" ", row)
     print("Learning model:", (_LEARNING_STATE.get("report") or "ещё не обучена"))
