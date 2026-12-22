@@ -72,6 +72,12 @@ def _lab_collect():
     except Exception as e:
         print("⚠️ Лаборатория: журнал AI не прочитан:", e)
         jr = []
+    if not _LAB.get("dates_ok"):                          # 22.12: один раз за запуск — даты без времени в архиве
+        try:
+            _pog_fix_dates()
+            _LAB["dates_ok"] = True
+        except Exception as e:
+            print("⚠️ Лаборатория: даты архива не исправлены:", e)
     dq = _lab.data_quality(LAB_CANDLES)
     return sig, jr, dq
 

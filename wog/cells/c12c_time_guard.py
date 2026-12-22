@@ -22,7 +22,7 @@
 #   print(po_time_guard_status())   # сдвиг, проверен ли, сколько свечей исправлено/записано по парам
 #   po_archive_reset()              # испорченный архив → папка candles_bad_<дата>, сбор начинается заново
 # ======================================================================
-import os, json, time, threading, collections, shutil
+import glob, os, re, json, time, threading, collections, shutil
 import numpy as np
 import pandas as pd
 
@@ -198,6 +198,26 @@ def _pog_write(asset, new):
         po.arch[asset] = merged.tail(PO_ARCHIVE_ROWS)
         _POG["n_arch"][asset] += len(new)
         return len(new)
+
+
+def _pog_fix_dates():
+    """22.12: старые записи «2026-12-20,…» (свеча 00:00 без времени) → «2026-12-20 00:00:00,…», иначе pandas читает все даты
+    файла как текст и пакет wog_ai на Диске (лаборатория, исследование) падает. Цены не меняются. Возвращает исправленные активы."""
+    bad, fixed = re.compile(rb"(?m)^(\d{4}-\d\d-\d\d),"), []
+    for p in sorted(glob.glob(os.path.join(_PO_DIR, "candles", "*_60.csv"))):
+        with open(p, "rb") as f:
+            if not bad.search(f.read()):
+                continue
+        with PO.alock:                                                       # пока файл правится, бот его не дописывает
+            with open(p, "rb") as f:
+                new = bad.sub(rb"\1 00:00:00,", f.read())
+            with open(p + ".tmp", "wb") as f:
+                f.write(new)
+            os.replace(p + ".tmp", p)
+        fixed.append(os.path.basename(p)[:-7])
+    if fixed:
+        print(f"🛠 Архив: дописано время 00:00 в {len(fixed)} файлах: {', '.join(fixed)}")
+    return fixed
 
 
 def _pog_archive(self, asset, rows):
