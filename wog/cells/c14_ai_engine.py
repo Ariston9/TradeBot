@@ -720,7 +720,7 @@ def _ai_research_state():
 def _ai_research_run(what="research"):
     """what="research" — исследование (+ обучение центра решений, если AI_CENTER); "center" — только обучение центра."""
     global AI
-    if what in ("center", "methods", "impulse", "features") and not AI_CENTER:
+    if what in ("center", "methods", "impulse", "features", "quant") and not AI_CENTER:
         print("Центр решений выключен (AI_CENTER = False).")
         return
     code = ("import sys, gc, wog.ai_fix as f; f.apply(split_markets=%r, research_days=%r, mtf_quant=%r, center=%r, sideways_fix=%r); "
@@ -733,6 +733,8 @@ def _ai_research_run(what="research"):
         code += "import wog.impulse_exam as m; m.run(sys.argv[1], sys.argv[2])"
     elif what == "features":                                     # 22.12: экзамен числовых признаков — только отчёт
         code += "import wog.cont_exam as m; m.run(sys.argv[1], sys.argv[2])"
+    elif what == "quant":                                        # 23.12: условные вероятности сочетаний — только отчёт
+        code += "import wog.quant_prob as m; m.run(sys.argv[1], sys.argv[2])"
     elif AI_CENTER:
         code += ("import wog.ai_center as c; c.FORCED_H = %d; c.train_from_archive(sys.argv[1], sys.argv[2])"
                  % int(globals().get("FORCED_EXPIRY_MIN", 2)))           # 17.12: фильтр FORCED — на экспирации FORCED
@@ -755,6 +757,8 @@ def _ai_research_run(what="research"):
             print("🔬 Экзамен правила готов. Отчёт: print(ai_impulse_report())")
         elif p.returncode == 0 and what == "features":
             print("🔬 Экзамен признаков готов. Отчёт: print(ai_features_report())")
+        elif p.returncode == 0 and what == "quant":
+            print("🔬 Quant готов. Отчёт: print(ai_quant_report())")
         elif p.returncode == 0:
             AI = _ai_make()                                  # новые правила и фильтры — сразу в работу
             st = _ai_research_state()
@@ -861,6 +865,22 @@ def ai_features_exam(wait=False):
 
 def ai_features_report():
     return _ai_last_report("features_report_", "Экзамена признаков ещё не было: ai_features_exam()")
+
+
+def ai_quant_exam(wait=False):
+    """23.12: как часто выигрывали сочетания методов и держится ли это на новых данных; на сигналы не влияет."""
+    if _AI_RS["running"]:
+        print("Уже идёт исследование или обучение.")
+        return
+    th = threading.Thread(target=_ai_research_run, args=("quant",), daemon=True)
+    th.start()
+    print("🔬 Quant запущен в отдельном процессе. Отчёт потом: print(ai_quant_report())")
+    if wait:
+        th.join()
+
+
+def ai_quant_report():
+    return _ai_last_report("quant_report_", "Расчёта Quant ещё не было: ai_quant_exam()")
 
 
 def ai_research_report():
