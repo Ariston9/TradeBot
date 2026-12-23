@@ -23,8 +23,6 @@ from datetime import datetime, timezone
 QUANT_GUARD      = True
 QUANT_FORCE_SAVE = False
 QG_MIN_TEST      = 2000      # минимум свечей в честном экзамене
-QG_MIN_Z         = 2.0       # (до 15.12) не используется
-QG_P             = 0.10      # (до 15.12) не используется
 QG_TOL           = 0.005     # претендент может быть хуже прежней не больше чем на 0,5 п.п.
 _QG_LOG = os.path.join(os.path.dirname(LOG_FILE), "quant_guard_log.csv")
 _QG_COLS = ["time_utc", "market", "horizon", "decision", "model", "test_acc", "n", "new_acc", "old_acc", "new_z", "b", "c", "p", "why"]

@@ -778,7 +778,7 @@ def _ai_research_run(what="research"):
     elif AI_CENTER:
         code += ("import wog.ai_center as c; c.FORCED_H = %d; c.train_from_archive(sys.argv[1], sys.argv[2])"
                  % int(globals().get("FORCED_EXPIRY_MIN", 2)))           # 17.12: фильтр FORCED — на экспирации FORCED
-    cmd = [sys.executable, "-c", code, os.path.join(_PO_DIR, "candles"), AI_DIR]
+    cmd = [sys.executable, "-u", "-c", code, os.path.join(_PO_DIR, "candles"), AI_DIR]
     repo = os.path.dirname(os.path.dirname(os.path.abspath(_aifix.__file__)))
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([AI_DIR, repo, os.environ.get("PYTHONPATH", "")]))
     _AI_RS.update(running=True, log=[])
@@ -976,39 +976,49 @@ def ai_research_rollback():
         print("Предыдущей версии нет.")
 
 
-def _ai_research_scheduler():
+def _ai_research_tick():
+    """Один проход планировщика: что пора переобучить — обучить."""
+    try:
+        if AI_CENTER and AI_CENTER_AUTO_TRAIN and not _AI_RS["running"]:
+            why = _center_stale()
+            if why:
+                print(f"🧠 Центр решений: переобучение — {why}")
+                _ai_research_run("center")              # нет модели / сменился список перевёрнутых методов / пора
+        if AI_CENTER and AI_SIGNAL_MODELS_HOURS and not _AI_RS["running"]:
+            _signal_models()                            # 23.12: модели показателей сигнала; после ошибки — не раньше чем через срок
+            if time.time() - max(_SGM["tried"], _SGM["mtime"] or 0) > AI_SIGNAL_MODELS_HOURS * 3600:
+                _SGM["tried"] = time.time()
+                _ai_research_run("signal")
+        if (SIGNAL_RULES and SIGNAL_RULES_EVERY_HOURS and not _SR["running"]
+                and time.time() - max(_SR["last"], _SR["mtime"] or 0) > SIGNAL_RULES_EVERY_HOURS * 3600):
+            _sr_model()
+            if time.time() - max(_SR["last"], _SR["mtime"] or 0) > SIGNAL_RULES_EVERY_HOURS * 3600:
+                ai_signal_rules_train()                 # 18.12: правила по журналу — раз в сутки, в фоне
+        if AI_ENGINE_RULES and AI_RESEARCH_AUTO and not _AI_RS["running"]:
+            last = _ai_research_state().get("last_run")
+            age = (pd.Timestamp.now(tz="UTC") - pd.Timestamp(last)).days if last else 10 ** 6
+            h = pd.Timestamp.now(tz="UTC").hour
+            if age >= AI_RESEARCH_EVERY_DAYS and AI_RESEARCH_HOURS_UTC[0] <= h < AI_RESEARCH_HOURS_UTC[1]:
+                _ai_research_run()
+    except Exception as e:
+        print("⚠️ Планировщик исследований:", e)
+
+
+def _ai_research_scheduler(gen):
+    """Раз в 30 минут — один проход. 23.12: после повторного запуска ячеек без перезапуска сеанса старый поток останавливается,
+    а новый работает по свежему коду (раньше оставался поток с прежним кодом: новые задачи планировщика не запускались)."""
+    pause = 60
     while True:
-        time.sleep(60)
-        try:
-            if AI_CENTER and AI_CENTER_AUTO_TRAIN and not _AI_RS["running"]:
-                why = _center_stale()
-                if why:
-                    print(f"🧠 Центр решений: переобучение — {why}")
-                    _ai_research_run("center")              # нет модели / сменился список перевёрнутых методов / пора
-            if AI_CENTER and AI_SIGNAL_MODELS_HOURS and not _AI_RS["running"]:
-                _signal_models()                            # 23.12: модели показателей сигнала; после ошибки — не раньше чем через срок
-                if time.time() - max(_SGM["tried"], _SGM["mtime"] or 0) > AI_SIGNAL_MODELS_HOURS * 3600:
-                    _SGM["tried"] = time.time()
-                    _ai_research_run("signal")
-            if (SIGNAL_RULES and SIGNAL_RULES_EVERY_HOURS and not _SR["running"]
-                    and time.time() - max(_SR["last"], _SR["mtime"] or 0) > SIGNAL_RULES_EVERY_HOURS * 3600):
-                _sr_model()
-                if time.time() - max(_SR["last"], _SR["mtime"] or 0) > SIGNAL_RULES_EVERY_HOURS * 3600:
-                    ai_signal_rules_train()                 # 18.12: правила по журналу — раз в сутки, в фоне
-            if AI_ENGINE_RULES and AI_RESEARCH_AUTO and not _AI_RS["running"]:
-                last = _ai_research_state().get("last_run")
-                age = (pd.Timestamp.now(tz="UTC") - pd.Timestamp(last)).days if last else 10 ** 6
-                h = pd.Timestamp.now(tz="UTC").hour
-                if age >= AI_RESEARCH_EVERY_DAYS and AI_RESEARCH_HOURS_UTC[0] <= h < AI_RESEARCH_HOURS_UTC[1]:
-                    _ai_research_run()
-        except Exception as e:
-            print("⚠️ Планировщик исследований:", e)
-        time.sleep(1740)
+        time.sleep(pause)
+        if _AI_RS_GEN is not gen:
+            return
+        _ai_research_tick()
+        pause = 1740 + 60
 
 
-if not globals().get("_AI_RS_SCHED"):
-    _AI_RS_SCHED = threading.Thread(target=_ai_research_scheduler, daemon=True)
-    _AI_RS_SCHED.start()
+_AI_RS_GEN = object()
+_AI_RS_SCHED = threading.Thread(target=_ai_research_scheduler, args=(_AI_RS_GEN,), daemon=True, name="ai-scheduler")
+_AI_RS_SCHED.start()
 
 
 print(f"🧠 Центр решений: {AI_CENTER_MODE if AI_CENTER else 'OFF'}; модель "

@@ -59,7 +59,6 @@ def _fetch_hist(pair, interval, n):
 
 # ---------------------------- НАСТРОЙКИ -------------------------------
 QUANT_HORIZON  = 1          # экспирация QUANT-сигналов, мин (15.12: на 1 мин модель прошла тест, на 2 мин — нет)
-QUANT_MIN_CONF = 0.50       # 15.12: не используется — вместо порога вероятности модель отбирает QUANT_TOP самых уверенных
 # 15.12: новая задача модели — прогноз только в самых уверенных случаях (см. «УВЕРЕННЫЕ ПРОГНОЗЫ» ниже)
 QUANT_MODE     = "off"      # 18.12: выключена (в тени 36% на живой цене). "shadow" — прогнозы в CSV как QUANT_OFF; "live" — сигналы QUANT
 QUANT_TOP      = 0.1       # доля самых уверенных прогнозов (10% минут); порог выбирается на проверочных данных
@@ -69,9 +68,6 @@ QUANT_WARMUP   = 400        # свечей M1, нужных для призна�
 TRAIN_PAIRS    = ["EUR/USD", "GBP/USD", "USD/JPY", "USD/CHF", "USD/CAD",
               "AUD/USD", "AUD/CAD", "AUD/CHF", "EUR/JPY", "GBP/JPY", "GBP/CHF", "GBP/AUD", "EUR/GBP", "AUD/JPY", "CAD/JPY", "CAD/CHF", "CHF/JPY"] # "EUR/GBP", "AUD/JPY", "CAD/JPY", "CAD/CHF", "CHF/JPY"
 TRAIN_BARS     = 100000       # свечей M1 на пару из архива Pocket Option (~10 торговых дней)
-TRAIN_STEP     = 4          # 15.12: не используется — признаки считаются сразу для всех свечей
-QUANT_SAVE_ONLY_IF_PASS = True   # сохранять и включать модель, только если нижняя граница точности на тесте > 54,1%
-MODEL_PATH     = os.path.join(os.path.dirname(LOG_FILE), f"quant_model_h{QUANT_HORIZON}.pkl")
 
 _QUANT = {"obj": None, "otc": None}          # obj — модель реального рынка, otc — модель OTC
 _QUANT_MARKET = contextvars.ContextVar("quant_market", default="REAL")   # рынок пары, которую сейчас анализирует бот
@@ -171,15 +167,6 @@ LEVEL_MIN_TOUCHES = 2      # уровень = минимум 2 касания
 LEVEL_NEAR_ATR    = 2.0    # «рядом с ценой» = в пределах 2 ATR
 
 
-def _price_digits(cl):
-    """Знаков после запятой у котировки: 3 для JPY/NOK, 5 для EUR/USD."""
-    x = np.asarray(cl[-30:], dtype=float)
-    for d in range(7):
-        if np.all(np.abs(x * 10 ** d - np.round(x * 10 ** d)) < 1e-3):
-            return d
-    return 5
-
-
 def _round_dist(price, step, atr, cap):
     """Расстояние (в ATR) до ближайшего круглого уровня выше и ниже цены."""
     k = math.floor(price / step + 1e-9)
@@ -275,36 +262,6 @@ def _stat_features(d1, atr):
                    if len(up) >= 5 and len(dn) >= 5 and np.quantile(dn, 0.9) > 0 and np.quantile(up, 0.9) > 0 else 0.0)
     f["up60"] = float((r60 > 0).mean() - 0.5)               # перевес растущих свечей
     return f
-
-
-# ------------------------- КАЛИБРОВКА ВЕРОЯТНОСТЕЙ --------------------
-class _CalibratedQuant:
-    """Модель + калибровка уверенности на отдельных данных (isotonic).
-    Направление прогноза — как у модели; уверенность = фактическая доля верных прогнозов на калибровочных данных."""
-    def __init__(self, base, iso):
-        self.base, self.iso = base, iso
-
-    def predict_proba(self, X):
-        p = self.base.predict_proba(X)[:, 1]
-        conf = np.clip(self.iso.predict(np.maximum(p, 1 - p)), 0.5 + 1e-6, 0.99)
-        pc = np.where(p >= 0.5, conf, 1 - conf)
-        return np.c_[1 - pc, pc]
-
-
-def _calibrate(base, Xc, yc):
-    from sklearn.isotonic import IsotonicRegression
-    p = base.predict_proba(Xc)[:, 1]
-    iso = IsotonicRegression(out_of_bounds="clip").fit(np.maximum(p, 1 - p), ((p >= 0.5) == yc).astype(float))
-    return _CalibratedQuant(base, iso)
-
-
-if "_to_m30" not in globals():                    # определена в PATCH v7; запасной вариант
-    def _to_m30(raw15):
-        d = raw15.set_index(pd.to_datetime(raw15["dt_utc"], utc=True))
-        agg = d.resample("30min", label="left", closed="left").agg(
-            {"open": "first", "high": "max", "low": "min", "close": "last", "dt_utc": "count"})
-        agg = agg[agg["dt_utc"] == 2].drop(columns="dt_utc")
-        return agg.reset_index()
 
 
 # ------------------------- ПРИЗНАКИ (одинаковые для обучения и live) --

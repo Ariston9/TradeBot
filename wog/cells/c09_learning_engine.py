@@ -346,6 +346,8 @@ def learning_engine_train(force=False, verbose=True):
 
 
 def learning_engine_maybe_train():
+    if not globals().get("AI_BRAIN_ENABLED", True):      # 23.12: ответ модели читает только AI Brain (c10); он выключен — не обучаем
+        return None                                      # вручную: learning_engine_train(force=True)
     try:
         return learning_engine_train(force=False, verbose=True)
     except Exception as e:

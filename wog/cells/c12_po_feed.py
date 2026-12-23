@@ -1106,26 +1106,6 @@ for _a in _otc_assets[:3]:
 _otc = _otc_assets
 
 
-def po_time_check(pair=None):
-    """Сравнить время последней свечи history() и потока с текущим временем UTC."""
-    asset = PAIR_MAP[pair][0] if pair else (_otc[0] if _otc else None)
-    if asset is None:
-        return "Нет OTC-пары для проверки."
-    name = "history" if hasattr(PO.client, "history") else "candles"
-    raw = PO._run(PO._call(name, asset, 60), 120) or []
-    th = max(float(_po_rows_time(r)) for r in raw if isinstance(r, dict))
-    now = time.time()
-    lines = [f"{asset}: сейчас UTC {pd.to_datetime(now, unit='s'):%d.%m %H:%M}",
-             f"  history() без исправления: последняя свеча {pd.to_datetime(th, unit='s'):%d.%m %H:%M} ({(th - now) / 3600:+.1f} ч)"]
-    st = PO.store.get(asset)
-    if st:
-        ts = max(float(_po_rows_time(r)) for r in st[1] if isinstance(r, dict))
-        lines.append(f"  поток после исправления: последняя закрытая {pd.to_datetime(ts, unit='s'):%d.%m %H:%M}")
-    lines.append(f"  применяемый сдвиг: history {(_PO_TIME_SHIFT['history'] or 0) / 3600:+.0f} ч, "
-                 f"поток {(_PO_TIME_SHIFT['stream'] or 0) / 3600:+.0f} ч")
-    return "\n".join(lines)
-
-
 print(f"✅ Pocket Option Feed v{_PO_FEED_VERSION}: реальных пар {sum(not _is_otc(p) for p in EVERY_CANDLE_PAIRS)}, "
       f"OTC {len(_otc_pairs)}. Данные: {_PO_DIR}")
 print("   Проверка: print(po_status())  |  Статистика по рынкам: print(stats_markets())")

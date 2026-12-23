@@ -16,7 +16,6 @@
    NO TRADE — полноценное решение: если ни на одной экспирации уверенность не дотягивает до порога, при котором
    на проверке и в сейфе выигрыш был выше безубыточности (нижняя граница 95%), центр отвечает NO TRADE.
 """
-import json
 import math
 import os
 import pickle
@@ -720,7 +719,7 @@ def train(D, out_dir, log=print, invert=None, save=True, extra_head=()):
             line.append(f"{name}: все решения в сейфе {hit[vt_all].mean() * 100:.1f}% (n {int(vt_all.sum())}), безубыток {be * 100:.1f}%")
             if cand is None:
                 model["thr"][(m, h)], model["approved"][(m, h)] = None, False
-                line.append(f"  порог: на ПРОВЕРКЕ ни при одной уверенности нижняя граница не выше безубытка → NO TRADE")
+                line.append("  порог: на ПРОВЕРКЕ ни при одной уверенности нижняя граница не выше безубытка → NO TRADE")
                 continue
             thr, q, lo_v, acc_v, n_v = cand
             sel = thin(assets, tt, d, mm & vt & (conf >= thr))
@@ -745,7 +744,6 @@ def train(D, out_dir, log=print, invert=None, save=True, extra_head=()):
         aw, arep = train_always(D, seg, h, p, y)  # 19.12: центр против FORCED
         model.setdefault("always", {}).update(aw)
         line += arep
-        imp = np.abs(np.asarray(w[:len(MOD_KEYS)]))
         line.append("Вес модулей (без учёта режима): " + ", ".join(f"{MODULES[k][0]} {v:+.3f}" for k, v in zip(MOD_KEYS, w[:len(MOD_KEYS)])))
         rep += line + [""]
         log(" | ".join(line[:3]))
@@ -775,7 +773,7 @@ def save_model(model, rep, D, out_dir, log=print, extra_head=(), t_start=None):
     head = [f"# Центр решений AI Engine — обучение {datetime.now(timezone.utc):%d.%m.%Y %H:%M} UTC", "",
             f"Данные: {D.asset.nunique()} инструментов, {len(D)} свечей. Части по времени (обучение | проверка | сейф): "
             + "; ".join(f"{'OTC' if m else 'реальные'} {b[0]:%d.%m} | {b[1]:%d.%m %H:%M} | {b[2]:%d.%m %H:%M} — {b[3]:%d.%m}" for m, b in bounds.items()),
-            f"Допущено к торговле (рынок × экспирация): "
+            "Допущено к торговле (рынок × экспирация): "
             + (", ".join(f"{'OTC' if m else 'реальные'} {h} мин" for (m, h), v in model["approved"].items() if v) or "ничего — центр отвечает NO TRADE"),
             "Фильтр FORCED допущен: " + (", ".join("OTC" if m else "реальные" for m, v in model["forced"].items() if v.get("approved"))
                                          or "нет — FORCED идёт как раньше, вердикт центра только в журнал"),

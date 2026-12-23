@@ -358,11 +358,6 @@ def load(out_dir):
         return None
 
 
-def approved_for(model, fam, otc):
-    g = ((model or {}).get("groups") or {}).get(f"{fam}|{'OTC' if otc else 'REAL'}")
-    return bool(g and g.get("approved") and g.get("rule"))
-
-
 def verdict(model, fam, otc, feats):
     """Живой сигнал сетапа → TAKE / SKIP (правило допущено), SHADOW_TAKE / SHADOW_SKIP (не допущено), NO_RULE."""
     g = ((model or {}).get("groups") or {}).get(f"{fam}|{'OTC' if otc else 'REAL'}")
