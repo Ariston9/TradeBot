@@ -39,7 +39,6 @@ STABLE_SHARE = 0.75         # доля срезов, где перевес со�
 MAX_ONE = 0.5               # на один актив или режим — не больше половины случаев
 TOP = 100                   # сколько лучших сочетаний показывать для сравнения с доказанными
 PRIOR_K = (100.0, 1000.0, 10000.0)      # сила сжатия контролёра, выбирается по ПРОВЕРКЕ
-BOOT = 1000
 
 
 def time_blocks(t):
@@ -76,32 +75,6 @@ def acc_se(T, side=None):
 def p_above(acc, se, g, bar):
     """Односторонняя вероятность получить такую точность случайно, если настоящая равна планке."""
     return _student.sf((acc - bar) / se, np.maximum(g - 1, 1))
-
-
-def boot_se(hit, block, n=BOOT, seed=0):
-    """Погрешность точности перевыборкой целых блоков (часов или дней)."""
-    b = np.unique(block, return_inverse=True)[1]
-    c, s = np.bincount(b).astype(float), np.bincount(b, np.asarray(hit, float))
-    w = np.random.default_rng(seed).multinomial(len(c), np.full(len(c), 1 / len(c)), size=n)
-    return float(np.std((w @ s) / np.maximum(w @ c, 1)))
-
-
-def error_audit(hit, hour):
-    """Одна и та же точность, разные способы посчитать погрешность. hour — номер часа."""
-    hit, n = np.asarray(hit, float), len(hit)
-    p = hit.mean()
-
-    def cluster(b):
-        b = np.unique(b, return_inverse=True)[1]
-        r, g = np.bincount(b, hit - p), int(b.max()) + 1
-        return math.sqrt((r ** 2).sum() * g / max(g - 1, 1)) / n
-
-    out = {"n": n, "acc": p, "независимые": math.sqrt(p * (1 - p) / n), "по часам": cluster(hour), "по 4 часа": cluster(hour // 4),
-           "по дням": cluster(hour // 24), "bootstrap часы": boot_se(hit, hour), "bootstrap дни": boot_se(hit, hour // 24),
-           "дней": len(np.unique(hour // 24))}
-    worst = max(out["независимые"], out["по часам"])
-    out["n_eff"] = p * (1 - p) / worst ** 2 if worst else float("nan")
-    return out
 
 
 # ----------------------------- ПЕРЕБОР СОЧЕТАНИЙ ---------------------------------------------------
@@ -369,30 +342,6 @@ def walk_forward_checker(V, y, reg, blk):
     return p, infos
 
 
-def calibration_audit(p, y, hour, bins=5):
-    """Обещанная вероятность против настоящей. Строки с NaN не участвуют. slope 1 — вероятности честные, 0 — пустые."""
-    k = np.nonzero(np.isfinite(p) & (np.abs(p - 0.5) > 1e-9))[0]
-    out = {"n": len(k), "share": len(k) / max(int(np.isfinite(p).sum()), 1), "table": []}
-    if len(k) < MIN_LATE:
-        return out
-    c, hit, hr = np.maximum(p[k], 1 - p[k]), (p[k] > 0.5) == (y[k] == 1), hour[k]
-    edge = np.unique(np.quantile(c, np.arange(1, bins) / bins))
-    b = np.searchsorted(edge, c, side="right")
-    for i in np.unique(b):
-        j = b == i
-        a, se, n = _m.cell_stats(hit[j], _m._hours_compact(hr[j]), np.zeros(int(j.sum()), np.int64), 1)
-        out["table"].append((float(c[j].mean()), float(a[0]), float(se[0]), int(n[0])))
-    out["ece"] = sum(n * abs(q - a) for q, a, _, n in out["table"]) / len(k)
-    x, yy = _c._logit(p[k]), y[k]
-    s = float(_m.fit_ridge(x[:, None], yy, 1e-6)[0])
-    q = _c._sig(x * s)
-    g = np.bincount(_m._hours_compact(hr), x * (yy - q))
-    out["slope"], out["slope_se"] = s, float(np.sqrt((g ** 2).sum()) / (x ** 2 * q * (1 - q)).sum())
-    out["gain"] = math.log(2) - _c._logloss(p[k], yy)               # выигрыш логлосса у монетки
-    out["brier"] = (float(((p[k] - yy) ** 2).mean()), 0.25)
-    return out
-
-
 # ----------------------------- ЭКЗАМЕН -------------------------------------------------------------
 def examine(D, V, log=print, horizons=HORIZONS):
     out = {"bounds": {}, "fit": {}}
@@ -444,15 +393,15 @@ def examine(D, V, log=print, horizons=HORIZONS):
                 res["sets"][nm] = (len(X), *(float(X[c].mean()) if len(X) else float("nan") for c in ("acc", "valid")),
                                    *_m.acc_lo(hit, hour[vt][d != 0]))
                 if nm == "лучшие" and len(hit) >= MIN_LATE:
-                    res["errors"] = error_audit(hit, hour[vt][d != 0])
+                    res["errors"] = _m.error_audit(hit, hour[vt][d != 0])
             res["wf_scan"] = walk_forward_scan(B, K, v, y, hour, blk, codes, be)
             res["strength"] = strength_table(v, y, hour, blk)
             p, pc, info = checker(v, y, reg, blk)
-            res["info"], res["calib"] = info, calibration_audit(p, y, hour)
+            res["info"], res["calib"] = info, _m.calibration_audit(p, y, hour)
             res["exam"] = _m._exam(D, idx, np.where(np.isfinite(p), p, np.where(np.isfinite(pc), pc, 0.5)), y, hour, m,
                                    np.isin(blk, CALIB), vt)
             wp, res["wf_info"] = walk_forward_checker(v, y, reg, blk)
-            res["wf_calib"], res["wf_blocks"] = calibration_audit(wp, y, hour), []
+            res["wf_calib"], res["wf_blocks"] = _m.calibration_audit(wp, y, hour), []
             for f in range(WF_FROM, VAULT[0]):
                 j = (blk == f) & np.isfinite(wp) & (np.abs(wp - 0.5) > 1e-9)
                 res["wf_blocks"].append((f, *_m.acc_lo((wp[j] > 0.5) == (y[j] == 1), hour[j])))
@@ -473,18 +422,6 @@ def describe(r, cell_names=None):
     if r.cell >= 0 and cell_names:
         t += f" [{cell_names[r.kind][int(r.cell)]}]"
     return t + (" → по ходу" if r.side > 0 else " → против")
-
-
-def _calib_line(c, name):
-    if not c["table"]:
-        return f"- {name}: мнения нет (вероятность 50% почти везде)"
-    if c["table"][-1][0] < 0.505:                                   # обещает меньше 50,5% — проверять нечего
-        return f"- {name}: мнения почти нет, самая уверенная пятая часть обещает {c['table'][-1][0] * 100:.1f}%, вышло {c['table'][-1][1] * 100:.1f}%"
-    honest = "честные" if abs(c["slope"] - 1) < 1.96 * c["slope_se"] and c["slope"] > 1.96 * c["slope_se"] else \
-        "пустые: связи с исходом не видно" if c["slope"] < 1.96 * c["slope_se"] else "завышены" if c["slope"] < 1 else "занижены"
-    return (f"- {name}: вероятности {honest} (наклон {c['slope']:.2f} ± {1.96 * c['slope_se']:.2f}, нужен 1), средняя ошибка "
-            f"{c['ece'] * 100:.1f} п.; обещано → вышло: "
-            + ", ".join(f"{q * 100:.1f} → {a * 100:.1f} ± {1.96 * se * 100:.1f}% (n {n})" for q, a, se, n in c["table"]))
 
 
 def report(out):
@@ -513,7 +450,7 @@ def report(out):
                                       f"(нижн. {pc(e['all'][1])}, n {e['all'][2]})" if e["all"][2] else "не лучше монетки, ответ 50%")
                  + (f"; с порогом {pc(e['vault'][0])} (нижн. {pc(e['vault'][1])}, n {e['vault'][2]}) " + ("✅" if e["approved"] else "❌") if e["vault"] else ""))
         L.append("- контролёр walk-forward: " + ", ".join(f"{start(m, f)}: {pc(a)} (n {n})" if n else f"{start(m, f)}: нет мнения" for f, a, _, n in r["wf_blocks"]))
-        L += [_calib_line(r["calib"], "аудит вероятностей, СЕЙФ"), _calib_line(r["wf_calib"], "аудит вероятностей, walk-forward")]
+        L += [_m.calib_line(r["calib"], "аудит вероятностей, СЕЙФ"), _m.calib_line(r["wf_calib"], "аудит вероятностей, walk-forward")]
         T = r["strength"]
         ok = T[T.confirmed]
         L.append(f"- сила согласия модулей: доказано {int(T.proven.sum())} из {int(T.train.notna().sum())}, подтверждено {len(ok)}"
