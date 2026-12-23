@@ -16,7 +16,6 @@ from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
 from aiohttp import web
-from wog import method_intel as _mint
 
 PANEL_ENABLED = True
 PANEL_PORT = 8000
@@ -146,8 +145,12 @@ async def _h_pairs(request):
 
 _PANEL_CACHE = {}
 
-# ---- Показатели пар (по живой цене: вход S5 → result_live) ----
-TRACK_LAST, TRACK_TTL = 300, 180
+# ---- Статистика похожих сигналов (по живой цене: вход S5 → result_live) -------------------------------
+# Точность    — % побед у сигналов того же сетапа, рынка (OTC/реальный) и экспирации, последние TRACK_LAST сделок.
+# Уверенность — нижняя граница точности (95%, Уилсон): ниже неё точность группы почти наверняка не опустится.
+# Стабильность — % последних TRACK_DAYS дней (с ≥ TRACK_DAY_MIN сделками), где точность была выше безубыточности.
+# Это история группы, а не шанс конкретной сделки.
+TRACK_LAST, TRACK_DAYS, TRACK_DAY_MIN, TRACK_MIN_N, TRACK_TTL = 300, 5, 10, 30, 180
 _TRACK_CACHE = {"t": 0.0, "df": None}
 
 # Архив журнала: старые signals_v7.csv, перенесённые в папку signals_archive рядом с журналом
@@ -196,49 +199,36 @@ def _track_log():
     return _TRACK_CACHE["df"]
 
 
-# 23.12: три показателя по каждой паре (последние TRACK_LAST её сделок), всё в процентах. Это история пары, а не шанс сделки.
-# Точность     — % побед.
-# Уверенность  — вероятность, что настоящая точность пары выше безубыточности. Сделок у пары мало, и высокий процент легко
-#                выходит случайно, поэтому оценка подтягивается к 50%: до сделок считаем, что пары отличаются от 50%
-#                примерно на PAIR_SD. Сделки одного часа связаны: погрешность с группировкой по часам (wog/method_intel.py).
-# Стабильность — история пары делится по порядку на равные отрезки (не больше PAIR_PARTS, не короче PAIR_PART_N сделок);
-#                % отрезков, где точность была выше безубыточности.
-PAIR_SD, PAIR_PARTS, PAIR_PART_N, PAIR_MIN_N, PAIR_MIN_PARTS = 0.02, 8, 10, 10, 3
-
-
-def _pair_stats(g, be):
-    """g — оценённые сделки одной пары (_o = WIN/LOSE, _t — время), be — безубыток (доля)."""
-    g = g.sort_values("_t").tail(TRACK_LAST)
-    hit, n = (g["_o"] == "WIN").to_numpy(float), len(g)
-    out = {"n": n, "breakeven": round(be * 100, 1), "accuracy": None, "confidence": None, "stability": None, "parts": 0}
-    if n < PAIR_MIN_N:
+def _track_stats(g, be, label):
+    g = g.tail(TRACK_LAST)
+    w, n = int((g["_o"] == "WIN").sum()), len(g)
+    out = {"group": label, "n": n, "accuracy": None, "confidence": None, "stability": None, "stab_days": 0}
+    if n < TRACK_MIN_N:
         return out
-    hour = pd.factorize(g["_t"].dt.floor("h"))[0]
-    acc, se, _ = _mint.cell_stats(hit, hour, np.zeros(n, np.int64), 1)
-    k = PAIR_SD ** 2 / (PAIR_SD ** 2 + se[0] ** 2)             # доля доверия сделкам пары, остальное — 50%
-    z = (0.5 + (acc[0] - 0.5) * k - be) / (PAIR_SD * math.sqrt(1 - k))
-    out["accuracy"] = round(float(acc[0]) * 100, 1)
-    out["confidence"] = round(50 * math.erfc(-z / math.sqrt(2)))
-    parts = min(PAIR_PARTS, n // PAIR_PART_N)
-    if parts >= PAIR_MIN_PARTS:
-        out["stability"] = round(100 * sum(x.mean() > be for x in np.array_split(hit, parts)) / parts)
-        out["parts"] = parts
+    out["accuracy"] = round(w / n * 100, 1)
+    out["confidence"] = round(_ci(w, n)[0], 1)
+    days = g.groupby(g["_t"].dt.date)["_o"].agg(lambda x: ((x == "WIN").mean(), len(x)))
+    days = [v for v in days.tail(TRACK_DAYS) if v[1] >= TRACK_DAY_MIN]
+    if days:
+        out["stability"] = round(sum(v[0] > be for v in days) / len(days) * 100)
+        out["stab_days"] = len(days)
     return out
 
 
-def pair_track(pair, payout=None):
-    """Показатели пары по всем её сделкам без теневых и отсеянных; рядом — точность всего рынка (OTC / реальные)."""
+def signal_track(pair, setup, expiry, payout=None, grade=None):
+    """Сетап + рынок (OTC/реальные) + экспирация. 19.12: если у сигнала есть уровень центра (сильный / средний /
+    слабый, колонка aw_grade журнала) и сделок этого уровня уже ≥ TRACK_MIN_N — статистика по ним; иначе по всему сетапу."""
     d = _track_log()
-    d = d[~_shadow_or_off(d["setup"])]
     otc = str(pair).endswith(" OTC")
-    m = d[d["_otc"] == otc]
-    return {"pair": pair, **_pair_stats(m[m["pair"] == pair], _mk.breakeven(otc, payout if (payout or 0) > 0 else None)),
-            "market_n": len(m), "market_accuracy": round(float((m["_o"] == "WIN").mean()) * 100, 1) if len(m) else None}
-
-
-async def _h_track(request):
-    pair = _pair_arg(request)
-    return _ok(await asyncio.to_thread(pair_track, pair, await asyncio.to_thread(PO.payout, pair)))
+    be = _mk.breakeven(otc, payout)                          # 18.12: общий словарь безубытка (c04 / wog/market.py)
+    g = d[(d["setup"].astype(str) == str(setup)) & (d["_otc"] == otc)
+          & (pd.to_numeric(d["expiry_min"], errors="coerce") == float(expiry or 0))]
+    label = f"{setup} · {'OTC' if otc else 'реальные'} · {expiry} мин"
+    if grade and "aw_grade" in g.columns:
+        gg = g[g["aw_grade"].astype(str) == str(grade)]
+        if len(gg) >= TRACK_MIN_N:
+            g, label = gg, f"{label} · {grade}"
+    return {"breakeven": round(be * 100, 1), "group": _track_stats(g, be, label)}
 
 
 async def _h_signal(request):
@@ -259,6 +249,12 @@ async def _h_signal(request):
             out["reasons_ru"].insert(0, "Фильтры против входа — направление показано по запросу, для справки")
         out["grade"] = out.get("grade") or (_grade(res["prob"]) if res.get("dir") in ("BUY", "SELL") else None)
         out["payout"] = await asyncio.to_thread(PO.payout, pair)
+        if res.get("dir") in ("BUY", "SELL"):
+            try:
+                out["track"] = await asyncio.to_thread(signal_track, pair, res.get("setup"), res.get("expiry"), out["payout"],
+                                                       (res.get("ai_grade") or {}).get("grade"))
+            except Exception as e:
+                print("⚠️ статистика сигнала:", e)
     out["updated"] = datetime.now(timezone.utc)
     _PANEL_CACHE[pair] = (time.time(), out)
     return _ok(out)
@@ -324,27 +320,15 @@ def _stats_rows(d, col):
     return sorted(rows, key=lambda r: -r["n"])
 
 
-def _pair_rows(d):
-    """Вкладка «Статистика»: 20 пар с наибольшим числом сделок за период; к проценту побед добавлены уверенность и стабильность."""
-    rows = _stats_rows(d, "pair")[:20]
-    d = d[d["_o"].isin(["WIN", "LOSE"])]
-    by = dict(tuple(d.groupby("pair")))
-    for r in rows:
-        if r["name"] in by:
-            s = _pair_stats(by[r["name"]], _mk.breakeven(r["name"].endswith(" OTC")))
-            r.update({k: s[k] for k in ("confidence", "stability", "parts")})
-    return rows
-
-
 async def _h_stats(request):
     days = int(request.query.get("days", 7))
     df = await asyncio.to_thread(_read_log_all)
     if df.empty:
         return _ok({"days": days, "total": None, "markets": [], "setups": [], "pairs": []})
     df["_o"] = _panel_outcome(df)
-    df["_t"] = pd.to_datetime(df["timestamp_utc"], utc=True, errors="coerce")
     if days > 0:
-        df = df[df["_t"] >= pd.Timestamp.now("UTC") - pd.Timedelta(days=days)]
+        ts = pd.to_datetime(df["timestamp_utc"], utc=True, errors="coerce")
+        df = df[ts >= pd.Timestamp.now("UTC") - pd.Timedelta(days=days)]
     df = df[df["direction"].isin(["BUY", "SELL"]) & df["_o"].isin(["WIN", "LOSE", "DRAW"])]
     if "setup" in df.columns:
         df = df[~_shadow_or_off(df["setup"])]
@@ -356,7 +340,7 @@ async def _h_stats(request):
                 "breakeven_otc": round(BREAKEVEN["OTC"] * 100, 1),
                 "total": (_stats_rows(df, "_all") or [None])[0],
                 "markets": _stats_rows(df, "market"), "setups": _stats_rows(df, "setup"),
-                "pairs": _pair_rows(df)})
+                "pairs": _stats_rows(df, "pair")[:20]})
 
 
 def _panel_candles_fallback(pair, n):
@@ -407,7 +391,6 @@ def _panel_app():
     app.router.add_get("/get_signal", _h_signal)
     app.router.add_get("/feed", _h_feed)
     app.router.add_get("/stats", _h_stats)
-    app.router.add_get("/track", _h_track)
     app.router.add_get("/candles", _h_candles)
     return app
 

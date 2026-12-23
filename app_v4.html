@@ -132,7 +132,6 @@
         <div class="kv"><div class="k">Уверенность</div><div class="v" id="trk-conf">–</div><div class="bar"><i id="trkb-conf"></i><b id="trkm-conf"></b></div></div>
         <div class="kv"><div class="k">Стабильность</div><div class="v" id="trk-stab">–</div><div class="bar"><i id="trkb-stab"></i><b id="trkm-stab"></b></div></div>
       </div>
-      <div class="muted small" id="trk-note" style="display:none;margin-top:6px"></div>
       <ul class="reasons" id="sig-reasons"></ul>
       <button class="main" id="btn-signal">Получить сигнал</button>
     </div>
@@ -160,8 +159,7 @@
       </div>
       <div id="stats"><div class="muted small">Загрузка…</div></div>
       <div class="muted small" style="margin-top:8px">Жёлтая черта — безубыточность: реальные пары 54,1%, OTC 52,1%, для смешанных групп — по доле сделок.
-        Меньше 100 сделок — слишком мало, чтобы судить.<br>Уверенность — вероятность, что настоящая точность пары выше безубытка.
-        Стабильность — в какой доле отрезков истории пара была выше безубытка. «–» — сделок пока не хватает.</div>
+        Меньше 100 сделок — слишком мало, чтобы судить.</div>
     </div>
   </section>
 </main>
@@ -258,7 +256,6 @@ function onPair() {
     $("sig-dir").textContent = "Нажмите «Получить сигнал»"; $("sig-dir").className = "dir none";
     $("sig-sub").textContent = p.replace(/ OTC$/, " (OTC)");
     $("sig-grid").style.display = "none"; showTrack(null); $("sig-reasons").innerHTML = "";
-    loadTrack();
     if (entryLine && series) { series.removePriceLine(entryLine); entryLine = null; }
   }
   $("chart-title").textContent = "График M1: " + p;
@@ -281,43 +278,32 @@ async function getSignal() {
       $("sig-exp").textContent = (s.expiry ?? "–") + " мин";
       $("sig-price").textContent = fmtPrice(s.entry_live ?? s.entry_price);
     }
-    loadTrack();
+    showTrack(has ? s.track : null);
     $("sig-reasons").innerHTML = (s.reasons_ru || []).slice(0, 5).map(r => `<li>${esc(r)}</li>`).join("");
     if (has && s.pair === chartPair) markEntry(s);
   } catch (e) {
     $("sig-dir").textContent = "Ошибка"; $("sig-dir").className = "dir none";
     $("sig-sub").innerHTML = `<span class="err">${esc(e.message)}</span>`;
-    $("sig-grid").style.display = "none"; $("sig-reasons").innerHTML = "";
+    $("sig-grid").style.display = "none"; showTrack(null); $("sig-reasons").innerHTML = "";
   } finally {
     btn.disabled = false; btn.textContent = "Получить сигнал";
   }
 }
 
-// ---------- точность / уверенность / стабильность выбранной пары (все её сделки по живой цене) ----------
-const pct = v => v == null ? "–" : v + "%";
-const colAcc = (v, be) => v == null ? "" : v > be ? "#22c55e" : "#ef4444";
-const colPct = v => v == null ? "" : v >= 70 ? "#22c55e" : v >= 50 ? "#eab308" : "#ef4444";
+// ---------- точность / уверенность / стабильность похожих сигналов (сетап + рынок + экспирация) ----------
 function showTrack(t) {
-  $("sig-track").style.display = t ? "grid" : "none"; $("trk-note").style.display = t ? "block" : "none";
-  if (!t) return;
+  const box = $("sig-track"), g = t && t.group;
+  if (!g) { box.style.display = "none"; return; }
+  const col = v => v == null ? "" : (v >= 70 ? "#22c55e" : v >= 50 ? "#eab308" : "#ef4444");
   const set = (k, v, c, mark) => {                     // значение + полоса, как в статистике (жёлтая черта — граница)
-    $("trk-" + k).textContent = pct(v); $("trk-" + k).style.color = c;
+    $("trk-" + k).textContent = v == null ? "–" : v + "%"; $("trk-" + k).style.color = c || "";
     const i = $("trkb-" + k); i.style.width = (v == null ? 0 : Math.min(100, v)) + "%"; i.style.background = c || "var(--text2)";
     $("trkm-" + k).style.left = mark + "%";
   };
-  set("acc", t.accuracy, colAcc(t.accuracy, t.breakeven), t.breakeven);
-  set("conf", t.confidence, colPct(t.confidence), 50);
-  set("stab", t.stability, colPct(t.stability), 50);
-  $("trk-note").textContent = `По паре: сделок ${t.n}${t.n < 100 ? " (мало)" : ""}, безубыток ${t.breakeven}%.` +
-    (t.market_n ? ` Все ${t.pair.endsWith(" OTC") ? "OTC" : "реальные"}: ${t.market_accuracy}% из ${t.market_n}.` : "");
-}
-async function loadTrack() {
-  const pair = $("pair").value;
-  if (!pair) return;
-  try {
-    const t = await api("/track", { pair });
-    if (pair === $("pair").value) showTrack(t);
-  } catch { if (pair === $("pair").value) showTrack(null); }   // бот ещё со старым кодом — блок просто скрыт
+  set("acc", g.accuracy, g.accuracy == null ? "" : (g.accuracy > t.breakeven ? "#22c55e" : "#ef4444"), t.breakeven);
+  set("conf", g.confidence, g.confidence == null ? "" : (g.confidence > t.breakeven ? "#22c55e" : "#ef4444"), t.breakeven);
+  set("stab", g.stability, col(g.stability), 50);
+  box.style.display = "grid";
 }
 
 // ---------- график ----------
@@ -525,9 +511,7 @@ function statRow(r, be) {
   return `<div class="srow"><div class="top"><span>${esc(r.name)}</span>
       <span><b style="color:${col}">${r.winrate}%</b> <span class="muted small">из ${r.n}${r.n < 100 ? " · мало" : ""}</span></span></div>
     <div class="bar"><i style="width:${Math.min(100, r.winrate)}%;background:${col}"></i><b style="left:${be}%"></b></div>
-    <div class="muted small" style="margin-top:3px">95% интервал: ${r.ci_low}–${r.ci_high}%</div>${
-      "confidence" in r ? `<div class="small" style="margin-top:3px"><span class="muted">Уверенность</span> <b style="color:${colPct(r.confidence)}">${pct(r.confidence)}</b>
-        <span class="muted">· Стабильность</span> <b style="color:${colPct(r.stability)}">${pct(r.stability)}</b></div>` : ""}</div>`;
+    <div class="muted small" style="margin-top:3px">95% интервал: ${r.ci_low}–${r.ci_high}%</div></div>`;
 }
 async function loadStats() {
   try {
