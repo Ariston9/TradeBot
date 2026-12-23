@@ -156,11 +156,11 @@ async def analyze_pair_for_user(user_id: int, pair: str):
 
 
 def stats_forced_breakdown(min_n=30):
-    """print(stats_forced_breakdown()) — точность C-сигналов в разрезах. Группы с n<50 — шум."""
-    df = _with_outcome(_read_log())
+    """print(stats_forced_breakdown()) — точность отправленных C-сигналов (FORCED и AI_DIR) в разрезах. Группы с n<50 — шум."""
+    df = _with_outcome(_stats_log())
     if df.empty or "result" not in df.columns:
         return "Лог пуст."
-    d = df[df["result"].isin(["WIN", "LOSE"]) & df["setup"].isin(["FORCED", "FORCED_OFF"])
+    d = df[df["result"].isin(["WIN", "LOSE"]) & df["setup"].isin(["FORCED", "AI_DIR"])
            & (df["expiry_min"] == FORCED_EXPIRY_MIN)].copy()
     if len(d) < min_n:
         return f"Мало данных: оценено {len(d)} C-сигналов (нужно хотя бы {min_n})."
@@ -175,11 +175,12 @@ def stats_forced_breakdown(min_n=30):
     if "lean" in d.columns and d["lean"].notna().sum() >= 30:
         d["Перевес"] = pd.cut(d["lean"], [-1, 2, 4, 99], labels=["слабый ≤2", "средний 3–4", "сильный ≥5"])
     d["Пара"] = d["pair"]
+    d["Рынок"] = np.where(d["pair"].astype(str).str.endswith(" OTC"), "OTC", "реальные")
     w, n = int(d["win"].sum()), len(d)
     lo, hi = _ci(w, n)
     lines = [f"C-сигналов: {n}, винрейт {w / n * 100:.1f}%  (95% ДИ {lo:.1f}–{hi:.1f}%)",
-             "Безубыточность ≈54% при выплате 85%."]
-    for col in ("Сессия", "M15", "M5", "Волатильность", "Перевес", "Пара"):
+             "Безубыток: реальные пары 54,1% (выплата 85%), OTC 52,1% (92%)."]
+    for col in ("Рынок", "Сессия", "M15", "M5", "Волатильность", "Перевес", "Пара"):
         if col not in d.columns:
             continue
         lines.append(f"— {col}:")
@@ -191,10 +192,10 @@ def stats_forced_breakdown(min_n=30):
     return "\n".join(lines)
 
 
-def stats_by_setup(min_n=1):
+def stats_by_setup(min_n=1, log=None):
     """print(stats_by_setup()) — винрейт по сетапам. Теневые экспирации (FORCED_2M/3M) и FORCED_OFF
-    показываются отдельно и НЕ входят в итоговые строки (это дубли тех же сигналов)."""
-    df = _with_outcome(_read_log())
+    показываются отдельно и НЕ входят в итоговые строки (это дубли тех же сигналов). log — готовый журнал (для stats_markets)."""
+    df = _with_outcome(_stats_log() if log is None else log)
     if df.empty or "result" not in df.columns:
         return "Лог пуст."
     d = df[df["result"].isin(["WIN", "LOSE"])]

@@ -92,7 +92,7 @@ def _meta_frame(df):
 
 def _meta_dataset():
     """Только сигналы с полными признаками рынка (Market Memory). Итог там уже берётся
-    в порядке: цена из Telegram (s5) → живая цена → по свечам."""
+    в порядке: цена из Telegram (s5) → живая цена; итог по свечам не используется."""
     try:
         with _memory_connect() as con:
             m = pd.read_sql("""SELECT timestamp_utc, pair, direction, expiry_min, setup, model_p, features_json, outcome
@@ -244,11 +244,11 @@ log_signal = _meta_log_signal
 
 
 def meta_report(min_n=100):
-    """Живая проверка: результат сигналов по уровням meta_p (по result_live)."""
-    d = _read_log()
+    """Живая проверка: результат сигналов по уровням meta_p (итог — как в «Статистике», _outcome)."""
+    d = _with_outcome(_stats_log())
     if "meta_p" not in d.columns:
         return "meta_p ещё не записывалась."
-    col = "result_live" if "result_live" in d.columns else "result"
+    col = "result"
     d = d[pd.to_numeric(d["meta_p"], errors="coerce").notna() & d[col].isin(["WIN", "LOSE"])].copy()
     if len(d) < min_n:
         return f"Мало сигналов с meta_p и результатом: {len(d)} (нужно хотя бы {min_n}, лучше 500+)."
@@ -256,7 +256,7 @@ def meta_report(min_n=100):
     d["win"] = d[col] == "WIN"
     d["q"] = pd.qcut(d["meta_p"].rank(method="first"), 5, labels=["нижние 20%", "20–40%", "40–60%", "60–80%", "верхние 20%"])
     g = d.groupby("q", observed=True).agg(n=("win", "size"), w=("win", "sum"), lo=("meta_p", "min"), hi=("meta_p", "max"))
-    out = [f"meta_p на живых сигналах: {len(d)}, всего {d['win'].mean() * 100:.1f}% ({col})"]
+    out = [f"meta_p на живых записях (сигналы и shadow): {len(d)}, всего {d['win'].mean() * 100:.1f}%"]
     for q, r in g.iterrows():
         out.append(f"  {q:<12} meta_p {r['lo']:.3f}–{r['hi']:.3f}: {int(r['n']):>5} сигналов, "
                    f"{r['w'] / r['n'] * 100:5.1f}% (нижняя граница {_wilson(int(r['w']), int(r['n'])):.1f}%)")

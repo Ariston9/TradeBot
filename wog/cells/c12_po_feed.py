@@ -1059,15 +1059,11 @@ if not globals().get("_PO_SSID_REGISTERED"):
 # ---------------------- статистика по рынкам -------------------------
 def stats_markets():
     """print(stats_markets()) — stats_by_setup() отдельно для реального рынка и OTC."""
-    base, out = _read_log, []
-    for title, keep in (("РЕАЛЬНЫЙ РЫНОК", lambda d: d[~d["pair"].astype(str).str.endswith(" OTC")]),
-                        ("OTC", lambda d: d[d["pair"].astype(str).str.endswith(" OTC")])):
-        globals()["_read_log"] = lambda keep=keep: keep(base())
-        try:
-            out.append(f"===== {title} =====\n{stats_by_setup()}")
-        finally:
-            globals()["_read_log"] = base
-    return "\n\n".join(out)
+    # 23.12: раньше на время отчёта подменялась сама _read_log; запись сделки в этот момент сохранила бы журнал без второго рынка
+    d = _stats_log()
+    otc = d["pair"].astype(str).str.endswith(" OTC")
+    return "\n\n".join(f"===== {title} =====\n{stats_by_setup(log=d[m].reset_index(drop=True))}"
+                       for title, m in (("РЕАЛЬНЫЙ РЫНОК", ~otc), ("OTC", otc)))
 
 
 def po_status():

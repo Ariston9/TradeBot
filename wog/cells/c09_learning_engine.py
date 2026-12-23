@@ -392,7 +392,7 @@ def _memory_csv_stats():
     """Статистика сигналов всей истории CSV, в том числе старых записей без признаков. Shadow — только счётчиком."""
     try:
         with CSV_LOCK:
-            df = _with_outcome(_read_log())
+            df = _with_outcome(_stats_log())
         if df.empty or "result" not in df.columns:
             return {"total": len(df), "shadow": 0, "evaluated": 0, "wins": 0, "losses": 0, "winrate": None}
         sh = _shadow_setup(df["setup"]) if "setup" in df.columns else pd.Series(False, index=df.index)

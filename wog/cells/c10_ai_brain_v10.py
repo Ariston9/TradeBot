@@ -252,7 +252,7 @@ def overlay_exam(tag, mkt, force=False):
             return hit
         out = {"t": now, "live": False, "mode": mode, "n": 0, "acc": None, "lo": None, "be": be}
         try:
-            d = _with_outcome(_read_log())
+            d = _with_outcome(_stats_log())
             if d is not None and not d.empty and "setup" in d:
                 st = d["setup"].astype(str)
                 rs = d["reasons"].astype(str) if "reasons" in d else pd.Series("", index=d.index)
@@ -842,11 +842,11 @@ LIVE_TRACK_OFF = True   # отслеживать живую цену и у от�
 
 
 def late_entry_report():
-    """print(late_entry_report()) — поздний вход против остальных сигналов, только по живой цене (result_live)."""
-    d = _read_log()
-    if "result_live" not in d.columns:
+    """print(late_entry_report()) — поздний вход против остальных сигналов, только по живой цене (_outcome)."""
+    d = _with_outcome(_stats_log())                       # 23.12: тот же итог, что в «Статистике»; AI_DIR — направление центра
+    if d.empty:
         return "Живых результатов ещё нет."
-    d = d[d["result_live"].isin(["WIN", "LOSE"]) & d["setup"].astype(str).str.match(r"^FORCED(_OFF)?$")]
+    d = d[d["result"].isin(["WIN", "LOSE"]) & d["setup"].astype(str).str.match(r"^(FORCED|AI_DIR)(_OFF)?$")]
     why = d["reasons"].astype(str)
     groups = [("Поздний вход (отсеян LATE_ENTRY)", why.str.contains("LATE_ENTRY")),
               ("Отсеян другим фильтром", d["setup"].astype(str).str.endswith("_OFF") & ~why.str.contains("LATE_ENTRY")),
@@ -854,7 +854,7 @@ def late_entry_report():
     lines = ["Только по живой цене. Безубыточность: 54,1% при выплате 85%, 52,1% при 92%."]
     for name, m in groups:
         g = d[m]
-        n, w = len(g), int((g["result_live"] == "WIN").sum())
+        n, w = len(g), int((g["result"] == "WIN").sum())
         if n:
             lo, hi = _ci(w, n)
             lines.append(f"{name}: {w}/{n} = {w / n * 100:.1f}% (95%: {lo:.1f}–{hi:.1f}%)")
@@ -866,7 +866,7 @@ def late_entry_report():
                         labels=["цена ушла против > 0,2 ATR", "на месте (±0,2)", "ушла по сделке 0,2–0,5", "ушла по сделке > 0,5"])
         lines.append("По сдвигу цены к моменту отправки:")
         for b, g in x.groupby("b", observed=True):
-            n, w = len(g), int((g["result_live"] == "WIN").sum())
+            n, w = len(g), int((g["result"] == "WIN").sum())
             lines.append(f"  {b}: {w}/{n} = {w / n * 100:.1f}%")
     return "\n".join(lines)
 
@@ -888,17 +888,17 @@ print("   Quant-модель:", "загружена" if globals().get("_QUANT", 
 
 def quant_live_report():
     """print(quant_live_report()) — уверенные прогнозы квант-модели (QUANT и теневые QUANT_OFF) по живой цене."""
-    d = _read_log()
-    if "result_live" not in d.columns:
+    d = _with_outcome(_stats_log())
+    if d.empty:
         return "Живых результатов пока нет."
-    d = d[d["setup"].astype(str).isin(["QUANT", "QUANT_OFF"]) & d["result_live"].isin(["WIN", "LOSE"])]
+    d = d[d["setup"].astype(str).isin(["QUANT", "QUANT_OFF"]) & d["result"].isin(["WIN", "LOSE"])]
     if "reasons" in d.columns:
         d = d[d["reasons"].astype(str).str.contains("QUANT_SHADOW|QUANT_MODEL")]
     if d.empty:
         return "Уверенных прогнозов квант-модели с живым результатом пока нет."
     lines = [f"Квант-модель, уверенные прогнозы, только живая цена (режим {QUANT_MODE}):"]
     for mk, g in d.groupby(np.where(d["pair"].astype(str).str.endswith(" OTC"), "OTC", "REAL")):
-        w, n = int((g["result_live"] == "WIN").sum()), len(g)
+        w, n = int((g["result"] == "WIN").sum()), len(g)
         lo = _ci(w, n)[0]
         lines.append(f"  {mk}: {w / n * 100:.1f}% на {n}, нижняя граница {lo:.1f}% (безубыток {QUANT_BREAKEVEN[mk] * 100:.1f}%)")
     return "\n".join(lines)

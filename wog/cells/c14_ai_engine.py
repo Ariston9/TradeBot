@@ -519,9 +519,12 @@ def ai_center_report(days=None):
                 if acc:
                     lines.append("  точность модулей (знак оценки против итога 1 мин): " + ", ".join(f"{n} {a:.1f}% ({k})" for a, n, k in acc))
             for lo in (4, 8, 12, 16):                     # «простое согласие» методов — для сравнения с центром
-                s = g[g.net >= lo]
+                # 23.12: сторона — большинство методов. net записан по направлению центра: net < 0 — методы за другую сторону,
+                # итог для них обратный. Раньше такие свечи пропускались, и процент выходил завышенным
+                s, inv = g[g.net.abs() >= lo], {"WIN": "LOSE", "LOSE": "WIN"}
                 if len(s) >= 20:
-                    lines.append(f"  простое согласие методов ≥ {lo:2d}: 1 мин {_wr(s.r1)} | 3 мин {_wr(s.r3)}")
+                    r1, r3 = (s[c].where(s.net > 0, s[c].replace(inv)) for c in ("r1", "r3"))
+                    lines.append(f"  простое согласие методов ≥ {lo:2d}: 1 мин {_wr(r1)} | 3 мин {_wr(r3)}")
     rep = sorted([f for f in os.listdir(os.path.join(AI_DIR, "research")) if f.startswith("center_report_")]) \
         if os.path.isdir(os.path.join(AI_DIR, "research")) else []
     lines.append("\n" + (open(os.path.join(AI_DIR, "research", rep[-1]), encoding="utf-8").read() if rep
@@ -536,8 +539,8 @@ ai_votes_report = ai_center_report
 def _sig_center_join(days=None):
     """Сигналы из signals (итог по живой цене) + голоса всех методов центра на той же свече той же пары (ai_votes)."""
     rd = globals().get("_read_log_all") or _read_log
-    log = rd()
-    log = log[log["result_live"].isin(["WIN", "LOSE"]) & log["direction"].isin(["BUY", "SELL"])].copy()
+    log = _with_outcome(rd())                                  # 23.12: итог — как в «Статистике» (_outcome)
+    log = log[log["result"].isin(["WIN", "LOSE"]) & log["direction"].isin(["BUY", "SELL"])].copy()
     log["t"] = pd.to_datetime(log["timestamp_utc"], utc=True, errors="coerce")
     if days:
         log = log[log.t >= pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days)]
@@ -550,7 +553,7 @@ def _sig_center_join(days=None):
     J = log.merge(V.rename(columns={"mregime": "c_mregime", "p1": "c_p1", "p2": "c_p2", "p3": "c_p3", "decision": "c_decision"}),
                   on=["pair", "t"], how="inner")
     J["d"] = np.where(J["direction"] == "BUY", 1, -1)
-    J["win"] = (J["result_live"] == "WIN").astype(int)
+    J["win"] = (J["result"] == "WIN").astype(int)
     J["fam"] = J["setup"].astype(str)
     return J, len(log)
 
@@ -639,7 +642,7 @@ def ai_signal_explain(n=10, setup=None):
         ag = [k.split(": ", 1)[-1] for k, x in v.items() if x * r.d < 0]
         m = json.loads(r.mods) if isinstance(r.mods, str) else {}
         ms = ", ".join(f"{_aic.MODULES[k][0][:12]} {float(m.get(k, 0)) * r.d:+.2f}" for k in _aic.MOD_KEYS if k in m)
-        out.append(f"{r.t:%d.%m %H:%M} {r.pair} {r.direction} {r.fam} → {r.result_live} | режим {r.c_mregime} | "
+        out.append(f"{r.t:%d.%m %H:%M} {r.pair} {r.direction} {r.fam} → {r.result} | режим {r.c_mregime} | "
                    f"ЗА {len(fo)}, ПРОТИВ {len(ag)}\n   модули (по ходу сделки): {ms}\n   против: {', '.join(ag[:8]) or '—'}")
     return "\n".join(out)
 

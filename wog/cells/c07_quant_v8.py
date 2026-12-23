@@ -31,7 +31,7 @@ for _n, _v in (("FORCED_MIN_LEAN", 0), ("FORCED_REQUIRE_SESSION", False),
 def _ci(w, n, z=1.96):
     """95% доверительный интервал Уилсона для доли побед, в процентах (общая формула wog/indicators.py)."""
     lo, hi = _ind.wilson(w, n, z)
-    return lo * 100, hi * 100
+    return max(0.0, lo) * 100, min(1.0, hi) * 100
 
 
 def _fetch_hist(pair, interval, n):
@@ -501,7 +501,7 @@ load_quant_models_all()
 # ------------------------- СТАТИСТИКА МОДЕЛИ ПО ЖИВЫМ СДЕЛКАМ ---------
 def stats_quant_by_confidence(market=None):
     """print(stats_quant_by_confidence("REAL")) / ("OTC") — точность QUANT-сигналов по уверенности модели."""
-    df = _with_outcome(_read_log())
+    df = _with_outcome(_stats_log())
     if df.empty or "model_p" not in df.columns:
         return "Нет данных модели в логе."
     if market:

@@ -62,7 +62,7 @@ def _lab_report(sig, jr, dq, **kw):
 
 def _lab_collect():
     try:
-        log = _with_outcome(_read_log())
+        log = _with_outcome(_stats_log())
     except Exception as e:
         print("⚠️ Лаборатория: лог сигналов не прочитан:", e)
         log = None

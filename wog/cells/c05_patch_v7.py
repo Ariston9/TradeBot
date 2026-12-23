@@ -660,6 +660,12 @@ def _read_log():
     return df
 
 
+def _stats_log():
+    """23.12: журнал для отчётов — текущий файл + signals_archive (c16), чтобы после переноса журнала в архив все отчёты
+    считали одни и те же сделки. Только для чтения: в файл пишется то, что вернул _read_log()."""
+    return (globals().get("_read_log_all") or _read_log)()
+
+
 def log_signal(pair, direction, probability, expiry_min, entry_price, indicators=None, ts=None):
     """ts = момент закрытия сигнальной свечи (от него считается экспирация)."""
     ts = ts or datetime.now(timezone.utc)

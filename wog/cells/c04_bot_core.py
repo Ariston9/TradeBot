@@ -87,11 +87,7 @@ def _with_outcome(df):
     return df
 
 def stats_last_24h():
-    try:
-        df = pd.read_csv(LOG_FILE)
-    except FileNotFoundError:
-        return {"total":0, "wins":0, "losses":0, "winrate":0.0}
-
+    df = _stats_log()                                              # 23.12: вместе с архивом журнала, как панель
     if df.empty:
         return {"total":0, "wins":0, "losses":0, "winrate":0.0}
 
