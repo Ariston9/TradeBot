@@ -132,6 +132,7 @@
         <div class="kv"><div class="k">Уверенность</div><div class="v" id="trk-conf">–</div><div class="bar"><i id="trkb-conf"></i><b id="trkm-conf"></b></div></div>
         <div class="kv"><div class="k">Стабильность</div><div class="v" id="trk-stab">–</div><div class="bar"><i id="trkb-stab"></i><b id="trkm-stab"></b></div></div>
       </div>
+      <div class="muted small" id="trk-note" style="display:none;margin-top:6px"></div>
       <ul class="reasons" id="sig-reasons"></ul>
       <button class="main" id="btn-signal">Получить сигнал</button>
     </div>
@@ -290,20 +291,23 @@ async function getSignal() {
   }
 }
 
-// ---------- точность / уверенность / стабильность похожих сигналов (сетап + рынок + экспирация) ----------
+// ---------- точность / уверенность / стабильность сигнала по прогнозу моделей (wog/signal_models.py) ----------
 function showTrack(t) {
-  const box = $("sig-track"), g = t && t.group;
-  if (!g) { box.style.display = "none"; return; }
-  const col = v => v == null ? "" : (v >= 70 ? "#22c55e" : v >= 50 ? "#eab308" : "#ef4444");
+  const ok = t && t.kind === "models";                 // бот со старым кодом — блок скрыт
+  $("sig-track").style.display = ok && t.accuracy != null ? "grid" : "none"; $("trk-note").style.display = ok ? "block" : "none";
+  if (!ok) return;
+  if (t.accuracy == null) { $("trk-note").textContent = t.note || ""; return; }
   const set = (k, v, c, mark) => {                     // значение + полоса, как в статистике (жёлтая черта — граница)
-    $("trk-" + k).textContent = v == null ? "–" : v + "%"; $("trk-" + k).style.color = c || "";
-    const i = $("trkb-" + k); i.style.width = (v == null ? 0 : Math.min(100, v)) + "%"; i.style.background = c || "var(--text2)";
+    $("trk-" + k).textContent = v + "%"; $("trk-" + k).style.color = c;
+    const i = $("trkb-" + k); i.style.width = Math.min(100, v) + "%"; i.style.background = c;
     $("trkm-" + k).style.left = mark + "%";
   };
-  set("acc", g.accuracy, g.accuracy == null ? "" : (g.accuracy > t.breakeven ? "#22c55e" : "#ef4444"), t.breakeven);
-  set("conf", g.confidence, g.confidence == null ? "" : (g.confidence > t.breakeven ? "#22c55e" : "#ef4444"), t.breakeven);
-  set("stab", g.stability, col(g.stability), 50);
-  box.style.display = "grid";
+  const col = v => v >= 70 ? "#22c55e" : v >= 50 ? "#eab308" : "#ef4444";
+  set("acc", t.accuracy, t.accuracy > t.breakeven ? "#22c55e" : "#ef4444", t.breakeven);
+  set("conf", t.confidence, col(t.confidence), 50);
+  set("stab", t.stability, col(t.stability), 50);
+  $("trk-note").textContent = `Прогноз ${t.models} моделей, за это направление ${t.agree}. Безубыток ${t.breakeven}%. ` +
+    (t.approved ? "Проверка на новых данных пройдена." : "Проверка на новых данных не пройдена: преимущества пока нет.");
 }
 
 // ---------- график ----------

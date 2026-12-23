@@ -145,14 +145,6 @@ async def _h_pairs(request):
 
 _PANEL_CACHE = {}
 
-# ---- Статистика похожих сигналов (по живой цене: вход S5 → result_live) -------------------------------
-# Точность    — % побед у сигналов того же сетапа, рынка (OTC/реальный) и экспирации, последние TRACK_LAST сделок.
-# Уверенность — нижняя граница точности (95%, Уилсон): ниже неё точность группы почти наверняка не опустится.
-# Стабильность — % последних TRACK_DAYS дней (с ≥ TRACK_DAY_MIN сделками), где точность была выше безубыточности.
-# Это история группы, а не шанс конкретной сделки.
-TRACK_LAST, TRACK_DAYS, TRACK_DAY_MIN, TRACK_MIN_N, TRACK_TTL = 300, 5, 10, 30, 180
-_TRACK_CACHE = {"t": 0.0, "df": None}
-
 # Архив журнала: старые signals_v7.csv, перенесённые в папку signals_archive рядом с журналом
 # (любые *.csv). Точность/уверенность/стабильность и вкладка «Статистика» считают и по ним,
 # поэтому перенос журнала в архив статистику не обнуляет. Лента сигналов — только текущий файл.
@@ -188,49 +180,6 @@ def _read_log_all():
     return d.drop_duplicates(subset=k, keep="last").reset_index(drop=True) if k else d
 
 
-def _track_log():
-    if _TRACK_CACHE["df"] is None or time.time() - _TRACK_CACHE["t"] > TRACK_TTL:
-        d = _read_log_all()
-        d["_o"] = _panel_outcome(d).str.upper()
-        d = d[d["_o"].isin(["WIN", "LOSE"]) & d["direction"].isin(["BUY", "SELL"])].copy()
-        d["_t"] = pd.to_datetime(d["timestamp_utc"], utc=True, errors="coerce")
-        d["_otc"] = d["pair"].astype(str).str.endswith(" OTC")
-        _TRACK_CACHE.update(t=time.time(), df=d.sort_values("_t"))
-    return _TRACK_CACHE["df"]
-
-
-def _track_stats(g, be, label):
-    g = g.tail(TRACK_LAST)
-    w, n = int((g["_o"] == "WIN").sum()), len(g)
-    out = {"group": label, "n": n, "accuracy": None, "confidence": None, "stability": None, "stab_days": 0}
-    if n < TRACK_MIN_N:
-        return out
-    out["accuracy"] = round(w / n * 100, 1)
-    out["confidence"] = round(_ci(w, n)[0], 1)
-    days = g.groupby(g["_t"].dt.date)["_o"].agg(lambda x: ((x == "WIN").mean(), len(x)))
-    days = [v for v in days.tail(TRACK_DAYS) if v[1] >= TRACK_DAY_MIN]
-    if days:
-        out["stability"] = round(sum(v[0] > be for v in days) / len(days) * 100)
-        out["stab_days"] = len(days)
-    return out
-
-
-def signal_track(pair, setup, expiry, payout=None, grade=None):
-    """Сетап + рынок (OTC/реальные) + экспирация. 19.12: если у сигнала есть уровень центра (сильный / средний /
-    слабый, колонка aw_grade журнала) и сделок этого уровня уже ≥ TRACK_MIN_N — статистика по ним; иначе по всему сетапу."""
-    d = _track_log()
-    otc = str(pair).endswith(" OTC")
-    be = _mk.breakeven(otc, payout)                          # 18.12: общий словарь безубытка (c04 / wog/market.py)
-    g = d[(d["setup"].astype(str) == str(setup)) & (d["_otc"] == otc)
-          & (pd.to_numeric(d["expiry_min"], errors="coerce") == float(expiry or 0))]
-    label = f"{setup} · {'OTC' if otc else 'реальные'} · {expiry} мин"
-    if grade and "aw_grade" in g.columns:
-        gg = g[g["aw_grade"].astype(str) == str(grade)]
-        if len(gg) >= TRACK_MIN_N:
-            g, label = gg, f"{label} · {grade}"
-    return {"breakeven": round(be * 100, 1), "group": _track_stats(g, be, label)}
-
-
 async def _h_signal(request):
     pair = _pair_arg(request)
     hit = _PANEL_CACHE.get(pair)
@@ -250,11 +199,11 @@ async def _h_signal(request):
         out["grade"] = out.get("grade") or (_grade(res["prob"]) if res.get("dir") in ("BUY", "SELL") else None)
         out["payout"] = await asyncio.to_thread(PO.payout, pair)
         if res.get("dir") in ("BUY", "SELL"):
-            try:
-                out["track"] = await asyncio.to_thread(signal_track, pair, res.get("setup"), res.get("expiry"), out["payout"],
-                                                       (res.get("ai_grade") or {}).get("grade"))
-            except Exception as e:
-                print("⚠️ статистика сигнала:", e)
+            try:                                                  # 23.12: точность, уверенность, стабильность — по моделям (c14)
+                out["track"] = await asyncio.to_thread(ai_signal_score, pair, res.get("bar_close"), res.get("expiry"),
+                                                       res["dir"], out["payout"])
+            except Exception as e:                                # справка: её ошибка сигнал не отменяет
+                print(f"⚠️ показатели сигнала [{pair}]:", type(e).__name__, e)
     out["updated"] = datetime.now(timezone.utc)
     _PANEL_CACHE[pair] = (time.time(), out)
     return _ok(out)

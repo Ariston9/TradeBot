@@ -59,6 +59,7 @@ SIGNAL_RULES_MIN_DATE = "2026-12-17 18:00"   # раньше — индикато
 AI_CENTER_AUTO_TRAIN = True        # если модели центра ещё нет — обучить сразу после запуска (в отдельном процессе)
 AI_CENTER_RETRAIN_HOURS = 24       # 18.12: переобучать центр раз в N часов (архив растёт) и сразу, если сменился список
                                    # перевёрнутых методов; экзамен в сейфе сам включает торговлю, когда центр его пройдёт
+AI_SIGNAL_MODELS_HOURS = 24        # 23.12: показатели сигнала по моделям (wog/signal_models.py) — переобучать раз в N часов; 0 — только вручную
 AI_VOTES = os.path.join(os.path.dirname(LOG_FILE), "ai_votes.sqlite3")
 
 if AI_DIR not in sys.path:
@@ -74,6 +75,8 @@ from wog_ai import ensemble_engine as _ee
 import wog.ai_center as _aic                                     # 16.12: центр решений (wog/ai_center.py)
 importlib.reload(_aic)
 _aic.FORCED_H = int(globals().get("FORCED_EXPIRY_MIN", _aic.FORCED_H))   # 17.12: экспирация FORCED из настроек бота (c06)
+import wog.signal_models as _sgm                                 # 23.12: точность, уверенность и стабильность сигнала по моделям (только показ)
+importlib.reload(_sgm)
 import wog.ai_fix as _aifix                                      # 13.12: исправления поверх пакета (wog/ai_fix.py)
 importlib.reload(_aifix)
 _aifix.apply(split_markets=AI_SPLIT_MARKETS, mtf_quant=AI_MTF_QUANT, center=AI_CENTER, sideways_fix=AI_SIDEWAYS_FIX)
@@ -382,6 +385,39 @@ def ai_center_always(pair, bar_close, expiry, forced_dir, wait=True, force=False
         return None
     return _aic.decide_always(_center_model(), (c.get("dec") or {}).get("p") or {}, pair, expiry, forced_dir,
                                force=force)
+
+
+_SGM = {"model": None, "mtime": None, "tried": 0.0}
+
+
+def _signal_models():
+    """Модели показателей сигнала (перечитываются, когда обучение записало новый файл)."""
+    path = os.path.join(AI_DIR, "research", _sgm.MODEL_FILE)
+    mt = os.path.getmtime(path) if os.path.exists(path) else None
+    if mt != _SGM["mtime"]:
+        _SGM.update(model=_sgm.load_model(AI_DIR), mtime=mt)
+    return _SGM["model"]
+
+
+def ai_signal_score(pair, bar_close, expiry, direction, payout=None):
+    """23.12: точность, уверенность и стабильность сигнала по 20 моделям — справка для панели, на сигнал не влияет.
+    Нет моделей или данных — {"kind": "models", "note": причина}."""
+    from wog_ai.ai_engine import stitch, _to_m1
+    miss = lambda why: {"kind": "models", "note": why}
+    model = _signal_models()
+    if not model:
+        return miss("Модели ещё обучаются: показатели появятся после первого обучения.")
+    c = ai_center_now(pair, bar_close)
+    df, _ = _fetch_hist(pair, "1min", AI_CENTER_BARS)
+    if c is None or df is None:
+        return miss("Для расчёта по моделям не хватает свечей.")
+    m1 = stitch(_to_m1(_closed_only(df, 1)))[0]
+    m1 = m1[m1.index < _bkey(bar_close).tz_localize(None)]           # та же свеча, что у сигнала, и ничего позже
+    if not len(m1) or m1.index[-1] + pd.Timedelta(minutes=1) != _bkey(bar_close).tz_localize(None):
+        return miss("Для расчёта по моделям не хватает свечей.")
+    votes = _aic.module_votes(c["x"].to_frame().T, invert=set())      # исходные голоса, как при обучении
+    out = _sgm.score(model, _sgm._f.features(m1).iloc[-1], votes, pair.endswith(" OTC"), expiry, direction, payout)
+    return out or miss("Для этой пары и срока прогноза моделей пока нет.")
 
 
 def _ai_center_step(pair, m1, res, px, ts, pay):
@@ -720,7 +756,7 @@ def _ai_research_state():
 def _ai_research_run(what="research"):
     """what="research" — исследование (+ обучение центра решений, если AI_CENTER); "center" — только обучение центра."""
     global AI
-    if what in ("center", "methods", "impulse", "features", "quant", "fable") and not AI_CENTER:
+    if what in ("center", "methods", "impulse", "features", "quant", "fable", "signal") and not AI_CENTER:
         print("Центр решений выключен (AI_CENTER = False).")
         return
     code = ("import sys, gc, wog.ai_fix as f; f.apply(split_markets=%r, research_days=%r, mtf_quant=%r, center=%r, sideways_fix=%r); "
@@ -737,6 +773,8 @@ def _ai_research_run(what="research"):
         code += "import wog.quant_prob as m; m.run(sys.argv[1], sys.argv[2])"
     elif what == "fable":                                        # 23.12: Fable-only, свои признаки и модель — только отчёт
         code += "import wog.fable_core as m; m.run(sys.argv[1], sys.argv[2])"
+    elif what == "signal":                                       # 23.12: модели показателей сигнала — только показ в панели
+        code += "import wog.signal_models as m; m.run(sys.argv[1], sys.argv[2])"
     elif AI_CENTER:
         code += ("import wog.ai_center as c; c.FORCED_H = %d; c.train_from_archive(sys.argv[1], sys.argv[2])"
                  % int(globals().get("FORCED_EXPIRY_MIN", 2)))           # 17.12: фильтр FORCED — на экспирации FORCED
@@ -763,6 +801,8 @@ def _ai_research_run(what="research"):
             print("🔬 Quant готов. Отчёт: print(ai_quant_report())")
         elif p.returncode == 0 and what == "fable":
             print("🔬 Fable-only готов. Отчёт: print(ai_fable_report())")
+        elif p.returncode == 0 and what == "signal":
+            print("📊 Модели сигнала обучены. Отчёт: print(ai_signal_models_report())")
         elif p.returncode == 0:
             AI = _ai_make()                                  # новые правила и фильтры — сразу в работу
             st = _ai_research_state()
@@ -903,6 +943,23 @@ def ai_fable_report():
     return _ai_last_report("fable_core_report_", "Расчёта Fable-only ещё не было: ai_fable_exam()")
 
 
+def ai_signal_models_train(wait=False):
+    """23.12: обучить модели показателей сигнала сейчас (сами обучаются раз в AI_SIGNAL_MODELS_HOURS часов)."""
+    if _AI_RS["running"]:
+        print("Уже идёт исследование или обучение.")
+        return
+    _SGM["tried"] = time.time()
+    th = threading.Thread(target=_ai_research_run, args=("signal",), daemon=True)
+    th.start()
+    print("📊 Обучение моделей сигнала запущено в отдельном процессе. Отчёт потом: print(ai_signal_models_report())")
+    if wait:
+        th.join()
+
+
+def ai_signal_models_report():
+    return _ai_last_report("signal_models_report_", "Обучения ещё не было: ai_signal_models_train()")
+
+
 def ai_research_report():
     path = _ai_research_state().get("report")
     if not path or not os.path.exists(path):
@@ -928,6 +985,11 @@ def _ai_research_scheduler():
                 if why:
                     print(f"🧠 Центр решений: переобучение — {why}")
                     _ai_research_run("center")              # нет модели / сменился список перевёрнутых методов / пора
+            if AI_CENTER and AI_SIGNAL_MODELS_HOURS and not _AI_RS["running"]:
+                _signal_models()                            # 23.12: модели показателей сигнала; после ошибки — не раньше чем через срок
+                if time.time() - max(_SGM["tried"], _SGM["mtime"] or 0) > AI_SIGNAL_MODELS_HOURS * 3600:
+                    _SGM["tried"] = time.time()
+                    _ai_research_run("signal")
             if (SIGNAL_RULES and SIGNAL_RULES_EVERY_HOURS and not _SR["running"]
                     and time.time() - max(_SR["last"], _SR["mtime"] or 0) > SIGNAL_RULES_EVERY_HOURS * 3600):
                 _sr_model()
