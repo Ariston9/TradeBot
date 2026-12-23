@@ -238,9 +238,13 @@ def _center_eval(pair, m1, pay):
     """Признаки, голоса и решение центра по закрытым свечам m1 (dt_utc/open/high/low/close)."""
     from wog_ai.ai_engine import stitch, _to_m1
     from wog_ai.feature_engineering import latest_features
-    x = latest_features(stitch(_to_m1(m1))[0], window=1000)
-    votes = _aic.module_votes(x.to_frame().T)
-    return {"x": x, "votes": votes, "dec": _aic.decide(_center_model(), x, pair, pay, votes)}
+    from wog_ai.signal_filter import data_anomalies
+    m1s, steps = stitch(_to_m1(m1))
+    with CALC_LOCK:                                              # 23.12: по одной паре — так вся пачка считается быстрее
+        x = latest_features(m1s, window=1000)
+        votes = _aic.module_votes(x.to_frame().T)
+    return {"x": x, "votes": votes, "dec": _aic.decide(_center_model(), x, pair, pay, votes),
+            "regime": _regime_from(x, m1s, "PRICE_STEP_RECENT" in data_anomalies(m1s, step_flags=steps))}   # для _ai_regime (c10)
 
 
 import wog.signal_rules as _sr                                   # 18.12: правила по журналу сигналов

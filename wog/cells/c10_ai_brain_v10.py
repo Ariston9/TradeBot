@@ -312,12 +312,27 @@ def overlay_report():
     return "\n".join(lines)
 
 
+def _regime_from(x, m1s, step):
+    """Режим рынка из готовых признаков x последней свечи и сшитых свечей m1s."""
+    c = m1s["close"].values[-61:]
+    path = float(np.abs(np.diff(c)).sum())
+    return {"mregime": x.get("mregime"), "mr_dir": float(x.get("mr_dir") or 0.0), "sl21": float(x.get("sl21") or 0.0),
+            "rank60": float(x.get("pct_rank60")) if x.get("pct_rank60") == x.get("pct_rank60") else None,   # 18.12
+            "step": step,
+            "er60": abs(c[-1] - c[0]) / path if path > 0 else 0.0}   # эффективность движения за 60 мин (0 — на месте, 1 — по прямой)
+
+
 def _ai_regime(pair, bc):
     """Режим рынка AI Engine по 1100 закрытым свечам M1: {"mregime", "mr_dir", "step", "er60"} или None (нет пакета/данных).
     Нужна загруженная ячейка AI Engine (c14). ~0,1 с на расчёт; одна пара — один расчёт за свечу."""
     key = (pair, bc)
     if key in _AI_REGIME_CACHE:
         return _AI_REGIME_CACHE[key]
+    ready = globals().get("ai_center_now")                       # 23.12: центр уже посчитал те же признаки на этой свече
+    ready = (ready(pair, bc, wait=False) or {}).get("regime") if callable(ready) else None
+    if ready:
+        _AI_REGIME_CACHE[key] = ready
+        return ready
     out = None
     try:
         from wog_ai.ai_engine import stitch, _to_m1
@@ -327,13 +342,9 @@ def _ai_regime(pair, bc):
         df = _closed_only(df, 1) if df is not None else None
         if df is not None and len(df) >= 1000:
             m1s, steps = stitch(_to_m1(df))
-            x = latest_features(m1s, window=1000)
-            c = m1s["close"].values[-61:]
-            path = float(np.abs(np.diff(c)).sum())
-            out = {"mregime": x.get("mregime"), "mr_dir": float(x.get("mr_dir") or 0.0), "sl21": float(x.get("sl21") or 0.0),
-                   "rank60": float(x.get("pct_rank60")) if x.get("pct_rank60") == x.get("pct_rank60") else None,   # 18.12
-                   "step": "PRICE_STEP_RECENT" in data_anomalies(m1s, step_flags=steps),
-                   "er60": abs(c[-1] - c[0]) / path if path > 0 else 0.0}   # эффективность движения за 60 мин (0 — на месте, 1 — по прямой)
+            with CALC_LOCK:
+                x = latest_features(m1s, window=1000)
+            out = _regime_from(x, m1s, "PRICE_STEP_RECENT" in data_anomalies(m1s, step_flags=steps))
     except Exception as e:
         print(f"⚠️ AI-режим [{pair}]:", e)
     if len(_AI_REGIME_CACHE) > 500:

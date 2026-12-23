@@ -650,7 +650,83 @@ def _decide(pair, raw1, raw5, raw15, now=None, enforce_fresh=True, ignore_sessio
 
 
 # ------------------------- ЛОГ И ОЦЕНКА РЕЗУЛЬТАТА --------------------
+# 23.12: запись журнала не задерживает сигнал. log_signal кладёт строку в очередь, фоновый поток пишет накопленное
+# одним разом. _read_log сначала дописывает очередь, поэтому любой читатель видит журнал целиком.
+CALC_LOCK = globals().get("CALC_LOCK") or threading.Lock()      # тяжёлый расчёт признаков — по одной паре: 8 потоков сразу считают вдвое дольше
+LOG_WRITE_IDLE_SEC = 1.0      # писать журнал, когда новых строк нет N сек …
+LOG_WRITE_MAX_SEC  = 5.0      # … но не позже N сек после первой
+if "_LOG_ROWS" not in globals():
+    from collections import deque
+    _LOG_ROWS, _LOG_JOBS, _LOG_Q_LOCK = deque(), deque(), threading.Lock()
+    _LOG_STATE = {"running": False, "last": 0.0}
+
+
+def _log_flush():
+    """Дописывает очередь строк в CSV. При ошибке записи строки остаются в очереди до следующей попытки."""
+    if not _LOG_ROWS:
+        return True
+    with CSV_LOCK:
+        rows = list(_LOG_ROWS)
+        if not rows:
+            return True
+        try:
+            df = _read_log_file()
+            with warnings.catch_warnings():                      # пустые колонки (уровни и т.п.) — не ошибка
+                warnings.simplefilter("ignore", FutureWarning)
+                for row in rows:
+                    new = pd.DataFrame([row])
+                    df = new if df.empty else pd.concat([df, new], ignore_index=True)
+            df["evaluated"] = df["evaluated"].map(lambda v: str(v) == "True")
+            df.to_csv(LOG_FILE, index=False)
+        except Exception as e:
+            print(f"⚠️ Журнал: строки ({len(rows)}) пока не записаны, повторю:", type(e).__name__, e)
+            return False
+        for _ in rows:
+            _LOG_ROWS.popleft()
+    return True
+
+
+def _log_worker():
+    first = time.time()
+    while True:
+        while time.time() - _LOG_STATE["last"] < LOG_WRITE_IDLE_SEC and time.time() - first < LOG_WRITE_MAX_SEC:
+            time.sleep(0.1)
+        ok = _log_flush()
+        while _LOG_JOBS:
+            fn, args = _LOG_JOBS.popleft()
+            try:
+                fn(*args)
+            except Exception as e:
+                print("⚠️ Фоновая запись:", type(e).__name__, e)
+        if not ok:
+            time.sleep(5)
+        with _LOG_Q_LOCK:
+            if not _LOG_ROWS and not _LOG_JOBS:
+                _LOG_STATE["running"] = False
+                return
+        first = time.time()
+
+
+def _log_later(row=None, job=None):
+    """Строка журнала (row) или другая медленная запись (job = (функция, аргументы)) — в фоновую очередь."""
+    with _LOG_Q_LOCK:
+        if row is not None:
+            _LOG_ROWS.append(row)
+        if job is not None:
+            _LOG_JOBS.append(job)
+        _LOG_STATE["last"] = time.time()
+        if _LOG_STATE["running"]:
+            return
+        _LOG_STATE["running"] = True
+    threading.Thread(target=_log_worker, daemon=True, name="wog-log").start()
+
+
 def _read_log():
+    _log_flush()
+    return _read_log_file()
+
+
+def _read_log_file():
     try:
         df = pd.read_csv(LOG_FILE, dtype={"result": "string"})
     except (FileNotFoundError, pd.errors.EmptyDataError):
@@ -673,14 +749,7 @@ def log_signal(pair, direction, probability, expiry_min, entry_price, indicators
            "probability": probability, "expiry_min": expiry_min, "entry_price": entry_price,
            "evaluated": False, "result": ""}
     row.update({k: v for k, v in (indicators or {}).items() if k != "memory_features"})  # признаки только в SQLite
-    with CSV_LOCK:
-        df = _read_log()
-        new = pd.DataFrame([row])
-        with warnings.catch_warnings():                      # пустые колонки (уровни и т.п.) — не ошибка
-            warnings.simplefilter("ignore", FutureWarning)
-            df = new if df.empty else pd.concat([df, new], ignore_index=True)
-        df["evaluated"] = df["evaluated"].map(lambda v: str(v) == "True")
-        df.to_csv(LOG_FILE, index=False)
+    _log_later(row=row)
 
 
 def evaluate_signal_entry(entry_row, df1=None):

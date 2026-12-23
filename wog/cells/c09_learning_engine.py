@@ -155,8 +155,8 @@ def _learning_engine_log_signal(pair, direction, probability, expiry_min,
     result = _BASE_LOG_SIGNAL(pair, direction, probability, expiry_min,
                               entry_price, indicators, ts=ts)
     try:
-        _memory_add_signal(pair, direction, expiry_min, indicators or {},
-                           ts or datetime.now(timezone.utc))
+        _log_later(job=(_memory_add_signal, (pair, direction, expiry_min, dict(indicators or {}),
+                                             ts or datetime.now(timezone.utc))))      # 23.12: фоном, сигнал не ждёт Диск
     except Exception as e:
         print("⚠️ Learning Engine snapshot error:", e)
     return result
