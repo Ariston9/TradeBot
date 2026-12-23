@@ -731,7 +731,7 @@ def train(D, out_dir, log=print, invert=None, save=True, extra_head=()):
             model["exam"][(m, h)] = {"valid": (acc_v, n_v, lo_v), "vault": (acc2, n2, lo2)}
             line.append(f"  порог уверенности {thr * 100 + 50:.1f}% (верхние {round((1 - q) * 100)}%): ПРОВЕРКА {acc_v * 100:.1f}% "
                         f"(n {n_v}, нижн. {lo_v * 100:.1f}%) → СЕЙФ {acc2 * 100:.1f}% (n {n2}, нижн. {lo2 * 100:.1f}%) → "
-                        + ("✅ допущено" if ok_v else "❌ не подтвердилось — NO TRADE"))
+                        + ("✅ первая сдача" if ok_v else "❌ не подтвердилось — NO TRADE"))
         bins = np.array([0, 0.45, 0.48, 0.5, 0.52, 0.55, 1.0])   # 5) калибровка в сейфе: обещанная вероятность против факта
         cal = []
         for lo_b, hi_b in zip(bins[:-1], bins[1:]):
@@ -751,40 +751,16 @@ def train(D, out_dir, log=print, invert=None, save=True, extra_head=()):
     rep += frep + [""]
     if not save:
         return model, rep
-    return save_model(model, rep, D, out_dir, log=log, extra_head=extra_head, t_start=t_start)
+    return _finish(model, rep, D, out_dir, log=log, extra_head=extra_head, t_start=t_start)
 
 
 # 19.12: «направление всегда» (экзамен центр против FORCED, уровни сигнала) — в wog/ai_always.py
 try:
     from wog.ai_always import train_always, decide_always, GRADES, ALWAYS_STRIDE, ALWAYS_MIN_DIS, GRADE_Q, mirror_xy, mirror_z, SYMMETRIC
+    from wog.center_exam import finish as _finish             # 23.12: выбор модели (новая или прежняя), допуск, запись
 except ImportError:
+    from center_exam import finish as _finish
     from ai_always import train_always, decide_always, GRADES, ALWAYS_STRIDE, ALWAYS_MIN_DIS, GRADE_Q, mirror_xy, mirror_z, SYMMETRIC
-
-
-def save_model(model, rep, D, out_dir, log=print, extra_head=(), t_start=None):
-    """Запись модели центра и отчёта (18.12: отдельно от обучения — для экзамена переворота методов)."""
-    rdir = os.path.join(out_dir, "research")
-    t_start = time.time() if t_start is None else t_start
-    bounds = {m: [pd.Timestamp(x) for x in b] for m, b in model["bounds"].items()}
-    path_m = os.path.join(rdir, MODEL_FILE)
-    if os.path.exists(path_m):
-        os.replace(path_m, path_m + ".prev")
-    pickle.dump(model, open(path_m, "wb"))
-    head = [f"# Центр решений AI Engine — обучение {datetime.now(timezone.utc):%d.%m.%Y %H:%M} UTC", "",
-            f"Данные: {D.asset.nunique()} инструментов, {len(D)} свечей. Части по времени (обучение | проверка | сейф): "
-            + "; ".join(f"{'OTC' if m else 'реальные'} {b[0]:%d.%m} | {b[1]:%d.%m %H:%M} | {b[2]:%d.%m %H:%M} — {b[3]:%d.%m}" for m, b in bounds.items()),
-            "Допущено к торговле (рынок × экспирация): "
-            + (", ".join(f"{'OTC' if m else 'реальные'} {h} мин" for (m, h), v in model["approved"].items() if v) or "ничего — центр отвечает NO TRADE"),
-            "Фильтр FORCED допущен: " + (", ".join("OTC" if m else "реальные" for m, v in model["forced"].items() if v.get("approved"))
-                                         or "нет — FORCED идёт как раньше, вердикт центра только в журнал"),
-            "Направление по запросу даёт центр (вместо FORCED): "
-            + (", ".join(f"{'OTC' if m else 'реальные'} {h} мин" for (m, h), v in sorted((model.get("always") or {}).items())
-                         if v.get("approved")) or "нигде — направление даёт FORCED, центр задаёт уровень уверенности"),
-            *extra_head, f"Время: {time.time() - t_start:.0f} с", ""]
-    txt = "\n".join(head + rep)
-    open(os.path.join(rdir, f"center_report_{datetime.now(timezone.utc):%Y%m%d_%H%M}.md"), "w", encoding="utf-8").write(txt)
-    log(f"Центр решений: модель → {path_m}")
-    return model, txt
 
 
 def _exam_score(model):
@@ -805,7 +781,7 @@ def train_from_archive(candles_dir, out_dir, log=print):
     """18.12: экзамен переворота методов — центр учится без переворота и с ним; в бой идёт переворот, только если
     с ним в сейфе допущено больше (при равенстве — больше суммарный запас нижних границ над безубытком)."""
     t0 = time.time()
-    D = build_center_data(candles_dir, log=log)
+    D = full = build_center_data(candles_dir, log=log)           # full — с голосами до и после переворота: для сравнения моделей
     inv_cols = [c for c in D.columns if c.startswith("inv_mod_")]
     if not INVERT_METHODS or not inv_cols:
         return train(D, out_dir, log=log, invert=set())
@@ -821,11 +797,11 @@ def train_from_archive(candles_dir, out_dir, log=print):
     win = si[0] > sr[0] or (si[0] == sr[0] and si[0] > 0 and si[1] > sr[1])
     line = (f"Переворот методов ({len(INVERT_METHODS)}: {', '.join(n for _, n in sorted(INVERT_METHODS))}): "
             f"с переворотом допущено {si[0]} (запас {si[1] * 100:+.1f} п.), без — {sr[0]} (запас {sr[1] * 100:+.1f} п.) → "
-            + ("✅ экзамен сдан, переворот в бою" if win else "❌ экзамен не сдан, центр работает на исходных голосах"))
+            + ("✅ экзамен сдан, новая модель — с переворотом" if win else "❌ экзамен не сдан, новая модель — на исходных голосах"))
     log(line)
     if win:
-        return save_model(mi, ri, Di, out_dir, log=log, extra_head=(line,), t_start=t0)
-    return save_model(mr, rr, D, out_dir, log=log, extra_head=(line,), t_start=t0)
+        return _finish(mi, ri, full, out_dir, log=log, extra_head=(line,), t_start=t0)
+    return _finish(mr, rr, full, out_dir, log=log, extra_head=(line,), t_start=t0)
 
 
 # ----------------------------- ФИЛЬТР FORCED: БРАТЬ ЛИ СИГНАЛ (17.12) ------------------------------
@@ -942,7 +918,7 @@ def train_forced(D, seg, regimes, log=print):
         out[m] = res
         rep.append(f"  оставить {keep * 100:.0f}% сигналов (P(выигрыш) ≥ {thr * 100:.1f}%): ПРОВЕРКА {acc_v * 100:.1f}% (n {n_v}, "
                    f"нижн. {lo_v * 100:.1f}%) → СЕЙФ {acc2 * 100:.1f}% (n {n2}, нижн. {lo2 * 100:.1f}%; половины "
-                   f"{halves[0] * 100:.1f} / {halves[1] * 100:.1f}%) → " + ("✅ допущен" if ok else "❌ не подтвердился"))
+                   f"{halves[0] * 100:.1f} / {halves[1] * 100:.1f}%) → " + ("✅ первая сдача" if ok else "❌ не подтвердился"))
         top = np.argsort(-np.abs(w[:len(FORCED_NAMES)]))[:6]
         rep.append("  главные признаки (+ = за выигрыш): " + ", ".join(f"{FORCED_NAMES[i]} {w[i]:+.3f}" for i in top))
     log(" | ".join(rep[:3]))

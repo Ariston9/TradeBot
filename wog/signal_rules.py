@@ -12,7 +12,9 @@
   ПОИСК    — условие лучше всех сигналов группы (биномиальный тест), поправка на перебор (Бенджамини — Хохберг);
   ПРОВЕРКА — результат повторился (лучше всех сигналов группы на этом отрезке);
   СЕЙФ     — нижняя граница 95% выше безубытка, обе половины сейфа выше безубытка и лучше всех сигналов группы.
-Только тогда правило допускается (approved) и применяется ботом; иначе — только отчёт.
+Это первая сдача. 23.12: правило замораживается и сдаёт второй экзамен на сигналах, которых при поиске ещё не было.
+Допуск (approved) — только две сдачи подряд; несданный период снимает правило, и ищется новое. Раньше поиск и экзамен
+повторялись каждый день почти на тех же сигналах, и правило могло пройти случайно.
 """
 import json
 import math
@@ -28,13 +30,16 @@ MIN_DATE = "2026-12-17 18:00"      # раньше — индикаторы бо�
 SPLIT = (0.50, 0.75)
 MIN_GROUP = 300                    # меньше сигналов с итогом в группе — не искать
 MIN_N_SEARCH, MIN_N_VALID, MIN_N_VAULT = 60, 30, 30
+BLOCK_N = 60                       # сигналов по правилу в каждом следующем экзамене
 FDR_Q = 0.10
 TOP_SINGLE = 30                    # лучшие одиночные условия, из которых строятся пары
 QS = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
 try:                                        # 18.12: выплаты и безубыток — один словарь на проект (wog/market.py)
     from wog import market as _mk
+    from wog.center_exam import twice as _twice
 except ImportError:
     import market as _mk
+    from center_exam import twice as _twice
 BREAKEVEN = {0: _mk.BREAKEVEN["REAL"], 1: _mk.BREAKEVEN["OTC"]}   # реальные 85% / OTC 92% — если в журнале нет выплаты
 OUT_SUFFIX = ("_OFF", "_2M", "_3M", "_RND")
 
@@ -306,11 +311,39 @@ def search_group(G, log_fn=print):
     return best, base, be, len(cands), len(surv)
 
 
+def recheck(prev, G):
+    """Замороженное правило прошлого обучения на новых сигналах группы G → группа с добавленными периодами
+    или None (правила нет, первый экзамен не сдан или очередной провален: искать заново)."""
+    if not prev or not prev.get("rule") or not prev.get("periods") or not prev["periods"][-1]["ok"]:
+        return None
+    G = G.sort_values("t").reset_index(drop=True)
+    t = pd.to_datetime(G.t, utc=True)
+    win = G.win.to_numpy(float)
+    take = mask_of(G, [tuple(c) for c in prev["rule"]["conds"]])
+    hist = list(prev["periods"])
+    while True:
+        new = (t > pd.Timestamp(hist[-1]["to"])).to_numpy()
+        idx = np.nonzero(new & take)[0]
+        if len(idx) < BLOCK_N:
+            break
+        end = t[idx[BLOCK_N - 1]]
+        idx = idx[(t[idx] <= end).to_numpy()]
+        k, n = int(win[idx].sum()), len(idx)
+        lo = _wilson(k, n)
+        rest = win[new & ~take & (t <= end).to_numpy()]              # после допуска отсеянные уходят в тень и сюда не попадают
+        ok = lo > float(G.be.median()) and (len(rest) < 10 or k / n > float(rest.mean()))
+        hist.append({"to": end.isoformat(), "n": n, "acc": k / n, "lo": lo, "ok": bool(ok)})
+        if not hist[-1]["ok"]:
+            return None
+    return dict(prev, periods=hist, approved=_twice(hist))
+
+
 def train(log, candles_dir, asset_of, out_dir, min_date=MIN_DATE, log_fn=print):
     """Обучение по журналу → signal_rules.json и текстовый отчёт."""
     t0 = datetime.now(timezone.utc)
     D = build_dataset(log, candles_dir, asset_of, min_date, log_fn)
     model = {"trained_at": t0.isoformat(), "min_date": min_date, "groups": {}}
+    old = (load(out_dir) or {}).get("groups") or {}
     rep = [f"📒 Правила по журналу сигналов: {t0:%d.%m %H:%M} UTC; сигналы с {min_date} UTC, итог — по живой цене."]
     if D.empty:
         rep.append("Нет сигналов с итогом после этой даты.")
@@ -322,6 +355,14 @@ def train(log, candles_dir, asset_of, out_dir, min_date=MIN_DATE, log_fn=print):
             name = f"{fam} · {'OTC' if otc else 'реальные'}"
             if len(G) < MIN_GROUP:
                 rep.append(f"\n{name}: {len(G)} сигналов, {G.win.mean() * 100:.1f}% — мало для поиска (нужно {MIN_GROUP}).")
+                continue
+            kept = recheck(old.get(key), G)
+            if kept:                                                 # правило ждёт следующего экзамена или уже допущено
+                rep.append(f"\n{name}: {len(G)} сигналов. Правило прежнее: {kept['rule']['desc']}\n  экзамены: "
+                           + " → ".join(f"{p['acc'] * 100:.1f}% (n {p['n']}, нижн. {p['lo'] * 100:.1f}%) ✅" for p in kept["periods"])
+                           + (" — ДОПУЩЕНО (две сдачи подряд)" if kept["approved"] else
+                              f" — ждёт второго экзамена на новых сигналах (нужно {BLOCK_N} по правилу)"))
+                model["groups"][key] = dict(kept, n=int(len(G)))
                 continue
             best, base, be, nc, ns = search_group(G.copy(), log_fn)
             rep.append(f"\n{name}: {len(G)} сигналов; все сигналы — поиск {base[0][0] * 100:.1f}%, проверка "
@@ -336,10 +377,12 @@ def train(log, candles_dir, asset_of, out_dir, min_date=MIN_DATE, log_fn=print):
                 rep.append(f"  БРАТЬ, ТОЛЬКО ЕСЛИ: {describe(best['conds'])} (≈{best['share'] * 100:.0f}% сигналов)")
                 rep.append(f"  поиск {s[0] * 100:.1f}% (n {s[1]}) → проверка {v[0] * 100:.1f}% (n {v[1]}) → СЕЙФ "
                            f"{t[0] * 100:.1f}% (n {t[1]}, нижн. {t[2] * 100:.1f}%; половины {best['halves'][0] * 100:.1f} / "
-                           f"{best['halves'][1] * 100:.1f}%) → " + ("✅ допущено" if best["approved"] else "❌ не подтвердилось"))
+                           f"{best['halves'][1] * 100:.1f}%) → " + ("✅ первая сдача, нужна вторая на новых сигналах" if best["approved"] else "❌ не подтвердилось"))
                 g.update(rule={"conds": [list(c) for c in best["conds"]], "desc": describe(best["conds"]),
                                "search": best["search"], "valid": best["valid"], "vault": best["vault"],
-                               "halves": best["halves"], "share": best["share"]}, approved=best["approved"])
+                               "halves": best["halves"], "share": best["share"]},
+                         periods=[{"to": pd.to_datetime(G.t, utc=True).max().isoformat(), "n": int(t[1]), "acc": float(t[0]),
+                                   "lo": float(t[2]), "ok": bool(best["approved"])}])
             model["groups"][key] = g
     txt = "\n".join(rep)
     os.makedirs(out_dir, exist_ok=True)

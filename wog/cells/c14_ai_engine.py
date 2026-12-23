@@ -73,6 +73,8 @@ from wog_ai import model_monitor as _mm
 from wog_ai import research as _rs
 from wog_ai import ensemble_engine as _ee
 import wog.ai_center as _aic                                     # 16.12: центр решений (wog/ai_center.py)
+import wog.center_exam as _cex                                   # 23.12: замена модели центра и допуск (две сдачи подряд)
+importlib.reload(_cex)
 importlib.reload(_aic)
 _aic.FORCED_H = int(globals().get("FORCED_EXPIRY_MIN", _aic.FORCED_H))   # 17.12: экспирация FORCED из настроек бота (c06)
 import wog.signal_models as _sgm                                 # 23.12: точность, уверенность и стабильность сигнала по моделям (только показ)

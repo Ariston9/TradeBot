@@ -15,7 +15,8 @@ _wilson_lo = _ind.wilson_lo
 # ----------------------------- «НАПРАВЛЕНИЕ ВСЕГДА» ------------------------------------------------
 # По запросу пользователя бот всегда даёт направление. Кто его даёт — центр или FORCED — решает экзамен:
 # центр заменяет FORCED, если в СЕЙФЕ там, где они расходятся, центр прав чаще (нижняя граница Уилсона > 50%,
-# расхождений ≥ ALWAYS_MIN_DIS) и на ПРОВЕРКЕ его точность тоже выше. Свечи — каждая ALWAYS_STRIDE-я минута:
+# расхождений ≥ ALWAYS_MIN_DIS), на ПРОВЕРКЕ его точность тоже выше, а в СЕЙФЕ нижняя граница его точности выше
+# безубытка (23.12). Допуск — после второй сдачи подряд на новых свечах (wog/center_exam.py). Свечи — каждая ALWAYS_STRIDE-я минута:
 # соседние почти одинаковы, иначе число независимых случаев завышено.
 # Уровень уверенности — вероятность центра в сторону выданного направления; границы — по ПРОВЕРКЕ
 # (верхние 15% — сильный, следующие 35% — средний, остальные — слабый), точность каждого уровня — по СЕЙФУ.
@@ -73,7 +74,9 @@ def train_always(D, seg, h, p, y):
         lo = _wilson_lo(k, nd)
         acc_va = (float(hc[va].mean()), float(hf[va].mean()))
         acc_vt = (float(hc[vt].mean()), float(hf[vt].mean()))
-        appr = bool(nd >= ALWAYS_MIN_DIS and lo > 0.5 and acc_va[0] > acc_va[1])
+        nv = int(vt.sum())
+        lo_c = _wilson_lo(int(hc[vt].sum()), nv)                     # 23.12: мало быть лучше FORCED — нужно быть выше безубытка
+        appr = bool(nd >= ALWAYS_MIN_DIS and lo > 0.5 and acc_va[0] > acc_va[1] and lo_c > be)
         grades, stats = {}, {}
         for src in ("CENTER", "FORCED"):
             q, hit = qs[src], hits[src]
@@ -86,12 +89,12 @@ def train_always(D, seg, h, p, y):
                 st[g] = (w / n if n else float("nan"), n, _wilson_lo(w, n))
             grades[src], stats[src] = thr, st
         out[(m, h)] = {"approved": appr, "acc_valid": acc_va, "acc_vault": acc_vt, "dis": (k, nd, lo),
-                       "grades": grades, "stats": stats, "n_vault": int(vt.sum())}
+                       "grades": grades, "stats": stats, "n_vault": nv}
         src = "CENTER" if appr else "FORCED"
-        rep.append(f"  {name}: СЕЙФ — центр {acc_vt[0] * 100:.1f}%, FORCED {acc_vt[1] * 100:.1f}% (n {int(vt.sum())}); "
+        rep.append(f"  {name}: СЕЙФ — центр {acc_vt[0] * 100:.1f}% (нижн. {lo_c * 100:.1f}%, безубыток {be * 100:.1f}%), FORCED {acc_vt[1] * 100:.1f}% (n {int(vt.sum())}); "
                    f"где расходятся — центр прав {k / nd * 100 if nd else float('nan'):.1f}% из {nd} (нижн. {lo * 100:.1f}%); "
                    f"ПРОВЕРКА — центр {acc_va[0] * 100:.1f}%, FORCED {acc_va[1] * 100:.1f}% → "
-                   + ("✅ направление даёт центр" if appr else "❌ направление даёт FORCED"))
+                   + ("✅ первая сдача" if appr else "❌ экзамен не сдан"))
         rep.append(f"    уровни ({'центр' if appr else 'FORCED'}, СЕЙФ; безубыток {be * 100:.1f}%): "
                    + "; ".join(f"{g} {v[0] * 100:.1f}% (n {v[1]}, нижн. {v[2] * 100:.1f}%)" for g, v in stats[src].items()))
     return out, rep

@@ -216,7 +216,7 @@ ALWAYS_DIRECTION = True     # False — как раньше: отсеянный 
 AI_DIR_LIVE = True          # False — центр не заменяет FORCED никогда (только уровень уверенности)
 AI_DIR_SOURCE = "CENTER"     # 19.12: "CENTER" — направление всегда даёт центр; "EXAM" — только после экзамена
 REASON_TRANSLATE_RU["AI_DIRECTION"] = "Направление AI-центра: на экзамене он угадывал чаще, чем FORCED"
-REASON_TRANSLATE_RU["AI_DIRECTION_NOEXAM"] = "Направление AI-центра (экзамен против FORCED ещё не сдан)"
+REASON_TRANSLATE_RU["AI_DIRECTION_NOEXAM"] = "Направление AI-центра (экзамен направления ещё не сдан)"
 
 # 18.12: блокеры свечи для C-сигналов, как у A/B: напр. ("SPIKE", "LOW_VOLATILITY") — сигнал не отправляется, пишется как
 # <сетап>_OFF с этой причиной и проверяется живой ценой. () — не блокировать (по журналу 18.12: C на OTC с LOW_VOLATILITY
