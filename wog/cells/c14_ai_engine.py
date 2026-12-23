@@ -720,7 +720,7 @@ def _ai_research_state():
 def _ai_research_run(what="research"):
     """what="research" — исследование (+ обучение центра решений, если AI_CENTER); "center" — только обучение центра."""
     global AI
-    if what in ("center", "methods", "impulse", "features", "quant") and not AI_CENTER:
+    if what in ("center", "methods", "impulse", "features", "quant", "fable") and not AI_CENTER:
         print("Центр решений выключен (AI_CENTER = False).")
         return
     code = ("import sys, gc, wog.ai_fix as f; f.apply(split_markets=%r, research_days=%r, mtf_quant=%r, center=%r, sideways_fix=%r); "
@@ -735,6 +735,8 @@ def _ai_research_run(what="research"):
         code += "import wog.cont_exam as m; m.run(sys.argv[1], sys.argv[2])"
     elif what == "quant":                                        # 23.12: условные вероятности сочетаний — только отчёт
         code += "import wog.quant_prob as m; m.run(sys.argv[1], sys.argv[2])"
+    elif what == "fable":                                        # 23.12: Fable-only, свои признаки и модель — только отчёт
+        code += "import wog.fable_core as m; m.run(sys.argv[1], sys.argv[2])"
     elif AI_CENTER:
         code += ("import wog.ai_center as c; c.FORCED_H = %d; c.train_from_archive(sys.argv[1], sys.argv[2])"
                  % int(globals().get("FORCED_EXPIRY_MIN", 2)))           # 17.12: фильтр FORCED — на экспирации FORCED
@@ -759,6 +761,8 @@ def _ai_research_run(what="research"):
             print("🔬 Экзамен признаков готов. Отчёт: print(ai_features_report())")
         elif p.returncode == 0 and what == "quant":
             print("🔬 Quant готов. Отчёт: print(ai_quant_report())")
+        elif p.returncode == 0 and what == "fable":
+            print("🔬 Fable-only готов. Отчёт: print(ai_fable_report())")
         elif p.returncode == 0:
             AI = _ai_make()                                  # новые правила и фильтры — сразу в работу
             st = _ai_research_state()
@@ -881,6 +885,22 @@ def ai_quant_exam(wait=False):
 
 def ai_quant_report():
     return _ai_last_report("quant_report_", "Расчёта Quant ещё не было: ai_quant_exam()")
+
+
+def ai_fable_exam(wait=False):
+    """23.12: Fable-only — свои признаки из котировок и своя модель, без голосов WOG; на сигналы не влияет."""
+    if _AI_RS["running"]:
+        print("Уже идёт исследование или обучение.")
+        return
+    th = threading.Thread(target=_ai_research_run, args=("fable",), daemon=True)
+    th.start()
+    print("🔬 Fable-only запущен в отдельном процессе. Отчёт потом: print(ai_fable_report())")
+    if wait:
+        th.join()
+
+
+def ai_fable_report():
+    return _ai_last_report("fable_core_report_", "Расчёта Fable-only ещё не было: ai_fable_exam()")
 
 
 def ai_research_report():
