@@ -520,9 +520,10 @@ def design(S, regime, otc, regimes):
 CENTER_MIN_ROWS = 1000         # 18.12: пары с историей короче — не в обучении (было 1500: из OTC попадали 2 пары)
 
 
-def build_center_data(candles_dir, log=print, min_rows=None):
+def build_center_data(candles_dir, log=print, min_rows=None, votes=False):
     """Таблица для обучения: по каждой паре архива — оценки модулей, режим, исходы на 1/2/3 мин (вход по открытию следующей
-    свечи, ≈ вход бота через секунды). Признаки — тем же build_features, что у исследования (без разрывов, последние N дней)."""
+    свечи, ≈ вход бота через секунды). Признаки — тем же build_features, что у исследования (без разрывов, последние N дней).
+    votes=True — ещё и исходные голоса методов, колонки "vote_<модуль>: <метод>" (для signal_methods)."""
     import glob
     from wog_ai import research as rs
     from wog_ai.ai_engine import stitch
@@ -547,6 +548,10 @@ def build_center_data(candles_dir, log=print, min_rows=None):
             Si = module_scores(F, Vi).astype("float32")
             for c in Si.columns:
                 out["inv_" + c] = Si[c].values
+        if votes:
+            for mk, vv in V.items():
+                for n, v in vv.items():
+                    out[f"vote_{mk}: {n}"] = np.asarray(v).astype("int8")
         out["mregime"] = F["mregime"].values
         for h in EXPIRIES:
             out[f"y{h}"] = Y[f"y{h}"].values.astype("float32")
@@ -781,10 +786,13 @@ def train_from_archive(candles_dir, out_dir, log=print):
     """18.12: экзамен переворота методов — центр учится без переворота и с ним; в бой идёт переворот, только если
     с ним в сейфе допущено больше (при равенстве — больше суммарный запас нижних границ над безубытком)."""
     t0 = time.time()
-    D = full = build_center_data(candles_dir, log=log)           # full — с голосами до и после переворота: для сравнения моделей
+    D = build_center_data(candles_dir, log=log, votes=True)
+    vote_cols = [c for c in D.columns if c.startswith("vote_")]
+    votes = D[vote_cols].rename(columns=lambda c: c[5:])
+    D = full = D.drop(columns=vote_cols)                         # full — оценки до и после переворота: для сравнения моделей
     inv_cols = [c for c in D.columns if c.startswith("inv_mod_")]
     if not INVERT_METHODS or not inv_cols:
-        return train(D, out_dir, log=log, invert=set())
+        return _methods_check(train(D, out_dir, log=log, invert=set()), full, votes, out_dir, log)
     raw_cols = [c[4:] for c in inv_cols]
     Di = D.drop(columns=raw_cols).rename(columns={c: c[4:] for c in inv_cols})
     D = D.drop(columns=inv_cols)
@@ -799,9 +807,18 @@ def train_from_archive(candles_dir, out_dir, log=print):
             f"с переворотом допущено {si[0]} (запас {si[1] * 100:+.1f} п.), без — {sr[0]} (запас {sr[1] * 100:+.1f} п.) → "
             + ("✅ экзамен сдан, новая модель — с переворотом" if win else "❌ экзамен не сдан, новая модель — на исходных голосах"))
     log(line)
-    if win:
-        return _finish(mi, ri, full, out_dir, log=log, extra_head=(line,), t_start=t0)
-    return _finish(mr, rr, full, out_dir, log=log, extra_head=(line,), t_start=t0)
+    m, r = (mi, ri) if win else (mr, rr)
+    return _methods_check(_finish(m, r, full, out_dir, log=log, extra_head=(line,), t_start=t0), full, votes, out_dir, log)
+
+
+def _methods_check(done, full, votes, out_dir, log=print):
+    """24.12: методы «за» и «против» на свечах после обучения модели — для отчёта ai_signal_features. Сбой отчёта обучению не мешает."""
+    try:
+        from wog import signal_methods as sm, center_exam as ce
+        sm.save(out_dir, sm.archive_check(done[0], ce.table_for(done[0], full), votes, ce.predict))
+    except Exception as e:
+        log(f"⚠️ Проверка методов на архиве: {type(e).__name__}: {e}")
+    return done
 
 
 # ----------------------------- ФИЛЬТР FORCED: БРАТЬ ЛИ СИГНАЛ (17.12) ------------------------------

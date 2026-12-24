@@ -79,6 +79,8 @@ importlib.reload(_aic)
 _aic.FORCED_H = int(globals().get("FORCED_EXPIRY_MIN", _aic.FORCED_H))   # 17.12: экспирация FORCED из настроек бота (c06)
 import wog.signal_models as _sgm                                 # 23.12: точность, уверенность и стабильность сигнала по моделям (только показ)
 importlib.reload(_sgm)
+import wog.signal_methods as _smt                                # 24.12: повторяется ли разница методов на других данных (только отчёт)
+importlib.reload(_smt)
 import wog.ai_fix as _aifix                                      # 13.12: исправления поверх пакета (wog/ai_fix.py)
 importlib.reload(_aifix)
 _aifix.apply(split_markets=AI_SPLIT_MARKETS, mtf_quant=AI_MTF_QUANT, center=AI_CENTER, sideways_fix=AI_SIDEWAYS_FIX)
@@ -540,6 +542,16 @@ ai_votes_report = ai_center_report
 
 
 # ---------------- 18.12: сигналы бота глазами центра — какие методы были «за» выигрыши и проигрыши ----------------
+def _votes_frame():
+    """Журнал центра (ai_votes): t — время закрытия свечи (UTC), одна строка на пару и свечу."""
+    V = AI_VJ.frame()
+    if V.empty:
+        return V
+    V["t"] = pd.to_datetime(V["bar_close"], errors="coerce")
+    V["t"] = V["t"].dt.tz_localize("UTC") if V["t"].dt.tz is None else V["t"].dt.tz_convert("UTC")
+    return V.drop_duplicates(["pair", "t"], keep="last")
+
+
 def _sig_center_join(days=None):
     """Сигналы из signals (итог по живой цене) + голоса всех методов центра на той же свече той же пары (ai_votes)."""
     rd = globals().get("_read_log_all") or _read_log
@@ -548,12 +560,10 @@ def _sig_center_join(days=None):
     log["t"] = pd.to_datetime(log["timestamp_utc"], utc=True, errors="coerce")
     if days:
         log = log[log.t >= pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days)]
-    V = AI_VJ.frame()
+    V = _votes_frame()
     if log.empty or V.empty:
         return log.iloc[0:0], 0
-    V["t"] = pd.to_datetime(V["bar_close"], errors="coerce")
-    V["t"] = V["t"].dt.tz_localize("UTC") if V["t"].dt.tz is None else V["t"].dt.tz_convert("UTC")
-    V = V.drop_duplicates(["pair", "t"], keep="last")[["pair", "t", "modes", "mods", "mregime", "p1", "p2", "p3", "decision", "inv"]]
+    V = V[["pair", "t", "modes", "mods", "mregime", "p1", "p2", "p3", "decision", "inv"]]
     J = log.merge(V.rename(columns={"mregime": "c_mregime", "p1": "c_p1", "p2": "c_p2", "p3": "c_p3", "decision": "c_decision"}),
                   on=["pair", "t"], how="inner")
     J["d"] = np.where(J["direction"] == "BUY", 1, -1)
@@ -562,21 +572,10 @@ def _sig_center_join(days=None):
     return J, len(log)
 
 
-def _two_prop_p(w1, n1, w2, n2):
-    from math import sqrt, erf
-    if min(n1, n2) == 0:
-        return 1.0
-    p = (w1 + w2) / (n1 + n2)
-    se = sqrt(p * (1 - p) * (1 / n1 + 1 / n2))
-    if se == 0:
-        return 1.0
-    z = abs(w1 / n1 - w2 / n2) / se
-    return 2 * (1 - 0.5 * (1 + erf(z / sqrt(2))))
-
-
 def ai_signal_features(setup=None, days=None, min_n=15, top=8):
     """18.12: по каждому сигналу бота (FORCED, FORCED_FLIP, RANGE_EDGE, A/B…) — голоса всех методов центра на той же свече.
     Для каждого метода: выигрыш сигналов, когда метод был ЗА направление сигнала, и когда ПРОТИВ.
+    24.12: под каждым методом — повторилась ли разница в половинах периода, в остальном журнале центра и на архиве (signal_methods).
     setup — один сетап (например "FORCED_FLIP"), иначе все по отдельности; days — за последние N дней."""
     J, n_all = _sig_center_join(days)
     if J.empty:
@@ -585,8 +584,9 @@ def ai_signal_features(setup=None, days=None, min_n=15, top=8):
     lines = [f"📊 СИГНАЛЫ ГЛАЗАМИ ЦЕНТРА: {len(J)} из {n_all} сигналов с итогом нашлись в журнале центра "
              f"({J.t.min():%d.%m %H:%M} — {J.t.max():%d.%m %H:%M} UTC). «ЗА» — метод голосовал в сторону сигнала."]
     fams = [setup] if setup else [f for f, g in J.groupby("fam") if len(g) >= 2 * min_n]
+    V, arch, used, n_yes = _votes_frame(), _smt.load(AI_DIR), pd.MultiIndex.from_frame(J[["pair", "t"]]), 0
     for fam in fams:
-        g = J[J.fam == fam]
+        g = J[J.fam == fam].sort_values("t")
         if g.empty:
             continue
         base = g.win.mean()
@@ -595,20 +595,45 @@ def ai_signal_features(setup=None, days=None, min_n=15, top=8):
         votes = [json.loads(m) if isinstance(m, str) else {} for m in g.modes]
         names = sorted({k for v in votes for k in v})
         win, d = g.win.to_numpy(), g.d.to_numpy()
+        h = int(pd.to_numeric(g["expiry_min"], errors="coerce").mode().iloc[0])
+        otc = g["pair"].astype(str).str.endswith(" OTC").mean()
+        share = {0: 1.0 - otc, 1: otc}
+        n_j, jour = _smt.journal_check(V, h, used) if fam == "AI_DIR" and h in (1, 2, 3) else (0, {})   # направление центра — только у AI_DIR
+        arc = {int(m): x for m, x in ((arch or {}).get("h", {}).get(str(h)) or {}).items()} if fam == "AI_DIR" else {}
         for nm in names:
             a = np.array([v.get(nm, 0) for v in votes]) * d
             fo, ag = a > 0, a < 0
             if fo.sum() < min_n or ag.sum() < min_n:
                 continue
             wf, wa = win[fo].mean(), win[ag].mean()
-            rows.append((wf - wa, nm, wf, int(fo.sum()), wa, int(ag.sum()),
-                         _two_prop_p(int(win[fo].sum()), int(fo.sum()), int(win[ag].sum()), int(ag.sum()))))
+            k, half = len(a) // 2, lambda s: (lambda x: None if min(x[1], x[3]) < 5 else x[0] / x[1] - x[2] / x[3])(_smt.groups(win[s], a[s]))
+            other = [_smt.diff({m: x.get(nm) for m, x in t.items()}, share) for t in (jour, arc)]
+            rows.append((wf - wa, nm, wf, int(fo.sum()), wa, int(ag.sum()), half(slice(None, k)), half(slice(k, None)), *other))
         if not rows:
             lines.append(f"  мало данных: нет методов с ≥ {min_n} голосами и «за», и «против»")
         else:
             rows.sort(reverse=True)
-            fmt = lambda r: (f"  {r[1]}: ЗА {r[2] * 100:.0f}% ({r[3]}) · ПРОТИВ {r[4] * 100:.0f}% ({r[5]}) · разница {r[0] * 100:+.0f} п."
-                             + (" ✓" if r[6] < 0.05 else ""))
+            pt = lambda v: "мало" if v is None else f"{v * 100:+.0f}"
+            pe = lambda v: "мало" if v is None else f"{v[0] * 100:+.1f} ±{v[1] * 100:.1f}"
+
+            def fmt(r):
+                txt = f"  {r[1]}: ЗА {r[2] * 100:.0f}% ({r[3]}) · ПРОТИВ {r[4] * 100:.0f}% ({r[5]}) · разница {r[0] * 100:+.0f} п."
+                parts = f"\n      половины периода {pt(r[6])} / {pt(r[7])}"
+                if fam != "AI_DIR":
+                    return txt + parts
+                return (txt + f" → {_smt.verdict([_smt.repeats(r[0], x) for x in r[8:10]])}" + parts
+                        + f" · журнал центра {pe(r[8])} · архив {pe(r[9])}")
+            big = sum(abs(r[0]) >= 0.08 for r in rows)
+            sides = np.array([[v.get(r[1], 0) for r in rows] for v in votes]) * d[:, None]
+            yes = [r[1] for r in rows if _smt.verdict([_smt.repeats(r[0], x) for x in r[8:10]]).startswith("✅")]
+            n_yes += len(yes)
+            lines.append(f"  разница 8 п. и больше: {big} из {len(rows)} методов, при случайных итогах было бы около {_smt.by_chance(win, sides, min_n):.0f}")
+            if fam != "AI_DIR":
+                lines.append("  на других данных проверяются только сигналы AI_DIR (направление центра), здесь — лишь половины периода")
+            else:
+                lines.append("  повторилась на других данных: " + (", ".join(yes) or "ни у одного метода"))
+                lines.append(f"  другие данные: журнал центра — {n_j} свечей вне отчёта; архив — "
+                             + (f"свечи после обучения модели, до {pd.Timestamp(arch['to']):%d.%m %H:%M}" if arc else "появится после ближайшего обучения центра"))
             lines.append("  помогали (сигнал чаще выигрывал, когда метод был ЗА):")
             lines += [fmt(r) for r in rows[:top] if r[0] > 0]
             lines.append("  мешали (сигнал чаще выигрывал, когда метод был ПРОТИВ):")
@@ -626,9 +651,9 @@ def ai_signal_features(setup=None, days=None, min_n=15, top=8):
         for reg, gg in g.groupby("c_mregime"):
             if len(gg) >= min_n:
                 lines.append(f"  режим {reg}: {gg.win.mean() * 100:.0f}% ({len(gg)})")
-    lines.append("\n✓ — разница вряд ли случайна (p < 0,05). Методов много, часть «✓» всё равно может быть случайной: "
-                 "доверять тому, что повторяется изо дня в день. Правила «брать / не брать» по этим данным с экзаменом "
-                 "в сейфе ищет ai_signal_rules_train().")
+    lines.append("\nКак читать: ✅ — на других данных разница той же стороны, не меньше 3 п. и больше погрешности; ❌ — там её нет или она обратная; "
+                 "❔ — данных пока мало. " + ("Методы с ✅ стоит проверить экзаменом, менять по ним сигналы сразу нельзя."
+                                            if n_yes else "Выбирать методы по этому отчёту сейчас не стоит."))
     return "\n".join(lines)
 
 
