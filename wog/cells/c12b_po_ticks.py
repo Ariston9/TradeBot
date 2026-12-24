@@ -11,6 +11,7 @@ PO_TICK_PAIRS = ["EUR/USD", "EUR/USD OTC", "AUD/CAD OTC"]   # [] — запис�
 PO_TICK_DIR   = os.path.join(os.path.dirname(LOG_FILE), "ticks_po")
 
 _PO_TICK_BUF = globals().get("_PO_TICK_BUF") or {}               # актив → очередь (время мс, цена) до записи на Диск
+_PO_TICK_LAST = globals().get("_PO_TICK_LAST") or {}              # 24.12: последние минуты тиков в памяти — для снимка Fable (c14b)
 _PO_TICK_N = globals().get("_PO_TICK_N") or {}                    # сколько тиков записано по активу с запуска
 _PO_TICK_SEEN = globals().get("_PO_TICK_SEEN") or {}              # время последнего записанного обновления потока
 
@@ -35,7 +36,9 @@ def _po_tick_poll():
                     px = float(forming.get("close"))
                 except Exception:
                     continue
-                _PO_TICK_BUF.setdefault(a, collections.deque()).append((int(st[0] * 1000), px))
+                tick = (int(st[0] * 1000), px)
+                _PO_TICK_BUF.setdefault(a, collections.deque()).append(tick)
+                _PO_TICK_LAST.setdefault(a, collections.deque(maxlen=3000)).append(tick)   # не меньше 5 минут
         except Exception:
             pass
         time.sleep(0.1)

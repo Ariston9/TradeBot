@@ -139,7 +139,8 @@ def _fable_cycle(pair, expiry, say, free=lambda: None):
     st = PO.store.get(PAIR_MAP[pair][0])
     live = st[2] if st and isinstance(st[2], dict) else {}
     t_ask = time.time()
-    payload, atr = _fb.build_payload(pair, m1, px_ask, t_ask - bar_close.timestamp(), pay, expiry, live)
+    payload, atr = _fb.build_payload(pair, m1, px_ask, t_ask - bar_close.timestamp(), pay, expiry, live,
+                                    list(_PO_TICK_LAST.get(PAIR_MAP[pair][0], ())), t_ask * 1000)
     _FB_CNT["asked"] += 1
     d, u, lat = _fb.ask(client, payload, model=FABLE_MODEL, effort=FABLE_EFFORT)
 

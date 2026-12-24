@@ -1,6 +1,6 @@
 """FABLE RUNTIME (24.12): Claude Fable 5.2 сам анализирует рынок по котировкам. Запуск — ячейка wog/cells/c14b_fable_shadow.py.
 
-Порядок: пользователь нажал пару в Telegram → рыночный снимок (свечи M1–M30 и величины, посчитанные только из них; голоса и вероятности WOG
+Порядок: пользователь нажал пару в Telegram → рыночный снимок (тики последних 2 минут, свечи M1–M30 и величины, посчитанные только из них; голоса и вероятности WOG
 не передаются) → модель даёт вероятность роста на срок пользователя (1, 2, 3 или 5 мин) и решение: BUY, SELL или NO_TRADE
 → условия проверяет код (check) → сообщение и журнал fable_runtime.sqlite3 → исход по живой цене → отчёт (report).
 
@@ -26,6 +26,7 @@ PRICE = {"in": 8.0, "out": 40.0, "cache_w": 10.0, "cache_r": 0.20}     # $ за 
 EXPIRIES = (1, 2, 3, 5)
 ACTIONS = ("BUY", "SELL", "NO_TRADE")
 CANDLES_N = {1: 60, 5: 24, 15: 16, 30: 12}     # свечей в снимке: M1 — 1 ч, M5 — 2 ч, M15 — 4 ч, M30 — 6 ч
+TICK_SEC, TICK_STEP = 120, 5                    # путь цены по тикам: последние 2 минуты с шагом 5 с
 MIN_EXAM = 300                                  # меньше сделок — вывода нет
 CFG = {"max_delay_sec": 30, "max_move_atr": 0.7, "min_payout": 70}     # проверка условий кодом; меняет c14b
 
@@ -38,6 +39,10 @@ SYSTEM = """Ты самостоятельно анализируешь рыно�
 - live: текущая, ещё не закрытая свеча M1. delay_sec — сколько секунд она идёт; move_atr — сдвиг живой цены от её открытия;
   high_atr и low_atr — её максимум и минимум от открытия; level_shift_atr — разрыв
   между уровнем истории и живого потока (в норме около 0; сами свечи при этом верны).
+- ticks: движение цены внутри последних 2 минут по тикам, от текущей цены. path — цена каждые 5 секунд, старая → новая (последняя — сейчас, 0;
+  null — тиков ещё не было); move — на сколько цена сдвинулась за последние 5, 15, 30 и 60 с; changes60 — сколько раз цена изменилась
+  за минуту, up_share60 — доля изменений вверх, max_jump60 — самое большое изменение за один тик; max_gap — самая длинная пауза между
+  тиками, секунд (большая — поток прерывался). Всё поле null — тиков нет, смотри только свечи.
 - trend: M1, M5, M15, M30: +1 вверх, −1 вниз, 0 нет (порядок EMA 9/21/50, место цены и наклон EMA21).
 - volatility: vol_ratio — ATR сейчас к обычному за 6 ч; er60 — прямота движения за час (0 — пила, 1 — прямая линия); range60 — размах часа;
   pos60 — место цены в диапазоне часа (0 — низ, 1 — верх).
@@ -76,7 +81,7 @@ SCHEMA = {
 
 def version(effort, model=MODEL):
     """Метка условий теста: модель, инструкция, снимок и проверки. Изменилось что-то — счёт в отчёте начинается заново."""
-    s = json.dumps([model, effort, SYSTEM, SCHEMA, CANDLES_N, CFG], ensure_ascii=False, sort_keys=True)
+    s = json.dumps([model, effort, SYSTEM, SCHEMA, CANDLES_N, TICK_SEC, TICK_STEP, CFG], ensure_ascii=False, sort_keys=True)
     return hashlib.md5(s.encode()).hexdigest()[:6]
 
 
@@ -195,10 +200,34 @@ def _stitch(m1):
     return df
 
 
-def build_payload(pair, m1, live_px, delay_sec, payout_pct, expiry_min, live=None):
+def tick_block(ticks, now_ms, px, atr):
+    """Тики [(время мс, цена)] → движение цены за последние TICK_SEC секунд, в ATR(M1). Берутся только тики не позже now_ms. None — тиков нет."""
+    a = np.asarray([t for t in ticks or () if now_ms - TICK_SEC * 2000 <= t[0] <= now_ms], float).reshape(-1, 2)
+    a = a[a[:, 0].argsort(kind="stable")]
+    if not len(a) or now_ms - a[-1, 0] > 30_000:                   # последнему тику больше 30 с — это уже не текущее движение
+        return None
+    t, p = a[:, 0], a[:, 1]
+
+    def at(sec):
+        """Цена sec секунд назад: последний тик к этому моменту."""
+        i = int(np.searchsorted(t, now_ms - sec * 1000, side="right")) - 1
+        return None if i < 0 else float(p[i])
+
+    rel = lambda v, sign=1: None if v is None else round(sign * (v - px) / atr, 2)
+    path = [rel(at(s)) for s in range(TICK_SEC, 0, -TICK_STEP)] + [0.0]
+    i0 = max(int(np.searchsorted(t, now_ms - 60_000, side="right")) - 1, 0)
+    d = np.diff(p[i0:])
+    d = d[d != 0]
+    w = np.append(t[t >= now_ms - TICK_SEC * 1000], now_ms)
+    return {"path": path, "move": {f"s{s}": rel(at(s), -1) for s in (5, 15, 30, 60)}, "changes60": len(d),
+            "up_share60": round(float((d > 0).mean()), 2) if len(d) else None,
+            "max_jump60": round(float(d[np.abs(d).argmax()]) / atr, 2) if len(d) else 0.0, "max_gap": round(float(np.diff(w).max()) / 1000, 1)}
+
+
+def build_payload(pair, m1, live_px, delay_sec, payout_pct, expiry_min, live=None, ticks=None, now_ms=None):
     """Рыночный снимок → (dict для модели, ATR(M1) в единицах цены). m1 — закрытые свечи M1. Свечи — от закрытия последней из них:
     на OTC уровень истории бывает сдвинут относительно живого потока, поэтому живое движение считается от открытия текущей свечи.
-    live — текущая свеча потока (dict open/high/low)."""
+    live — текущая свеча потока (dict open/high/low); ticks — тики [(мс, цена)], now_ms — момент запроса."""
     otc = pair.endswith(" OTC")
     m1 = _stitch(m1)
     ref = float(m1["close"].iloc[-1])
@@ -214,6 +243,7 @@ def build_payload(pair, m1, live_px, delay_sec, payout_pct, expiry_min, live=Non
                        "utc": f"{close_t:%H:%M}", "weekday": int(close_t.weekday())},
             "live": {"move_atr": round((float(live_px) - base) / atr, 2), "high_atr": rel(live.get("high")), "low_atr": rel(live.get("low")),
                      "level_shift_atr": round((base - ref) / atr, 2) if has else None, "delay_sec": round(float(delay_sec), 1)},
+            "ticks": tick_block(ticks, now_ms, float(live_px), atr) if now_ms else None,
             **_context(m1, atr), "candles": _candles(m1, ref, atr)}, atr
 
 
