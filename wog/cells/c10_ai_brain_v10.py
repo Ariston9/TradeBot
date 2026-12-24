@@ -360,7 +360,7 @@ def _ai_regime(pair, bc):
         from wog_ai.feature_engineering import latest_features
         from wog_ai.signal_filter import data_anomalies
         df, _ = _fetch_hist(pair, "1min", 1100)
-        df = _closed_only(df, 1) if df is not None else None
+        df = _upto_bar(_closed_only(df, 1), bc) if df is not None else None
         if df is not None and len(df) >= 1000:
             m1s, steps = stitch(_to_m1(df))
             with CALC_LOCK:

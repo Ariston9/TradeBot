@@ -360,7 +360,7 @@ def ai_center_now(pair, bar_close, wait=True):
     out = None
     try:
         df, _ = _fetch_hist(pair, "1min", AI_CENTER_BARS)
-        m1 = _closed_only(df, 1) if df is not None else None
+        m1 = _upto_bar(_closed_only(df, 1), bar_close) if df is not None else None
         if m1 is not None and len(m1) >= 1000:
             last = pd.Timestamp(m1["dt_utc"].iloc[-1]) + pd.Timedelta(minutes=1)
             if _bkey(last) == key[1]:                                           # история дошла до той же свечи, что у анализа бота

@@ -138,6 +138,15 @@ def _closed_only(df, tf_min, now=None):
     return df.reset_index(drop=True)
 
 
+def _upto_bar(df, bar_close):
+    """24.12: свечи M1 не новее сигнальной: за время анализа могла закрыться следующая минута, а все расчёты сигнала — по одной свече."""
+    if df is None or df.empty:
+        return df
+    bc = pd.Timestamp(bar_close)
+    bc = bc.tz_localize("UTC") if bc.tzinfo is None else bc
+    return df[df["dt_utc"] + pd.Timedelta(minutes=1) <= bc].reset_index(drop=True)
+
+
 HTF_CACHE_INCOMPLETE_SEC = 0    # 19.12: последняя закрытая свеча ТФ ещё не пришла (или неполная) — без кэша, запрос каждый раз
 
 
