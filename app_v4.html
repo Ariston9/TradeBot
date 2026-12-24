@@ -28,6 +28,8 @@
   .mkt button span { font-size: 11px; font-weight: 600; color: var(--muted); }
   .mkt button.on { background: var(--green-soft); color: var(--green); box-shadow: inset 0 0 0 1px rgba(34,197,94,.45); }
   .mkt button.on span { color: var(--green); }
+  .mode { margin-top: 8px; }
+  .mode button { flex: 1; justify-content: center; padding: 7px 12px; }
   select { flex: 1; min-width: 0; width: 100%; margin-top: 0; padding: 10px; border-radius: 12px; font-size: 15px;
            background: var(--card2); color: var(--text); border: 1px solid var(--line); }
   main { padding: 12px 12px 90px; }
@@ -97,6 +99,7 @@
   .nav-item.active { color: var(--green); }
   .nav-item.active .nav-icon { opacity: 1; }
   .tab { display: none; } .tab.on { display: block; }
+  .fb { display: none; } body.fable .kv.fb, body.fable div.fb { display: block; } body.fable .seg.fb { display: flex; }
   .err { color: var(--red); font-size: 13px; }
   .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
   .grid3 .bar { background: var(--line); margin-top: 6px; height: 3px; border-radius: 2px; }
@@ -108,6 +111,10 @@
   <div class="hrow">
     <div class="title">WOG — панель бота</div>
     <div class="pill" id="pill">API: …</div>
+  </div>
+  <div class="mkt mode" id="mode">
+    <button data-s="wog" class="on">WOG</button>
+    <button data-s="fable">🧠 Fable</button>
   </div>
   <div class="prow">
     <div class="mkt" id="mkt">
@@ -126,6 +133,8 @@
       <div class="grid" id="sig-grid" style="display:none">
         <div class="kv"><div class="k">Экспирация</div><div class="v" id="sig-exp">–</div></div>
         <div class="kv"><div class="k">Цена входа</div><div class="v" id="sig-price">–</div></div>
+        <div class="kv fb"><div class="k" id="fb-limit-k">Входить не дороже</div><div class="v" id="fb-limit">–</div></div>
+        <div class="kv fb"><div class="k">Сигнал действует</div><div class="v" id="fb-left">–</div></div>
       </div>
       <div class="grid3" id="sig-track" style="display:none">
         <div class="kv"><div class="k">Точность</div><div class="v" id="trk-acc">–</div><div class="bar"><i id="trkb-acc"></i><b id="trkm-acc"></b></div></div>
@@ -134,7 +143,9 @@
       </div>
       <div class="muted small" id="trk-note" style="display:none;margin-top:6px"></div>
       <ul class="reasons" id="sig-reasons"></ul>
+      <div class="seg fb" id="fb-exp" style="margin:12px 0 0"></div>
       <button class="main" id="btn-signal">Получить сигнал</button>
+      <div class="muted small fb" id="fb-note" style="margin-top:8px"></div>
     </div>
     <div class="card">
       <h3 id="chart-title">График M1 (котировки Pocket Option)</h3>
@@ -145,7 +156,7 @@
 
   <section class="tab" id="tab-feed">
     <div class="card">
-      <h3>Лента сигналов бота</h3>
+      <h3 id="feed-title">Лента сигналов бота</h3>
       <div class="muted small" style="margin-bottom:6px">Последние сигналы по всем парам; итог — по живой цене (result_live). Нажмите на сигнал, чтобы увидеть цены и время.</div>
       <div id="feed"><div class="muted small">Загрузка…</div></div>
     </div>
@@ -153,7 +164,7 @@
 
   <section class="tab" id="tab-stats">
     <div class="card">
-      <h3>Статистика по живой цене</h3>
+      <h3 id="stats-title">Статистика по живой цене</h3>
       <div class="seg" id="stat-seg">
         <button data-d="1">Сутки</button><button data-d="7" class="on">7 дней</button>
         <button data-d="30">30 дней</button><button data-d="0">Всё</button>
@@ -185,11 +196,14 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;
 
 function setPill(text, cls) { const p = $("pill"); p.textContent = text; p.className = "pill " + (cls || ""); }
 
-async function api(path, params = {}) {
+async function api(path, params = {}, method = "GET") {
   if (!API) throw new Error("Откройте панель кнопкой «📱 Открыть панель» в Telegram");
   const u = new URL(API + path);
   Object.entries({...params, key: KEY}).forEach(([k, v]) => u.searchParams.set(k, v));
-  const r = await fetch(u, { headers: { "ngrok-skip-browser-warning": "1" } });
+  const headers = { "ngrok-skip-browser-warning": "1" };
+  if (path === "/fable" && tg && tg.initData) headers["x-tg-init"] = tg.initData;      // подпись Telegram: запрос к Fable платный
+  const r = await fetch(u, { method, headers });
+  if (path === "/fable" && r.status === 404) throw new Error("В запущенном боте ещё нет Fable для панели: перезапустите Colab");
   const t = await r.text();
   let d;
   try { d = JSON.parse(t); } catch { throw new Error("Бот не отвечает (Colab выключен или ngrok не запущен)"); }
@@ -253,22 +267,119 @@ function onPair() {
   try { localStorage.setItem("wog_pair_" + MARKET, p); } catch {}
   if (chartMark && chartMark.pair !== p) { chartMark = null; setMarkLine(); placeMark(); }   // другая пара — отметка убирается
   if (onPair.last !== p) {                                   // другая пара — старый сигнал убираем
-    onPair.last = p;
-    $("sig-dir").textContent = "Нажмите «Получить сигнал»"; $("sig-dir").className = "dir none";
+    onPair.last = p; fbShown = ""; fbUntil = 0;
+    $("sig-dir").textContent = `Нажмите «${btnText()}»`; $("sig-dir").className = "dir none";
     $("sig-sub").textContent = p.replace(/ OTC$/, " (OTC)");
     $("sig-grid").style.display = "none"; showTrack(null); $("sig-reasons").innerHTML = "";
     if (entryLine && series) { series.removePriceLine(entryLine); entryLine = null; }
   }
   $("chart-title").textContent = "График M1: " + p;
   loadCandles();
+  if (FABLE()) loadFable();
 }
+
+// ---------- режим: WOG (сигнал бота) / Fable (платный запрос к модели) ----------
+let MODE = "wog", fbExp = 0, fbTimer = null, fbShown = "", fbSkew = 0, fbUntil = 0, fbSeq = 0;
+try { MODE = localStorage.getItem("wog_mode") === "fable" ? "fable" : "wog"; fbExp = +localStorage.getItem("wog_fb_exp") || 0; } catch {}
+const FABLE = () => MODE === "fable";
+const btnText = () => FABLE() ? "Спросить Fable" : "Получить сигнал";
+
+function renderMode() {
+  document.body.classList.toggle("fable", FABLE());
+  document.querySelectorAll("#mode button").forEach(b => b.classList.toggle("on", b.dataset.s === MODE));
+  $("btn-signal").textContent = btnText(); $("btn-signal").disabled = false;
+  $("feed-title").textContent = FABLE() ? "Лента сигналов Fable" : "Лента сигналов бота";
+  $("stats-title").textContent = FABLE() ? "Статистика Fable" : "Статистика по живой цене";
+}
+document.querySelectorAll("#mode button").forEach(b => b.onclick = () => {
+  if (MODE === b.dataset.s) return;
+  MODE = b.dataset.s;
+  try { localStorage.setItem("wog_mode", MODE); } catch {}
+  clearTimeout(fbTimer); fbUntil = 0; onPair.last = null;
+  renderMode(); onPair();
+  if ($("tab-feed").classList.contains("on")) loadFeed();
+  if ($("tab-stats").classList.contains("on")) loadStats();
+});
+
+async function loadFable(ask) {                              // ask — платный запрос; без него только чтение состояния
+  clearTimeout(fbTimer);
+  const pair = $("pair").value;
+  if (!pair || !FABLE()) return;
+  let next = 10000;
+  const seq = ++fbSeq;                                       // ответ устаревшего запроса не показываем
+  try {
+    const d = await api("/fable", ask ? { pair, expiry: fbExp } : { pair }, ask ? "POST" : "GET");
+    if (seq !== fbSeq || !FABLE()) return;
+    fbSkew = new Date(d.now) - Date.now();
+    if (!d.expiries.includes(fbExp)) fbExp = d.expiry || 1;
+    $("fb-exp").innerHTML = d.expiries.map(e => `<button class="${e === fbExp ? "on" : ""}" data-e="${e}">${e} мин</button>`).join("");
+    document.querySelectorAll("#fb-exp button").forEach(b => b.onclick = () => {
+      fbExp = +b.dataset.e;
+      try { localStorage.setItem("wog_fb_exp", fbExp); } catch {}
+      document.querySelectorAll("#fb-exp button").forEach(x => x.classList.toggle("on", x === b));
+    });
+    $("fb-note").textContent = `Каждое нажатие — платный запрос. Сегодня $${d.spent.toFixed(2)} из $${d.limit.toFixed(2)}. ` +
+      (d.tick_sec >= 115 ? "Тики за 2 минуты накоплены." : `Тики: ${d.tick_sec} с из 120, для полной картины подождите.`) +
+      (d.admin ? "" : " Запрос доступен только владельцу бота, из кнопки «📱 Открыть панель» в Telegram.");
+    $("btn-signal").disabled = d.busy || !d.admin;
+    $("btn-signal").textContent = d.busy ? "Fable думает…" : btnText();
+    showFable(pair, d.job);
+    const j = d.job, open = j && j.side && j.final === "TRADE" && !j.result;
+    if (d.busy || (open && !j.note)) next = 1000; else if (open) next = 3000;
+  } catch (e) {
+    if (seq !== fbSeq || !FABLE()) return;
+    $("btn-signal").disabled = false; $("btn-signal").textContent = btnText();
+    if (ask) { $("sig-dir").textContent = "Ошибка"; $("sig-dir").className = "dir none"; $("sig-grid").style.display = "none"; $("sig-reasons").innerHTML = ""; fbShown = ""; }
+    $("sig-sub").innerHTML = `<span class="err">${esc(e.message)}</span>`;
+  }
+  fbTimer = setTimeout(loadFable, next);
+}
+
+function showFable(pair, j) {
+  if (!j) return;
+  const key = JSON.stringify([pair, j]);
+  if (key === fbShown) return;
+  fbShown = key;
+  const name = pair.replace(/ OTC$/, " (OTC)"), buy = j.side === "BUY";
+  if (!j.side) {                                             // ещё думает или ответа нет: текст от бота
+    fbUntil = 0;
+    $("sig-dir").textContent = j.text ? "Сигнала нет" : "Анализирую рынок…"; $("sig-dir").className = "dir none";
+    $("sig-sub").textContent = `${name} · Fable · ${j.expiry} мин`; $("sig-grid").style.display = "none";
+    $("sig-reasons").innerHTML = j.text ? `<li>${esc(j.text)}</li>` : "";
+    return;
+  }
+  const no = j.final === "REJECTED";
+  $("sig-dir").textContent = no ? "⛔ Сделка отклонена" : j.final !== "TRADE" ? "Сигнала нет" : buy ? "▲ ВВЕРХ (BUY)" : "▼ ВНИЗ (SELL)";
+  $("sig-dir").className = "dir " + (j.final === "TRADE" ? j.side.toLowerCase() : "none");
+  $("sig-sub").textContent = `${name} · Fable · ${hhmm(j.price_ts)} · оценка: ${buy ? "рост" : "падение"} ${(+j.p.toFixed(1))}%, безубыток ${j.breakeven.toFixed(1)}%`;
+  $("sig-grid").style.display = "grid";
+  $("sig-exp").textContent = j.expiry + " мин";
+  $("sig-price").textContent = fmtPrice(j.price);
+  $("fb-limit-k").textContent = buy ? "Входить не дороже" : "Входить не дешевле"; $("fb-limit").textContent = fmtPrice(j.limit_price);
+  fbUntil = j.final === "TRADE" && !j.note ? +new Date(j.valid_until) : 0;
+  if (!fbUntil) $("fb-left").textContent = no ? "нет" : "закончился"; else fbTick();
+  const res = { WIN: "✅ Плюс", LOSE: "❌ Минус", DRAW: "➖ Ничья", NO_LIVE: "Итога нет: живая цена пропала" }[j.result];
+  const L = [res && (j.exit != null ? `${res}: ${fmtPrice(j.price)} → ${fmtP(j.exit, j.price)}` : res), j.note,
+             no && `Цена анализа ${fmtPrice(j.reference_price)}, прогноз был: ${buy ? "вверх" : "вниз"}`,
+             j.warn.length && (no ? "Почему: " : "⚠️ Слабый сигнал: ") + j.warn.join(", "), j.reason];
+  $("sig-reasons").innerHTML = L.filter(Boolean).map(x => `<li>${esc(x)}</li>`).join("");
+  if (j.final === "TRADE" && pair === chartPair) markEntry({ dir: j.side, entry_live: j.price });
+}
+function fbTick() {                                          // обратный отсчёт по часам бота, а не телефона
+  if (!fbUntil) return;
+  const left = Math.ceil((fbUntil - Date.now() - fbSkew) / 1000);
+  $("fb-left").textContent = left > 0 ? `ещё ${left} с` : "закончился";
+}
+setInterval(fbTick, 250);
 
 // ---------- сигнал ----------
 async function getSignal() {
+  if (FABLE()) { $("btn-signal").disabled = true; return loadFable(true); }
   const pair = $("pair").value, btn = $("btn-signal");
   btn.disabled = true; btn.textContent = "Анализ…";
   try {
     const s = await api("/get_signal", { pair });
+    if (FABLE() || pair !== $("pair").value) return;         // пока бот считал, выбрали другой режим или пару
     const has = s.dir === "BUY" || s.dir === "SELL";
     $("sig-dir").textContent = has ? (s.dir === "BUY" ? "▲ ВВЕРХ (BUY)" : "▼ ВНИЗ (SELL)") : "Входа сейчас нет";
     $("sig-dir").className = "dir " + (has ? s.dir.toLowerCase() : "none");
@@ -283,11 +394,12 @@ async function getSignal() {
     $("sig-reasons").innerHTML = (s.reasons_ru || []).slice(0, 5).map(r => `<li>${esc(r)}</li>`).join("");
     if (has && s.pair === chartPair) markEntry(s);
   } catch (e) {
+    if (FABLE() || pair !== $("pair").value) return;
     $("sig-dir").textContent = "Ошибка"; $("sig-dir").className = "dir none";
     $("sig-sub").innerHTML = `<span class="err">${esc(e.message)}</span>`;
     $("sig-grid").style.display = "none"; showTrack(null); $("sig-reasons").innerHTML = "";
   } finally {
-    btn.disabled = false; btn.textContent = "Получить сигнал";
+    if (!FABLE()) { btn.disabled = false; btn.textContent = btnText(); }
   }
 }
 
@@ -459,7 +571,7 @@ function feedDetail(r) {
     <div class="muted small" style="margin-top:6px">${esc(r.expiry)} мин${r.prob != null ? " · рейтинг " + Math.round(r.prob) : ""}</div>${diffRes}
     <span class="feed-show" data-k="${esc(feedKey(r))}">Показать на графике</span>`;
 }
-const feedKey = r => r.time + "|" + r.pair + "|" + r.dir + "|" + r.setup;
+const feedKey = r => (r.id ?? "") + "|" + r.time + "|" + r.pair + "|" + r.dir + "|" + r.setup;
 const FEED_ROWS = {};
 function showOnChart(r) {                                    // сигнал из ленты → вкладка «Сигнал», та же пара, ▲/▼ на свече
   const sig = Math.floor(new Date(r.time).getTime() / 1000); // время закрытия сигнальной свечи, UTC
@@ -477,11 +589,11 @@ function showOnChart(r) {                                    // сигнал и�
 
 async function loadFeed() {
   try {
-    const d = await api("/feed", { n: 60 });
+    const d = await api("/feed", { n: 60, src: MODE });
     const open = new Set([...document.querySelectorAll(".feed-item.open")].map(e => e.dataset.k));
     $("feed").innerHTML = d.rows.length ? d.rows.map(r => {
       const res = ["WIN", "LOSE", "DRAW", "PENDING"].includes(r.result) ? r.result : "other";
-      const resTxt = { WIN: "WIN", LOSE: "LOSE", DRAW: "Ничья", PENDING: "ждём" }[r.result] || (r.result || "–");
+      const resTxt = { WIN: "WIN", LOSE: "LOSE", DRAW: "Ничья", PENDING: "ждём", REJECTED: "отказ" }[r.result] || (r.result || "–");
       const k = esc(feedKey(r));
       FEED_ROWS[feedKey(r)] = r;
       return `<div class="feed-item${open.has(k) ? " open" : ""}" data-k="${k}">
@@ -519,7 +631,7 @@ function statRow(r, be) {
 }
 async function loadStats() {
   try {
-    const d = await api("/stats", { days: statDays }), be = d.breakeven || 54.1;
+    const d = await api("/stats", { days: statDays, src: MODE }), be = d.breakeven || 54.1;
     if (!d.total) { $("stats").innerHTML = '<div class="muted small">Нет оценённых сигналов за период</div>'; return; }
     $("stats").innerHTML = statRow(d.total, be) +
       `<h3 style="margin-top:12px">Рынки</h3>` + d.markets.map(r => statRow(r, be)).join("") +
@@ -543,6 +655,7 @@ document.querySelectorAll("#stat-seg button").forEach(b => b.onclick = () => {
 $("pair").onchange = onPair;
 $("btn-signal").onclick = getSignal;
 
+renderMode();
 initChart();
 loadPairs();
 setInterval(loadCandles, 30000);

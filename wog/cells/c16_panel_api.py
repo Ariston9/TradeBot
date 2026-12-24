@@ -3,7 +3,8 @@
 #
 # Бот в Colab открывает маленький веб-сервер и публикует его через ngrok.
 # Панель берёт оттуда: список пар, сигнал по паре, ленту сигналов, статистику и свечи M1.
-# Только чтение: торговать, менять настройки или видеть SSID через API нельзя.
+# Торговать, менять настройки или видеть SSID через API нельзя. Единственное действие — платный запрос к Fable (24.12, режим «Fable»
+# в панели): его может сделать только PO_ADMIN_IDS, открыв панель кнопкой в Telegram (подпись Telegram проверяется).
 #
 # Секреты Colab (значок ключа слева):
 #   NGROK_AUTHTOKEN — токен ngrok (dashboard.ngrok.com → Your Authtoken). Без него панель не работает.
@@ -78,8 +79,8 @@ def _js(v):
 
 
 _CORS = {"Access-Control-Allow-Origin": "*",
-         "Access-Control-Allow-Headers": "ngrok-skip-browser-warning, x-key, content-type",
-         "Access-Control-Allow-Methods": "GET, OPTIONS"}
+         "Access-Control-Allow-Headers": "ngrok-skip-browser-warning, x-key, x-tg-init, content-type",
+         "Access-Control-Allow-Methods": "GET, POST, OPTIONS"}
 
 
 def _ok(data, status=200):
@@ -221,8 +222,81 @@ def _panel_reasons(raw):
     return [tr.get(c, c) for c in codes if c]
 
 
+# ---------------------------- Fable (24.12) ---------------------------
+_FB_JOBS = {}                                                  # пара → последний запрос к Fable из панели
+
+
+def _panel_admin(request):
+    """Панель открыта из Telegram тем, кому можно тратить деньги. Пароль панели для этого мал: он есть в ссылке у любого, кто пишет боту."""
+    from aiogram.utils.web_app import safe_parse_webapp_init_data
+    try:
+        d = safe_parse_webapp_init_data(BOT_TOKEN, request.headers.get("x-tg-init", ""))
+    except ValueError:
+        return False
+    return d.user is not None and d.user.id in PO_ADMIN_IDS and time.time() - d.auth_date.timestamp() < 86400
+
+
+def _panel_fable(pair, admin):
+    """Состояние режима Fable для пары: последний запрос из панели, расход за день, сколько секунд тиков уже накоплено."""
+    now, job = time.time(), _FB_JOBS.get(pair)
+    t = [x[0] / 1000 for x in list(_PO_TICK_LAST.get(PAIR_MAP[pair][0], ())) if x[0] / 1000 >= now - 125]
+    out = {"pair": pair, "now": datetime.now(timezone.utc), "admin": admin, "busy": pair in _FB_RUN, "spent": FABLE_J.spent_today(), "limit": FABLE_DAILY_USD,
+           "tick_sec": min(120, int(now - t[0])) if t and now - t[-1] < 30 else 0, "expiries": list(_fb.EXPIRIES), "expiry": _fable_expiry(), "job": None}
+    if job is not None and now - job["t"] < 3600:
+        r = job.get("row") or {}
+        out["job"] = {k: job.get(k) for k in ("id", "expiry", "text", "note", "result", "exit")}
+        if r:
+            buy = r["side"] == "BUY"
+            out["job"].update({k: r[k] for k in ("side", "final", "price", "reference_price", "valid_until", "reason", "price_ts")},
+                              limit_price=r["max_entry_price"] if buy else r["min_entry_price"], p=max(r["p_up"], 1 - r["p_up"]) * 100,
+                              breakeven=_fb._mk.breakeven(pair, r["payout"]) * 100, warn=[_fb.BLOCK_RU[b] for b in (r["blocks"] or "").split(",") if b])
+    return out
+
+
+async def _h_fable(request):
+    """GET — состояние, бесплатно. POST — один платный запрос к модели (?expiry=), ответ приходит следующими GET."""
+    pair, admin = _pair_arg(request), _panel_admin(request)
+    if request.method == "POST":
+        h = request.query.get("expiry", "")
+        if not admin:
+            return _ok({"error": "Запрос к Fable платный: откройте панель заново кнопкой «📱 Открыть панель» в своём Telegram"}, 403)
+        if h not in map(str, _fb.EXPIRIES):
+            return _ok({"error": "Срок сделки: 1, 2, 3 или 5 мин"}, 400)
+        if pair in _FB_RUN:
+            return _ok({"error": "По этой паре Fable ещё думает"}, 409)
+        _FB_RUN.add(pair)
+        job = _FB_JOBS[pair] = {"id": secrets.token_hex(4), "expiry": int(h), "t": time.time()}
+        head = _fable_title(pair, int(h))
+        _fable_start(pair, int(h), lambda text, **kw: job.update(kw, text=text.removeprefix(head).strip()))
+    return _ok(await asyncio.to_thread(_panel_fable, pair, admin))
+
+
+def _fable_trades(final=("TRADE",)):
+    """Журнал Fable (общий с Telegram) в столбцах статистики панели."""
+    df = FABLE_J.frame()
+    df = df[df["final"].isin(final) & df["side"].isin(["BUY", "SELL"])].copy()
+    df["timestamp_utc"], df["direction"], df["_o"] = df["ts"], df["side"], df["result"].fillna("").astype(str)
+    df["setup"] = np.where(df["blocks"].isna(), "С перевесом", "Слабый сигнал")
+    return df
+
+
+def _fable_feed(n):
+    now, rows = pd.Timestamp.now("UTC"), []
+    for r in _fable_trades(("TRADE", "REJECTED")).tail(n).iloc[::-1].itertuples():
+        due = pd.Timestamp(r.price_ts) + pd.Timedelta(minutes=int(r.expiry))
+        no = r.final == "REJECTED"
+        why = [_fb.BLOCK_RU[b] for b in (r.blocks or "").split(",") if b]
+        rows.append({"id": r.id, "time": r.bar_close, "pair": r.pair, "dir": r.side, "expiry": r.expiry, "prob": None, "setup": "Отклонён" if no else r.setup,
+                     "entry": r.price, "entry_time": r.price_ts, "exit": r.exit_price, "exit_time": due if pd.notna(r.exit_price) else None,
+                     "result": "REJECTED" if no else r.result or "PENDING" if now < due + pd.Timedelta(minutes=1) else "",
+                     "reasons_ru": [f"Оценка модели: {'рост' if r.side == 'BUY' else 'падение'} {max(r.p_up, 1 - r.p_up) * 100:.0f}%", *why, r.reason]})
+    return rows
+
+
 async def _h_feed(request):
     n = min(int(request.query.get("n", PANEL_FEED_ROWS)), 200)
+    if request.query.get("src") == "fable":
+        return _ok({"rows": await asyncio.to_thread(_fable_feed, n)})
     df = await asyncio.to_thread(_read_log)
     if df.empty:
         return _ok({"rows": []})
@@ -271,10 +345,12 @@ def _stats_rows(d, col):
 
 async def _h_stats(request):
     days = int(request.query.get("days", 7))
-    df = await asyncio.to_thread(_read_log_all)
+    fable = request.query.get("src") == "fable"
+    df = await asyncio.to_thread(_fable_trades if fable else _read_log_all)
     if df.empty:
         return _ok({"days": days, "total": None, "markets": [], "setups": [], "pairs": []})
-    df["_o"] = _panel_outcome(df)
+    if not fable:
+        df["_o"] = _panel_outcome(df)
     if days > 0:
         ts = pd.to_datetime(df["timestamp_utc"], utc=True, errors="coerce")
         df = df[ts >= pd.Timestamp.now("UTC") - pd.Timedelta(days=days)]
@@ -338,6 +414,8 @@ def _panel_app():
     app.router.add_get("/health", _h_health)
     app.router.add_get("/pairs", _h_pairs)
     app.router.add_get("/get_signal", _h_signal)
+    app.router.add_get("/fable", _h_fable)
+    app.router.add_post("/fable", _h_fable)
     app.router.add_get("/feed", _h_feed)
     app.router.add_get("/stats", _h_stats)
     app.router.add_get("/candles", _h_candles)

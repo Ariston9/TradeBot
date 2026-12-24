@@ -128,7 +128,8 @@ _FB_RES = {"WIN": "✅ Плюс", "LOSE": "❌ Минус", "DRAW": "➖ Воз�
 
 # ---------------------- один запрос ----------------------------------
 def _fable_cycle(pair, expiry, say, free=lambda: None):
-    """Снимок → ответ → проверка → сообщение → исход. say(текст) — заменить текст сообщения; free() — по паре можно спрашивать снова."""
+    """Снимок → ответ → проверка → сообщение → исход. say(текст, **поля) — заменить текст сообщения,
+    поля (row, note, result, exit) — для веб-панели (c16); free() — по паре можно спрашивать снова."""
     t0 = time.time()
     no = lambda why: say(f"{_fable_title(pair, expiry)}\n\n⚠️ {why}")
     pay = PO.payout(pair)
@@ -172,7 +173,7 @@ def _fable_cycle(pair, expiry, say, free=lambda: None):
            "in_tok": u.input_tokens, "out_tok": u.output_tokens, "cache_r": u.cache_read_input_tokens or 0,
            "cache_w": u.cache_creation_input_tokens or 0, "cost_usd": round(_fb.cost_usd(u), 5), "payload": json.dumps(payload, ensure_ascii=False)}
     text = _fable_text(row) if px is not None else f"{_fable_title(pair, expiry)}\n\n⚠️ Пока модель отвечала, живая цена пропала. Попробуйте ещё раз"
-    say(text)                                                       # сначала сообщение: вход ждёт, журнал — нет
+    say(text, row=row)                                              # сначала сообщение: вход ждёт, журнал — нет
     rowid = FABLE_J.log(row)
     _FB_CNT["ok"] += 1
     print(f"🧠 FABLE [{pair}] {d['action']} {expiry} мин, рост {d['p_up'] * 100:.0f}% · {final}"
@@ -187,13 +188,13 @@ def _fable_cycle(pair, expiry, say, free=lambda: None):
         t, (p, _) = time.time(), _po_live_price(pair)
         why = "EXPIRED" if t > lim["valid_until"] else p is not None and _fb.rejected(d["side"], lim, shown(p), t)
         if why:
-            note = "\n\n" + ("⌛ Срок сигнала вышел, больше не входить" if why == "EXPIRED" else f"⛔ Больше не входить: цена {_fmt_px(p)} вышла за предел")
-            say(text + note)
+            note = ("⌛ Срок сигнала вышел, больше не входить" if why == "EXPIRED" else f"⛔ Больше не входить: цена {_fmt_px(p)} вышла за предел")
+            say(f"{text}\n\n{note}", note=note)
     x = _fable_price_at(pair, end)
     res = _fb.result(d["side"], px, x)
     FABLE_J.update(rowid, exit_price=x, result=res)
     if final == "TRADE":
-        say(f"{text}{note}\n\n{_FB_RES[res]}" + (f": {_fmt_px(px)} → {_fmt_px(x)}" if x is not None else ""))
+        say(f"{text}\n\n{note}\n\n{_FB_RES[res]}" + (f": {_fmt_px(px)} → {_fmt_px(x)}" if x is not None else ""), result=res, exit=x)
 
 
 def _fable_safe(pair, expiry, say):
@@ -208,6 +209,11 @@ def _fable_safe(pair, expiry, say):
         say(f"{_fable_title(pair, expiry)}\n\n❌ Ответа нет: {type(e).__name__}: {str(e)[:200]}")
     finally:
         _FB_RUN.discard(pair)
+
+
+def _fable_start(pair, expiry, say):
+    """Проход в фоне: один на пару, кто бы ни нажал — Telegram или веб-панель."""
+    threading.Thread(target=_fable_safe, args=(pair, expiry, say), daemon=True, name="fable-cycle").start()
 
 
 # ---------------------- Telegram --------------------------------------
@@ -262,14 +268,14 @@ async def _fable_press(cb):
         raise
     loop = asyncio.get_running_loop()
 
-    def say(text):                                                  # сбой Telegram не должен оборвать расчёт исхода
+    def say(text, **_):                                                # сбой Telegram не должен оборвать расчёт исхода
         kb = InlineKeyboardMarkup(inline_keyboard=_fable_rows("F", arg))
         try:
             asyncio.run_coroutine_threadsafe(_safe_edit(msg, text, reply_markup=kb), loop).result(20)
         except Exception as e:
             print("⚠️ FABLE: сообщение не отправлено:", type(e).__name__, e)
 
-    threading.Thread(target=_fable_safe, args=(arg, expiry, say), daemon=True, name="fable-cycle").start()
+    _fable_start(arg, expiry, say)
 
 
 async def _fable_cb(cb):
