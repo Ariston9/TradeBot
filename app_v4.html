@@ -600,7 +600,7 @@ async function loadFeed() {
     const open = new Set([...document.querySelectorAll(".feed-item.open")].map(e => e.dataset.k));
     $("feed").innerHTML = d.rows.length ? d.rows.map(r => {
       const res = ["WIN", "LOSE", "DRAW", "PENDING"].includes(r.result) ? r.result : "other";
-      const resTxt = { WIN: "WIN", LOSE: "LOSE", DRAW: "Ничья", PENDING: "ждём", REJECTED: "отказ" }[r.result] || (r.result || "–");
+      const resTxt = { WIN: "WIN", LOSE: "LOSE", DRAW: "Ничья", PENDING: "ждём", REJECTED: "отказ", NO_LIVE: "нет цены" }[r.result] || (r.result || "–");
       const k = esc(feedKey(r));
       FEED_ROWS[feedKey(r)] = r;
       return `<div class="feed-item${open.has(k) ? " open" : ""}" data-k="${k}">
