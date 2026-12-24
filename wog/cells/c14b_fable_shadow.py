@@ -14,7 +14,7 @@ import os, threading, importlib, time, json, asyncio
 import pandas as pd
 
 FABLE_MODEL = "claude-fable-5-2"
-FABLE_PAIRS = ["EUR/USD", "EUR/USD OTC"]   # кнопки раздела «🧠 FABLE»; по этим парам пишутся тики, их потоки всегда открыты (c12b)
+FABLE_PAIRS = ["EUR/USD", "EUR/USD OTC", "AUD/CAD OTC"]   # кнопки раздела «🧠 FABLE»; по этим парам пишутся тики, их потоки всегда открыты (c12b)
 FABLE_EXPIRY_MIN = None            # срок сделки: 1, 2, 3 или 5 мин, меняется кнопкой; None — как у сигналов бота (FORCED_EXPIRY_MIN)
 FABLE_DAILY_USD = 3.0              # лимит расхода в сутки (UTC); при ~$0.04 за ответ ≈ 75 ответов
 FABLE_EFFORT = "high"              # глубина размышления: low / medium / high (меньше — быстрее и дешевле)
