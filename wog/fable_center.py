@@ -23,7 +23,7 @@ except ImportError:
     import market as _mk
 
 MODEL = "claude-fable-5-2"
-PRICE = {"in": 8.0, "out": 40.0, "cache_w": 10.0, "cache_r": 0.20}     # $ за 1 млн токенов (Fable 5.2, 17.12.2026)
+PRICE = {"in": 8.0, "out": 40.0, "cache_w": 16.0, "cache_r": 0.20}     # $ за 1 млн токенов (Fable 5.2, 17.12.2026); cache_w — запись кэша на час
 EXPIRIES = (1, 2, 3, 5)
 ACTIONS = ("BUY", "SELL")                       # 24.12: «не входить» убрано, слабый сигнал отмечает код
 CANDLES_N = {1: 60, 5: 24, 15: 16, 30: 12}     # свечей в снимке: M1 — 1 ч, M5 — 2 ч, M15 — 4 ч, M30 — 6 ч
@@ -290,7 +290,7 @@ def ask(client, payload, model=MODEL, effort="high", max_tokens=2000):
     t0 = time.time()
     msg = client.messages.create(
         model=model, max_tokens=max_tokens,
-        system=[{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}],
+        system=[{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral", "ttl": "1h"}}],     # на час: между нажатиями часто больше 5 минут
         messages=[{"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}],
         extra_body={"output_config": {"effort": effort, "format": {"type": "json_schema", "schema": SCHEMA}}})
     lat = time.time() - t0
