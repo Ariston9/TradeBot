@@ -99,7 +99,9 @@
   .nav-item.active { color: var(--green); }
   .nav-item.active .nav-icon { opacity: 1; }
   .tab { display: none; } .tab.on { display: block; }
-  .fb { display: none; } body.fable .kv.fb, body.fable div.fb { display: block; } body.fable .seg.fb { display: flex; }
+  .fb { display: none; } body.fable .kv.fb, body.fable div.fb { display: block; } body.fable .wog { display: none; }
+  .kv select.fb { width: calc(100% + 4px); margin: 0 0 0 -4px; padding: 0; border: 0; background: transparent; font-size: 15px; font-weight: 600; } body.fable .kv select.fb { display: block; }
+  .kv select option { background: var(--card2); color: var(--text); }
   .err { color: var(--red); font-size: 13px; }
   .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
   .grid3 .bar { background: var(--line); margin-top: 6px; height: 3px; border-radius: 2px; }
@@ -131,10 +133,11 @@
       <div id="sig-dir" class="dir none">Выберите пару</div>
       <div id="sig-sub" class="muted small">Сигнал считается так же, как в Telegram-боте</div>
       <div class="grid" id="sig-grid" style="display:none">
-        <div class="kv"><div class="k">Экспирация</div><div class="v" id="sig-exp">–</div></div>
+        <div class="kv"><div class="k">Экспирация</div><div class="v wog" id="sig-exp">–</div>
+          <div class="v"><select class="fb" id="fb-exp" aria-label="Экспирация"><option value="1">1 мин</option><option value="2">2 мин</option><option value="3">3 мин</option><option value="5">5 мин</option></select></div></div>
         <div class="kv"><div class="k">Цена входа</div><div class="v" id="sig-price">–</div></div>
         <div class="kv fb"><div class="k" id="fb-limit-k">Входить не дороже</div><div class="v" id="fb-limit">–</div></div>
-        <div class="kv fb"><div class="k">Сигнал действует</div><div class="v" id="fb-left">–</div></div>
+        <div class="kv fb"><div class="k">Вероятность</div><div class="v" id="fb-prob">–</div></div>
       </div>
       <div class="grid3" id="sig-track" style="display:none">
         <div class="kv"><div class="k">Точность</div><div class="v" id="trk-acc">–</div><div class="bar"><i id="trkb-acc"></i><b id="trkm-acc"></b></div></div>
@@ -143,7 +146,6 @@
       </div>
       <div class="muted small" id="trk-note" style="display:none;margin-top:6px"></div>
       <ul class="reasons" id="sig-reasons"></ul>
-      <div class="seg fb" id="fb-exp" style="margin:12px 0 0"></div>
       <button class="main" id="btn-signal">Получить сигнал</button>
       <div class="muted small fb" id="fb-note" style="margin-top:8px"></div>
     </div>
@@ -270,7 +272,7 @@ function onPair() {
     onPair.last = p; fbShown = ""; fbUntil = 0;
     $("sig-dir").textContent = `Нажмите «${btnText()}»`; $("sig-dir").className = "dir none";
     $("sig-sub").textContent = p.replace(/ OTC$/, " (OTC)");
-    $("sig-grid").style.display = "none"; showTrack(null); $("sig-reasons").innerHTML = "";
+    gridClear(); showTrack(null); $("sig-reasons").innerHTML = "";
     if (entryLine && series) { series.removePriceLine(entryLine); entryLine = null; }
   }
   $("chart-title").textContent = "График M1: " + p;
@@ -279,10 +281,21 @@ function onPair() {
 }
 
 // ---------- режим: WOG (сигнал бота) / Fable (платный запрос к модели) ----------
-let MODE = "wog", fbExp = 0, fbTimer = null, fbShown = "", fbSkew = 0, fbUntil = 0, fbSeq = 0;
+let MODE = "wog", fbExp = 0, fbTimer = null, fbShown = "", fbSkew = 0, fbUntil = 0, fbLimit = "", fbSeq = 0;
 try { MODE = localStorage.getItem("wog_mode") === "fable" ? "fable" : "wog"; fbExp = +localStorage.getItem("wog_fb_exp") || 0; } catch {}
 const FABLE = () => MODE === "fable";
 const btnText = () => FABLE() ? "Спросить Fable" : "Получить сигнал";
+
+function gridClear() {                                       // сигнала нет: в режиме Fable плитки остаются, в них выбирается срок
+  fbUntil = 0;
+  $("sig-price").textContent = $("fb-limit").textContent = $("fb-prob").textContent = "–"; $("fb-limit-k").textContent = "Входить не дороже";
+  $("sig-grid").style.display = FABLE() ? "grid" : "none";
+}
+$("fb-exp").value = fbExp || 1;
+$("fb-exp").onchange = () => {
+  fbExp = +$("fb-exp").value;
+  try { localStorage.setItem("wog_fb_exp", fbExp); } catch {}
+};
 
 function renderMode() {
   document.body.classList.toggle("fable", FABLE());
@@ -311,13 +324,7 @@ async function loadFable(ask) {                              // ask — плат
     const d = await api("/fable", ask ? { pair, expiry: fbExp } : { pair }, ask ? "POST" : "GET");
     if (seq !== fbSeq || !FABLE()) return;
     fbSkew = new Date(d.now) - Date.now();
-    if (!d.expiries.includes(fbExp)) fbExp = d.expiry || 1;
-    $("fb-exp").innerHTML = d.expiries.map(e => `<button class="${e === fbExp ? "on" : ""}" data-e="${e}">${e} мин</button>`).join("");
-    document.querySelectorAll("#fb-exp button").forEach(b => b.onclick = () => {
-      fbExp = +b.dataset.e;
-      try { localStorage.setItem("wog_fb_exp", fbExp); } catch {}
-      document.querySelectorAll("#fb-exp button").forEach(x => x.classList.toggle("on", x === b));
-    });
+    if (!d.expiries.includes(fbExp)) { fbExp = d.expiry || 1; $("fb-exp").value = fbExp; }
     $("fb-note").textContent = `Каждое нажатие — платный запрос. Сегодня $${d.spent.toFixed(2)} из $${d.limit.toFixed(2)}. ` +
       (d.tick_sec >= 115 ? "Тики за 2 минуты накоплены." : `Тики: ${d.tick_sec} с из 120, для полной картины подождите.`) +
       (d.admin ? "" : " Запрос доступен только владельцу бота, из кнопки «📱 Открыть панель» в Telegram.");
@@ -329,7 +336,7 @@ async function loadFable(ask) {                              // ask — плат
   } catch (e) {
     if (seq !== fbSeq || !FABLE()) return;
     $("btn-signal").disabled = false; $("btn-signal").textContent = btnText();
-    if (ask) { $("sig-dir").textContent = "Ошибка"; $("sig-dir").className = "dir none"; $("sig-grid").style.display = "none"; $("sig-reasons").innerHTML = ""; fbShown = ""; }
+    if (ask) { $("sig-dir").textContent = "Ошибка"; $("sig-dir").className = "dir none"; gridClear(); $("sig-reasons").innerHTML = ""; fbShown = ""; }
     $("sig-sub").innerHTML = `<span class="err">${esc(e.message)}</span>`;
   }
   fbTimer = setTimeout(loadFable, next);
@@ -342,22 +349,22 @@ function showFable(pair, j) {
   fbShown = key;
   const name = pair.replace(/ OTC$/, " (OTC)"), buy = j.side === "BUY";
   if (!j.side) {                                             // ещё думает или ответа нет: текст от бота
-    fbUntil = 0;
+    gridClear();
     $("sig-dir").textContent = j.text ? "Сигнала нет" : "Анализирую рынок…"; $("sig-dir").className = "dir none";
-    $("sig-sub").textContent = `${name} · Fable · ${j.expiry} мин`; $("sig-grid").style.display = "none";
+    $("sig-sub").textContent = `${name} · Fable · ${j.expiry} мин`;
     $("sig-reasons").innerHTML = j.text ? `<li>${esc(j.text)}</li>` : "";
     return;
   }
   const no = j.final === "REJECTED";
   $("sig-dir").textContent = no ? "⛔ Сделка отклонена" : j.final !== "TRADE" ? "Сигнала нет" : buy ? "▲ ВВЕРХ (BUY)" : "▼ ВНИЗ (SELL)";
   $("sig-dir").className = "dir " + (j.final === "TRADE" ? j.side.toLowerCase() : "none");
-  $("sig-sub").textContent = `${name} · Fable · ${hhmm(j.price_ts)} · оценка: ${buy ? "рост" : "падение"} ${(+j.p.toFixed(1))}%, безубыток ${j.breakeven.toFixed(1)}%`;
+  $("sig-sub").textContent = `${name} · Fable · ${hhmm(j.price_ts)} · ${j.expiry} мин · для безубытка нужно больше ${j.breakeven.toFixed(1)}%`;
   $("sig-grid").style.display = "grid";
-  $("sig-exp").textContent = j.expiry + " мин";
+  $("fb-prob").textContent = `${buy ? "рост" : "падение"} ${+j.p.toFixed(1)}%`;
   $("sig-price").textContent = fmtPrice(j.price);
-  $("fb-limit-k").textContent = buy ? "Входить не дороже" : "Входить не дешевле"; $("fb-limit").textContent = fmtPrice(j.limit_price);
+  $("fb-limit-k").textContent = fbLimit = buy ? "Входить не дороже" : "Входить не дешевле"; $("fb-limit").textContent = fmtPrice(j.limit_price);
   fbUntil = j.final === "TRADE" && !j.note ? +new Date(j.valid_until) : 0;
-  if (!fbUntil) $("fb-left").textContent = no ? "нет" : "закончился"; else fbTick();
+  fbTick();
   const res = { WIN: "✅ Плюс", LOSE: "❌ Минус", DRAW: "➖ Ничья", NO_LIVE: "Итога нет: живая цена пропала" }[j.result];
   const L = [res && (j.exit != null ? `${res}: ${fmtPrice(j.price)} → ${fmtP(j.exit, j.price)}` : res), j.note,
              no && `Цена анализа ${fmtPrice(j.reference_price)}, прогноз был: ${buy ? "вверх" : "вниз"}`,
@@ -368,7 +375,7 @@ function showFable(pair, j) {
 function fbTick() {                                          // обратный отсчёт по часам бота, а не телефона
   if (!fbUntil) return;
   const left = Math.ceil((fbUntil - Date.now() - fbSkew) / 1000);
-  $("fb-left").textContent = left > 0 ? `ещё ${left} с` : "закончился";
+  $("fb-limit-k").textContent = fbLimit + (left > 0 ? ` · ${left} с` : " · срок вышел");
 }
 setInterval(fbTick, 250);
 
