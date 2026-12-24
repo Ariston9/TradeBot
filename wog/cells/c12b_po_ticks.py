@@ -4,6 +4,7 @@
 # Потоки этих пар держатся открытыми всегда и занимают место в PO_MAX_STREAMS (c12),
 # поэтому автосканер берёт на столько же пар меньше (иначе часть его сигналов остаётся без живой цены и result_live).
 # Файлы: PO/ticks_po/{АКТИВ}_{ГГГГММДД}.csv; прошедшие дни сжимаются в .csv.gz (примерно в 7 раз меньше).
+# 24.12: в памяти держатся последние минуты тиков всех открытых потоков (снимок Fable, c14b), в файл пишутся только PO_TICK_PAIRS.
 # print(po_ticks_status()) — сколько тиков записано. Запись идёт только пока бот работает.
 import os, time, threading, collections, gzip, shutil
 
@@ -21,13 +22,13 @@ def _po_tick_assets():
 
 
 def _po_tick_poll():
-    """10 раз в секунду: новое обновление потока выбранной пары → тик (поток присылает обновления реже)."""
+    """10 раз в секунду: новое обновление открытого потока → тик в память, у PO_TICK_PAIRS — ещё и в очередь на Диск."""
     while True:
         try:
             po = globals().get("PO")
             store = getattr(po, "store", {}) if po is not None else {}
-            for a in _po_tick_assets():
-                st = store.get(a)
+            to_file = _po_tick_assets()
+            for a, st in list(store.items()):
                 if not st or st[0] == _PO_TICK_SEEN.get(a):
                     continue
                 _PO_TICK_SEEN[a] = st[0]
@@ -37,7 +38,8 @@ def _po_tick_poll():
                 except Exception:
                     continue
                 tick = (int(st[0] * 1000), px)
-                _PO_TICK_BUF.setdefault(a, collections.deque()).append(tick)
+                if a in to_file:
+                    _PO_TICK_BUF.setdefault(a, collections.deque()).append(tick)
                 _PO_TICK_LAST.setdefault(a, collections.deque(maxlen=3000)).append(tick)   # не меньше 5 минут
         except Exception:
             pass
@@ -153,8 +155,7 @@ def _po_allowed():
 _po_allowed._base = _PO_ALLOWED_BASE
 
 
-if PO_TICK_PAIRS:
-    for _name, _target in (("po-ticks-rec", _po_tick_poll), ("po-ticks", _po_tick_loop)):
-        if not any(t.name == _name and t.is_alive() for t in threading.enumerate()):
-            threading.Thread(target=_target, daemon=True, name=_name).start()
-    print(f"✅ Запись тиков: {', '.join(PO_TICK_PAIRS)} → {PO_TICK_DIR}")
+for _name, _target in (("po-ticks-rec", _po_tick_poll), ("po-ticks", _po_tick_loop)):
+    if not any(t.name == _name and t.is_alive() for t in threading.enumerate()):
+        threading.Thread(target=_target, daemon=True, name=_name).start()
+print(f"✅ Тики: в памяти — все открытые потоки, в файл — {', '.join(PO_TICK_PAIRS) or 'ничего'}" + (f" → {PO_TICK_DIR}" if PO_TICK_PAIRS else ""))

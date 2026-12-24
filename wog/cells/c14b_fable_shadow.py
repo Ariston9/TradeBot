@@ -1,6 +1,6 @@
 # ======================================================================
 # FABLE RUNTIME (24.12): сигнал Claude Fable 5.2 по кнопке в Telegram. Расчёт — wog/fable_center.py.
-# Под списком пар — раздел «🧠 FABLE»: кнопки EUR/USD и EUR/USD OTC и срок сделки 1, 2, 3 или 5 мин. Нажатие = один платный запрос:
+# Под списком пар — раздел «🧠 FABLE»: частые пары (FABLE_PAIRS), «📋 Все пары» — весь список WOG, и срок сделки 1, 2, 3 или 5 мин. Нажатие на пару = один платный запрос:
 # снимок рынка → ответ модели (покупать / продавать) → предел цены входа и срок сигнала, пометка слабых сигналов кодом → сообщение → исход по живой цене в журнал
 # fable_runtime.sqlite3. Сама модель ничего не запускает: без нажатия запросов нет. На сигналы WOG и автосканер не влияет.
 #
@@ -14,7 +14,7 @@ import os, threading, importlib, time, json, asyncio
 import pandas as pd
 
 FABLE_MODEL = "claude-fable-5-2"
-FABLE_PAIRS = ["EUR/USD", "EUR/USD OTC", "AUD/CAD OTC"]   # кнопки раздела «🧠 FABLE»; по этим парам пишутся тики, их потоки всегда открыты (c12b)
+FABLE_PAIRS = ["EUR/USD", "EUR/USD OTC", "AUD/CAD OTC"]   # частые пары: кнопки сразу под списком WOG; остальные — под «📋 Все пары»
 FABLE_EXPIRY_MIN = None            # срок сделки: 1, 2, 3 или 5 мин, меняется кнопкой; None — как у сигналов бота (FORCED_EXPIRY_MIN)
 FABLE_DAILY_USD = 3.0              # лимит расхода в сутки (UTC); при ~$0.04 за ответ ≈ 75 ответов
 FABLE_EFFORT = "high"              # глубина размышления: low / medium / high (меньше — быстрее и дешевле)
@@ -60,6 +60,11 @@ def _fable_expiry():
     """Срок сделки. Не 1, 2, 3 или 5 мин — None: молча подменять его нельзя."""
     h = FABLE_EXPIRY_MIN or globals().get("FORCED_EXPIRY_MIN") or 1
     return int(h) if h in _fb.EXPIRIES else None
+
+
+def _fable_all():
+    """Все пары WOG: реальные и OTC (список строит c12)."""
+    return [p for p in EVERY_CANDLE_PAIRS if p in PAIR_MAP]
 
 
 def _fable_m1(pair):
@@ -140,7 +145,9 @@ def _fable_cycle(pair, expiry, say, free=lambda: None):
     m1, bar_close = _fable_m1(pair)
     px_ask, _ = _po_live_price(pair)
     if m1 is None or px_ask is None:
-        return no("Нет свежих свечей" if m1 is None else "Нет живой цены, попробуйте через минуту")
+        full = PAIR_MAP[pair][0] not in PO.store and len(PO.store) >= PO_MAX_STREAMS
+        return no(f"Заняты все {PO_MAX_STREAMS} потоков цен, попробуйте через 2–3 минуты" if full else
+                  "Нет свежих свечей" if m1 is None else "Нет живой цены, попробуйте через минуту")
     st = PO.store.get(PAIR_MAP[pair][0])
     live = st[2] if st and isinstance(st[2], dict) else {}
     t_ask = time.time()
@@ -204,14 +211,22 @@ def _fable_safe(pair, expiry, say):
 
 
 # ---------------------- Telegram --------------------------------------
-def _fable_rows(src="F"):
-    """Кнопки Fable. src: M — в общем списке пар (kb_main, c12), F — под сообщением Fable."""
+def _fable_rows(src="F", pair=""):
+    """Кнопки Fable. src: M — в общем списке пар (kb_main, c12), F — под сообщением Fable (pair — его пара), L — все пары WOG."""
     def btn(p):
         v = PO.payout(p)
         return InlineKeyboardButton(text=f"🧠 {p}" + (f" {v:.0f}%" if v is not None and v >= 0 else " —" if v is None else ""), callback_data=f"FBL|P|{p}")
-    h = _fable_expiry()
-    return [[btn(p) for p in FABLE_PAIRS if p in PAIR_MAP],
-            [InlineKeyboardButton(text=f"{'✅ ' if e == h else ''}{e} мин", callback_data=f"FBL|E|{e}|{src}") for e in _fb.EXPIRIES]]
+
+    def grid(ps, n):
+        return [[btn(p) for p in ps[k:k + n]] for k in range(0, len(ps), n)]
+    h, every = _fable_expiry(), _fable_all()
+    if src == "L":
+        otc = sorted((p for p in every if _is_otc(p) and (PO.payout(p) or 0) >= PO_MIN_PAYOUT), key=lambda p: -PO.payout(p))
+        rows = grid([p for p in every if not _is_otc(p)] + otc, 2)
+    else:
+        rows = grid([p for p in dict.fromkeys([pair, *FABLE_PAIRS]) if p in every], 2)
+        rows.append([InlineKeyboardButton(text="📋 Все пары", callback_data="FBL|L")])
+    return rows + [[InlineKeyboardButton(text=f"{'✅ ' if e == h else ''}{e} мин", callback_data=f"FBL|E|{e}|{src}|{pair}") for e in _fb.EXPIRIES]]
 
 
 async def _fable_press(cb):
@@ -219,18 +234,22 @@ async def _fable_press(cb):
     global FABLE_EXPIRY_MIN
     if not _po_is_admin(cb):                                        # запросы платные
         return await cb.answer("Нет доступа", show_alert=True)
-    _, what, arg, *src = cb.data.split("|")
+    _, what, arg, src, pair = (cb.data.split("|") + ["", "", ""])[:5]
+    if what == "L":
+        await cb.answer()
+        return await cb.message.answer(f"🧠 FABLE · все пары (OTC — с выплатой от {PO_MIN_PAYOUT}%)\n\nНажатие на пару — один платный запрос. Сначала проверьте срок в нижнем ряду.",
+                                       reply_markup=InlineKeyboardMarkup(inline_keyboard=_fable_rows("L")))
     if what == "E":
         FABLE_EXPIRY_MIN = int(arg)
         await cb.answer(f"Fable: срок {arg} мин")
-        kb = kb_main(SESS.get(cb.from_user.id, {}).get("pair")) if src == ["M"] else InlineKeyboardMarkup(inline_keyboard=_fable_rows())
+        kb = kb_main(SESS.get(cb.from_user.id, {}).get("pair")) if src == "M" else InlineKeyboardMarkup(inline_keyboard=_fable_rows(src or "F", pair))
         try:
             await cb.message.edit_reply_markup(reply_markup=kb)
         except TelegramBadRequest:                                  # тот же срок — менять нечего
             pass
         return
     expiry = _fable_expiry()
-    if arg not in FABLE_PAIRS or arg not in PAIR_MAP or expiry is None:
+    if arg not in _fable_all() or expiry is None:
         return await cb.answer("Пара недоступна" if expiry else "Сначала выберите срок: 1, 2, 3 или 5 мин", show_alert=True)
     if arg in _FB_RUN:
         return await cb.answer("По этой паре Fable ещё думает", show_alert=True)
@@ -244,7 +263,7 @@ async def _fable_press(cb):
     loop = asyncio.get_running_loop()
 
     def say(text):                                                  # сбой Telegram не должен оборвать расчёт исхода
-        kb = InlineKeyboardMarkup(inline_keyboard=_fable_rows())
+        kb = InlineKeyboardMarkup(inline_keyboard=_fable_rows("F", arg))
         try:
             asyncio.run_coroutine_threadsafe(_safe_edit(msg, text, reply_markup=kb), loop).result(20)
         except Exception as e:
@@ -280,7 +299,7 @@ def fable_status():
     c = _FB_CNT
     mins = max(1, int((pd.Timestamp.now(tz="UTC") - c["since"]).total_seconds() // 60))
     lines = [f"FABLE {FABLE_MODEL}: сигнал по кнопке «🧠» в Telegram",
-             f"Пары: {', '.join(FABLE_PAIRS)}; срок {_fable_expiry() or 'не 1, 2, 3 или 5'} мин",
+             f"Пары: все {len(_fable_all())} пар WOG, частые: {', '.join(FABLE_PAIRS)}; срок {_fable_expiry() or 'не 1, 2, 3 или 5'} мин",
              f"За {mins} мин с запуска ячеек: запросов {c['asked']}, ответов {c['ok']}, ошибок {c['errors']}",
              f"Расход сегодня: ${FABLE_J.spent_today():.2f} из ${FABLE_DAILY_USD:.2f}"]
     if _FB_CLIENT["err"] or c["last_err"]:
