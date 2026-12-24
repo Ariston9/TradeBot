@@ -274,9 +274,10 @@ function onPair() {
     $("sig-sub").textContent = p.replace(/ OTC$/, " (OTC)");
     gridClear(); showTrack(null); $("sig-reasons").innerHTML = "";
     if (entryLine && series) { series.removePriceLine(entryLine); entryLine = null; }
+    if (!FABLE()) showWog(p);
   }
   $("chart-title").textContent = "График M1: " + p;
-  loadCandles();
+  loadCandles().then(() => { if (!FABLE() && p === $("pair").value) wogLine(p); });
   if (FABLE()) loadFable();
 }
 
@@ -380,26 +381,40 @@ function fbTick() {                                          // обратный
 setInterval(fbTick, 250);
 
 // ---------- сигнал ----------
+const WOG_SIG = {};                                          // пара → последний сигнал WOG: возвращается после Fable или другой пары
+const wogSig = pair => { const x = WOG_SIG[pair]; return x && Date.now() - x.t < 3600e3 ? x : null; };
+
+function showWog(pair) {
+  const x = wogSig(pair);
+  if (!x) return;
+  const s = x.s, has = s.dir === "BUY" || s.dir === "SELL";
+  $("sig-dir").textContent = has ? (s.dir === "BUY" ? "▲ ВВЕРХ (BUY)" : "▼ ВНИЗ (SELL)") : "Входа сейчас нет";
+  $("sig-dir").className = "dir " + (has ? s.dir.toLowerCase() : "none");
+  $("sig-sub").textContent = `${pair} · обновлено ${hhmm(s.updated)}` +
+    (has && s.grade ? ` · качество ${s.grade}` + (s.prob != null ? ` (рейтинг ${Math.round(s.prob)}/100)` : "") : "") +
+    (has && Date.now() - x.t > 60e3 ? " · прошлый сигнал, для входа нажмите кнопку заново" : "");
+  $("sig-grid").style.display = has ? "grid" : "none";
+  if (has) {
+    $("sig-exp").textContent = (s.expiry ?? "–") + " мин";
+    $("sig-price").textContent = fmtPrice(s.entry_live ?? s.entry_price);
+  }
+  showTrack(has ? s.track : null);
+  $("sig-reasons").innerHTML = (s.reasons_ru || []).slice(0, 5).map(r => `<li>${esc(r)}</li>`).join("");
+}
+function wogLine(pair) {
+  const x = wogSig(pair);
+  if (x && pair === chartPair && (x.s.dir === "BUY" || x.s.dir === "SELL")) markEntry(x.s);
+}
+
 async function getSignal() {
   if (FABLE()) { $("btn-signal").disabled = true; return loadFable(true); }
   const pair = $("pair").value, btn = $("btn-signal");
   btn.disabled = true; btn.textContent = "Анализ…";
   try {
     const s = await api("/get_signal", { pair });
-    if (FABLE() || pair !== $("pair").value) return;         // пока бот считал, выбрали другой режим или пару
-    const has = s.dir === "BUY" || s.dir === "SELL";
-    $("sig-dir").textContent = has ? (s.dir === "BUY" ? "▲ ВВЕРХ (BUY)" : "▼ ВНИЗ (SELL)") : "Входа сейчас нет";
-    $("sig-dir").className = "dir " + (has ? s.dir.toLowerCase() : "none");
-    $("sig-sub").textContent = `${pair} · обновлено ${hhmm(s.updated)}` +
-      (has && s.grade ? ` · качество ${s.grade}` + (s.prob != null ? ` (рейтинг ${Math.round(s.prob)}/100)` : "") : "");
-    $("sig-grid").style.display = has ? "grid" : "none";
-    if (has) {
-      $("sig-exp").textContent = (s.expiry ?? "–") + " мин";
-      $("sig-price").textContent = fmtPrice(s.entry_live ?? s.entry_price);
-    }
-    showTrack(has ? s.track : null);
-    $("sig-reasons").innerHTML = (s.reasons_ru || []).slice(0, 5).map(r => `<li>${esc(r)}</li>`).join("");
-    if (has && s.pair === chartPair) markEntry(s);
+    WOG_SIG[pair] = { s, t: Date.now() };
+    if (FABLE() || pair !== $("pair").value) return;         // пока бот считал, выбрали другой режим или пару: сигнал покажем при возврате
+    showWog(pair); wogLine(pair);
   } catch (e) {
     if (FABLE() || pair !== $("pair").value) return;
     $("sig-dir").textContent = "Ошибка"; $("sig-dir").className = "dir none";
