@@ -436,12 +436,14 @@ function showTrack(t) {
     const i = $("trkb-" + k); i.style.width = Math.min(100, v) + "%"; i.style.background = c;
     $("trkm-" + k).style.left = mark + "%";
   };
-  const col = v => v >= 70 ? "#22c55e" : v >= 50 ? "#eab308" : "#ef4444";
-  set("acc", t.accuracy, t.accuracy > t.breakeven ? "#22c55e" : "#ef4444", t.breakeven);
+  const good = t.approved ? "#22c55e" : "#eab308";     // экзамен не сдан — зелёного нет: прогноз не подтверждён
+  const col = v => v >= 70 ? good : v >= 50 ? "#eab308" : "#ef4444";
+  set("acc", t.accuracy, t.accuracy > t.breakeven ? good : "#ef4444", t.breakeven);
   set("conf", t.confidence, col(t.confidence), 50);
   set("stab", t.stability, col(t.stability), 50);
-  $("trk-note").textContent = `Прогноз ${t.models} моделей, за это направление ${t.agree}. Безубыток ${t.breakeven}%. ` +
-    (t.approved ? "Проверка на новых данных пройдена." : "Проверка на новых данных не пройдена: преимущества пока нет.");
+  $("trk-note").textContent = (t.approved ? "" : "Не подтверждено. ") + `Прогноз ${t.models} моделей, за это направление ${t.agree}. Безубыток ${t.breakeven}%. ` +
+    (t.approved ? "Проверка на новых данных пройдена." : "Проверка на новых данных не пройдена." +
+      (t.flat ? " На этом рынке и сроке прогноз моделей не лучше монетки, поэтому точность всегда 50%." : ""));
 }
 
 // ---------- график ----------

@@ -13,7 +13,8 @@ ai_signal_models_train(), отчёт — print(ai_signal_models_report()).
 
 Экзамен: история делится на 8 периодов, модели каждый раз учатся на прошлом, калибруются на следующем периоде и проверяются
 на ещё более позднем. Сдан, если сделки с прогнозом выше безубытка и на деле выигрывали чаще безубытка (нижняя граница 95% с поправкой
-на 8 экзаменов). Пока он не сдан, показатели выше безубытка не поднимаются: обещать выигрыш без доказательства нельзя.
+на 8 экзаменов). На сами числа экзамен не влияет (24.12): панель показывает настоящий прогноз, а пока экзамен не сдан —
+с пометкой «не подтверждено».
 """
 import math
 import os
@@ -128,13 +129,11 @@ def calibrate(z, y, hour):
     return a, float(math.sqrt((g ** 2).sum()) / max((z ** 2 * p * (1 - p)).sum(), 1e-9))
 
 
-def measure(Z, a, se, be, approved):
+def measure(Z, a, se, be):
     """Показатели сделок (доли): Z — прогнозы моделей в сторону сделки, be — безубыток. → точность, уверенность, стабильность."""
     P = _c._sig(a * Z)
-    if not approved:
-        P = np.minimum(P, be)                                     # экзамен не сдан: выше безубытка не показывать
     z = WEIGHT @ Z
-    p = _c._sig(a * z) if approved else np.minimum(_c._sig(a * z), be)
+    p = _c._sig(a * z)
     sd = np.sqrt(P.var(0) + (se * z / 4) ** 2)
     conf = _norm_cdf((p - be) / np.maximum(sd, 1e-6))
     return p, conf, (P > be).mean(0)
@@ -172,7 +171,7 @@ def fit_market(D, X, V, otc, h, log=print):
         e = np.nonzero(blk == f)[0]
         Z = raw(models, X.iloc[e], V[e])
         d = np.where(WEIGHT @ Z >= 0, 1.0, -1.0)
-        p, conf, stab = measure(Z * d, a, se, be, True)
+        p, conf, stab = measure(Z * d, a, se, be)
         ex.append(pd.DataFrame({"f": f, "a": a, "p": p, "raw": np.abs(WEIGHT @ Z), "conf": conf, "stab": stab,
                                 "win": (d > 0) == (y[e] == 1), "hour": hour[e]}))
     ex = pd.concat(ex, ignore_index=True)
@@ -205,9 +204,10 @@ def score(model, x, votes, otc, expiry, direction, payout_pct=None):
     be = _mk.breakeven(otc, payout_pct if (payout_pct or 0) > 0 else None)
     Z = raw(f["models"], X, np.nan_to_num(V)) * (1 if direction == "BUY" else -1)
     ok = f["approved"] and be >= f["be"] - 0.02                     # экзамен сдан при обычной выплате
-    p, conf, stab = measure(Z, f["a"], f["se"], be, ok)
+    p, conf, stab = measure(Z, f["a"], f["se"], be)
     return {"kind": "models", "accuracy": round(float(p[0]) * 100, 1), "confidence": round(float(conf[0]) * 100),
             "stability": round(float(stab[0]) * 100), "breakeven": round(be * 100, 1), "approved": bool(ok),
+            "flat": f["a"] == 0,                                    # калибровка 0: прогноз не лучше монетки, точность всегда 50%
             "models": len(Z), "agree": int((Z[:, 0] > 0).sum()), "trained_at": model["trained_at"]}
 
 
@@ -216,7 +216,7 @@ def report(model):
     pc = lambda r: "нет случаев" if not r[2] else f"{r[0] * 100:.1f}% (нижняя граница {r[1] * 100:.1f}%, {r[2]} случаев)"
     L = [f"# Показатели сигнала по моделям — {model['trained_at'][:16].replace('T', ' ')} UTC", "",
          "Экзамен: модели учатся на прошлом, калибруются на следующем периоде и проверяются на ещё более позднем. Сдан, если сделки",
-         "с прогнозом выше безубытка и на деле выигрывали чаще безубытка (нижняя граница 95% с поправкой на 8 экзаменов). Не сдан — панель выше безубытка не покажет.", ""]
+         "с прогнозом выше безубытка и на деле выигрывали чаще безубытка (нижняя граница 95% с поправкой на 8 экзаменов). Не сдан — панель покажет прогноз с пометкой «не подтверждено».", ""]
     for (m, h), f in model["fit"].items():
         e = f["exam"]
         L += [f"## {_m.MARKET_RU[m]}, {h} мин: {'СДАН' if f['approved'] else 'не сдан'}",
