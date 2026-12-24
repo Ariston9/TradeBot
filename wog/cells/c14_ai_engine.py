@@ -60,6 +60,7 @@ AI_CENTER_AUTO_TRAIN = True        # если модели центра ещё �
 AI_CENTER_RETRAIN_HOURS = 24       # 18.12: переобучать центр раз в N часов (архив растёт) и сразу, если сменился список
                                    # перевёрнутых методов; экзамен в сейфе сам включает торговлю, когда центр его пройдёт
 AI_SIGNAL_MODELS_HOURS = 24        # 23.12: показатели сигнала по моделям (wog/signal_models.py) — переобучать раз в N часов; 0 — только вручную
+AI_ARGS_HOURS = 24                 # 24.12: доводы (wog/arguments.py) — новые веса и поиск новых сочетаний раз в N часов; 0 — только вручную
 AI_VOTES = os.path.join(os.path.dirname(LOG_FILE), "ai_votes.sqlite3")
 
 if AI_DIR not in sys.path:
@@ -79,6 +80,8 @@ importlib.reload(_aic)
 _aic.FORCED_H = int(globals().get("FORCED_EXPIRY_MIN", _aic.FORCED_H))   # 17.12: экспирация FORCED из настроек бота (c06)
 import wog.signal_models as _sgm                                 # 23.12: точность, уверенность и стабильность сигнала по моделям (только показ)
 importlib.reload(_sgm)
+import wog.arguments as _arg                                     # 24.12: веса доводов и поиск новых сочетаний (тень)
+importlib.reload(_arg)
 import wog.signal_methods as _smt                                # 24.12: повторяется ли разница методов на других данных (только отчёт)
 importlib.reload(_smt)
 import wog.ai_fix as _aifix                                      # 13.12: исправления поверх пакета (wog/ai_fix.py)
@@ -788,11 +791,11 @@ def _ai_research_state():
 def _ai_research_run(what="research"):
     """what="research" — исследование (+ обучение центра решений, если AI_CENTER); "center" — только обучение центра."""
     global AI
-    if what in ("center", "methods", "impulse", "features", "quant", "fable", "signal") and not AI_CENTER:
+    if what in ("center", "methods", "impulse", "features", "quant", "fable", "signal", "args", "args_replay") and not AI_CENTER:
         print("Центр решений выключен (AI_CENTER = False).")
         return
     code = ("import sys, gc, wog.ai_fix as f; f.apply(split_markets=%r, research_days=%r, mtf_quant=%r, center=%r, sideways_fix=%r); "
-            % (AI_SPLIT_MARKETS, None if what == "impulse" else AI_RESEARCH_DAYS, AI_MTF_QUANT, AI_CENTER, AI_SIDEWAYS_FIX))      # 13.12: с теми же исправлениями, что и бот
+            % (AI_SPLIT_MARKETS, None if what in ("impulse", "args", "args_replay") else AI_RESEARCH_DAYS, AI_MTF_QUANT, AI_CENTER, AI_SIDEWAYS_FIX))      # 13.12: с теми же исправлениями, что и бот
     if what == "research":
         code += "from wog_ai import research as r; r.research_cycle(sys.argv[1], sys.argv[2]); gc.collect(); "
     if what == "methods":                                        # 22.12: оценка методов — только отчёт, модель центра не меняется
@@ -807,6 +810,8 @@ def _ai_research_run(what="research"):
         code += "import wog.fable_core as m; m.run(sys.argv[1], sys.argv[2])"
     elif what == "signal":                                       # 23.12: модели показателей сигнала — только показ в панели
         code += "import wog.signal_models as m; m.run(sys.argv[1], sys.argv[2])"
+    elif what in ("args", "args_replay"):                        # 24.12: доводы — весь архив: находка должна держаться месяцами
+        code += f"import wog.arguments as m; m.run(sys.argv[1], sys.argv[2], with_replay={what == 'args_replay'})"
     elif AI_CENTER:
         code += ("import wog.ai_center as c; c.FORCED_H = %d; c.train_from_archive(sys.argv[1], sys.argv[2])"
                  % int(globals().get("FORCED_EXPIRY_MIN", 2)))           # 17.12: фильтр FORCED — на экспирации FORCED
@@ -835,6 +840,8 @@ def _ai_research_run(what="research"):
             print("🔬 Fable-only готов. Отчёт: print(ai_fable_report())")
         elif p.returncode == 0 and what == "signal":
             print("📊 Модели сигнала обучены. Отчёт: print(ai_signal_models_report())")
+        elif p.returncode == 0 and what in ("args", "args_replay"):
+            print("⚖️ Доводы взвешены, поиск новых закончен. Отчёт: print(ai_arguments_report())")
         elif p.returncode == 0:
             AI = _ai_make()                                  # новые правила и фильтры — сразу в работу
             st = _ai_research_state()
@@ -992,6 +999,72 @@ def ai_signal_models_report():
     return _ai_last_report("signal_models_report_", "Обучения ещё не было: ai_signal_models_train()")
 
 
+_ARG = {"model": None, "mtime": None, "tried": 0.0}
+
+
+def _arg_model():
+    """Веса доводов и сочетания на экзамене (перечитываются, когда обучение записало новый файл)."""
+    path = os.path.join(AI_DIR, "research", _arg.MODEL_FILE)
+    mt = os.path.getmtime(path) if os.path.exists(path) else None
+    if mt != _ARG["mtime"]:
+        _ARG.update(model=_arg.load_model(AI_DIR), mtime=mt)
+    return _ARG["model"]
+
+
+def ai_arguments_now(pair, bar_close, expiry):
+    """24.12: доводы за и против на свече сигнала с весами → словарь для журнала (колонка args) или None. На сигнал не влияет."""
+    from wog_ai.ai_engine import stitch, _to_m1
+    model = _arg_model()
+    c = ai_center_now(pair, bar_close, wait=False) if model else None
+    if c is None:
+        return None
+    df, _ = _fetch_hist(pair, "1min", AI_CENTER_BARS)
+    m1 = stitch(_to_m1(_closed_only(df, 1)))[0]
+    t = _bkey(bar_close).tz_localize(None) - pd.Timedelta(minutes=1)  # сигнальная свеча: время открытия, как в архиве
+    m1 = m1[m1.index <= t]
+    if not len(m1) or m1.index[-1] != t:
+        return None
+    votes = _aic.module_votes(c["x"].to_frame().T, invert=set())
+    return _arg.now(model, _arg._f.features(m1).iloc[-1], votes, pair.endswith(" OTC"), expiry, t)
+
+
+def ai_arguments_exam(wait=False):
+    """24.12: взвесить доводы и поискать новые сейчас, с повтором на прошлом (сам — раз в AI_ARGS_HOURS часов)."""
+    if _AI_RS["running"]:
+        print("Уже идёт исследование или обучение.")
+        return
+    _ARG["tried"] = time.time()
+    th = threading.Thread(target=_ai_research_run, args=("args_replay",), daemon=True)
+    th.start()
+    print("⚖️ Взвешивание доводов и поиск новых запущены в отдельном процессе. Отчёт потом: print(ai_arguments_report())")
+    if wait:
+        th.join()
+
+
+def _arg_journal():
+    """Сигналы журнала: как выигрывали те, где взвешенные доводы согласны с направлением, и те, где против."""
+    d = _with_outcome(_stats_log())
+    if d.empty or "args" not in d:
+        return "Сигналов с доводами в журнале ещё нет."
+    d = d[d["result"].isin(["WIN", "LOSE"]) & d["args"].notna() & ~d["setup"].astype(str).str.endswith("_OFF")]
+    L = ["## Сигналы бота и доводы"]
+    a = d["args"].map(json.loads)
+    side, strong = a.map(lambda x: x["side"]), a.map(lambda x: bool(x["strong"]))
+    rule = a.map(lambda x: x["rules"][0][2] if x["rules"] else None)
+    for nm, k in (("доводы за направление", side == d["direction"]), ("доводы против", side.notna() & (side != d["direction"])),
+                  ("уверенно за", strong & (side == d["direction"])), ("уверенно против", strong & side.notna() & (side != d["direction"])),
+                  ("новое сочетание за", rule == d["direction"]), ("новое сочетание против", rule.notna() & (rule != d["direction"]))):
+        for m, on in (("REAL", ~d["pair"].str.endswith(" OTC")), ("OTC", d["pair"].str.endswith(" OTC"))):
+            g = d[k & on]
+            if len(g):
+                L.append(f"- {m}, {nm}: {(g['result'] == 'WIN').mean() * 100:.1f}% из {len(g)}")
+    return "\n".join(L + ["Меньше 300 сигналов в строке — рано судить."])
+
+
+def ai_arguments_report():
+    return _ai_last_report("arguments_report_", "Расчёта ещё не было: ai_arguments_exam()") + "\n\n" + _arg_journal()
+
+
 def ai_research_report():
     path = _ai_research_state().get("report")
     if not path or not os.path.exists(path):
@@ -1021,6 +1094,11 @@ def _ai_research_tick():
             if time.time() - max(_SGM["tried"], _SGM["mtime"] or 0) > AI_SIGNAL_MODELS_HOURS * 3600:
                 _SGM["tried"] = time.time()
                 _ai_research_run("signal")
+        if AI_CENTER and AI_ARGS_HOURS and not _AI_RS["running"]:
+            _arg_model()                                # 24.12: веса доводов и поиск новых сочетаний
+            if time.time() - max(_ARG["tried"], _ARG["mtime"] or 0) > AI_ARGS_HOURS * 3600:
+                _ARG["tried"] = time.time()
+                _ai_research_run("args")
         if (SIGNAL_RULES and SIGNAL_RULES_EVERY_HOURS and not _SR["running"]
                 and time.time() - max(_SR["last"], _SR["mtime"] or 0) > SIGNAL_RULES_EVERY_HOURS * 3600):
             _sr_model()

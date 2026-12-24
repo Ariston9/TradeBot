@@ -453,6 +453,17 @@ def _ctr_side(pair, bc):
     return {"ctr_side": "BUY" if p >= 0.5 else "SELL", "ctr_p": round(float(p), 4)}
 
 
+def _args_js(pair, bc):
+    """24.12: взвешенные доводы за и против на этой свече (c14: ai_arguments_now) — в журнал; на сигнал не влияют."""
+    f = globals().get("ai_arguments_now")
+    try:
+        a = f(pair, bc, int(FORCED_EXPIRY_MIN)) if callable(f) else None
+    except Exception as e:
+        print(f"⚠️ доводы [{pair}]:", e)
+        a = None
+    return json.dumps(a, ensure_ascii=False) if a else None
+
+
 def _c_expiry(tag):
     if tag == "QUANT":
         return QUANT_HORIZON
@@ -828,6 +839,7 @@ def analyze_pair_every_candle(pair):
                     # 19.12: направление по запросу: кто дал (CENTER / FORCED), уровень уверенности, P центра за направление
                     "aw_src": aw["source"] if aw else None, "aw_grade": aw["grade"] if aw else None,
                     "aw_p": aw["p_dir"] if aw else None,
+                    "args": _args_js(pair, res["bar_close"]),             # 24.12: доводы с весами и новые сочетания (тень)
                 }
                 exp = _c_expiry("FORCED" if tag in ("FORCED_FLIP", "RANGE_EDGE", "AI_DIR", "HOUR_EDGE") + ARB_RULES else tag)
                 if passes:
