@@ -2,6 +2,7 @@
 
 Порядок: пользователь нажал пару в Telegram → рыночный снимок (тики последних 2 минут, свечи M1–M30 и величины, посчитанные только из них; голоса и вероятности WOG
 не передаются) → модель даёт вероятность роста на срок пользователя (1, 2, 3 или 5 мин) и сторону: BUY или SELL, всегда одну из двух
+→ код ставит допустимую цену входа и срок сигнала (entry_limits): цена ушла или срок вышел — сделка отклонена без нового запроса
 → код отмечает слабые сигналы (check) → сообщение и журнал fable_runtime.sqlite3 → исход по живой цене → отчёт (report).
 
 На сигналы WOG не влияет. В этом файле — чистый расчёт без потоков и сети (кроме ask), вся работа со временем и ценой — в c14b.
@@ -28,7 +29,8 @@ ACTIONS = ("BUY", "SELL")                       # 24.12: «не входить»
 CANDLES_N = {1: 60, 5: 24, 15: 16, 30: 12}     # свечей в снимке: M1 — 1 ч, M5 — 2 ч, M15 — 4 ч, M30 — 6 ч
 TICK_SEC, TICK_STEP = 120, 5                    # путь цены по тикам: последние 2 минуты с шагом 5 с
 MIN_EXAM = 300                                  # меньше сделок — вывода нет
-CFG = {"max_delay_sec": 30, "max_move_atr": 0.7, "min_payout": 70}     # проверка условий кодом; меняет c14b
+SHIFT_ATR, VALID_SEC = (0.1, 0.7), (10, 60)     # пределы, которые код ставит модели: допуск цены (ATR) и срок сигнала (с)
+CFG = {"min_payout": 70}                        # меняет c14b
 
 SYSTEM = """Ты самостоятельно анализируешь рынок для бинарных опционов (Pocket Option). Тебе дают снимок одной пары на текущий момент:
 пользователь входит сейчас и спрашивает, в какую сторону. Чужих сигналов и голосов в снимке нет: вывод делаешь ты сам по котировкам. Срок сделки задан в market.expiry_min.
@@ -56,7 +58,11 @@ SYSTEM = """Ты самостоятельно анализируешь рыно�
 1. p_up — вероятность от 0 до 1, что через expiry_min минут цена будет ВЫШЕ текущей. Вероятность падения — это 1 − p_up.
 2. action — более вероятная сторона: BUY (рост) или SELL (падение). Ответа «не входить» нет: выбери одну из двух, даже если перевес мал.
    Насколько сторона сильна, показывает p_up.
-3. reason — по-русски, до 200 символов: что главное в прогнозе.
+3. max_shift_atr — допуск цены входа, в ATR (от 0.1 до 0.7): насколько цена может уйти от текущей в сторону прогноза, чтобы вход ещё имел смысл.
+   Для BUY это предел вверх, для SELL — вниз. Уход дальше отменяет сделку, поэтому учитывай обычный шум: за 5 с цена уходит против входа
+   дальше 0.2 ATR примерно в 15% случаев, за 10 с — в 22%; дальше 0.5 ATR за 20 с — в 10%.
+4. valid_sec — сколько секунд от этого момента сигнал действует (целое, от 10 до 60). Твой ответ идёт около 5 с, они входят в срок.
+5. reason — по-русски, до 200 символов: что главное в прогнозе.
 
 Правила:
 - action не должен противоречить p_up: при p_up выше 0.5 — BUY, при p_up ниже 0.5 — SELL.
@@ -70,16 +76,18 @@ SCHEMA = {
     "properties": {
         "p_up": {"type": "number", "description": "вероятность, что через expiry_min минут цена выше текущей, 0..1"},
         "action": {"type": "string", "enum": list(ACTIONS)},
+        "max_shift_atr": {"type": "number", "description": "допуск цены входа в сторону прогноза, ATR, 0.1..0.7"},
+        "valid_sec": {"type": "integer", "description": "сколько секунд действует сигнал, 10..60"},
         "reason": {"type": "string"},
     },
-    "required": ["p_up", "action", "reason"],
+    "required": ["p_up", "action", "max_shift_atr", "valid_sec", "reason"],
     "additionalProperties": False,
 }
 
 
 def version(effort, model=MODEL):
     """Метка условий теста: модель, инструкция, снимок и проверки. Изменилось что-то — счёт в отчёте начинается заново."""
-    s = json.dumps([model, effort, SYSTEM, SCHEMA, CANDLES_N, TICK_SEC, TICK_STEP, CFG], ensure_ascii=False, sort_keys=True)
+    s = json.dumps([model, effort, SYSTEM, SCHEMA, CANDLES_N, TICK_SEC, TICK_STEP, SHIFT_ATR, VALID_SEC, CFG], ensure_ascii=False, sort_keys=True)
     return hashlib.md5(s.encode()).hexdigest()[:6]
 
 
@@ -269,7 +277,11 @@ def parse(txt):
         raise ValueError(f"action={act}, p_up={p}")
     if p != 0.5 and act != ("BUY" if p > 0.5 else "SELL"):
         raise ValueError(f"решение {act} противоречит вероятности роста {p}")
-    return {"p_up": p, "action": act, "side": act, "reason": str(d.get("reason", ""))[:300]}
+    shift, sec = float(d["max_shift_atr"]), int(d["valid_sec"])
+    if not (0 < shift < float("inf") and sec > 0):
+        raise ValueError(f"max_shift_atr={shift}, valid_sec={sec}")
+    return {"p_up": p, "action": act, "side": act, "max_shift_atr": min(max(shift, SHIFT_ATR[0]), SHIFT_ATR[1]), "valid_sec": min(max(sec, VALID_SEC[0]), VALID_SEC[1]),
+            "reason": str(d.get("reason", ""))[:300]}
 
 
 def ask(client, payload, model=MODEL, effort="high", max_tokens=2000):
@@ -291,19 +303,30 @@ def ask(client, payload, model=MODEL, effort="high", max_tokens=2000):
 
 
 # ----------------------------- ПРОВЕРКА СИГНАЛА -----------------------------------------------------
-BLOCK_RU = {"NO_LIVE": "нет живой цены", "LATE": "ответ шёл слишком долго", "MOVED": "цена ушла за время ответа",
-            "LOW_PAYOUT": "низкая выплата", "NO_EDGE": "вероятность не выше безубытка"}
+REJECT_RU = {"PRICE_OUT": "цена вышла за допустимый диапазон", "EXPIRED": "срок действия сигнала вышел"}
+BLOCK_RU = {"NO_LIVE": "нет живой цены", **REJECT_RU, "LOW_PAYOUT": "низкая выплата", "NO_EDGE": "вероятность не выше безубытка"}
 
 
-def check(d, pair, payout_pct, px_ask, px, atr, delay_sec):
-    """Проверка кодом → список замечаний к сигналу (пусто — сигнал с перевесом). delay_sec — секунд от снимка до ответа."""
+def entry_limits(d, reference_price, atr, t_ref):
+    """Условия входа из ответа модели. reference_price — цена, на которой она считала прогноз, t_ref — её время (с).
+    Цены считает код, модель даёт допуск в ATR: в пятизначных ценах она легко ошиблась бы в знаке."""
+    shift = d["max_shift_atr"] * atr
+    return {"reference_price": reference_price, "max_entry_price": reference_price + shift, "min_entry_price": reference_price - shift,
+            "valid_until": t_ref + d["valid_sec"]}
+
+
+def rejected(side, lim, px, now):
+    """Почему входить нельзя: PRICE_OUT, EXPIRED или None. Цена лучше исходной (для BUY — ниже, для SELL — выше) вход не запрещает."""
+    if now > lim["valid_until"]:
+        return "EXPIRED"
+    if px > lim["max_entry_price"] if side == "BUY" else px < lim["min_entry_price"]:
+        return "PRICE_OUT"
+    return None
+
+
+def check(d, pair, payout_pct):
+    """Замечания к сигналу (пусто — сигнал с перевесом)."""
     out = []
-    if px is None:
-        out.append("NO_LIVE")
-    if delay_sec > CFG["max_delay_sec"]:
-        out.append("LATE")
-    if px is not None and abs(px - px_ask) > CFG["max_move_atr"] * atr:
-        out.append("MOVED")
     if payout_pct is not None and payout_pct < CFG["min_payout"]:
         out.append("LOW_PAYOUT")
     if max(d["p_up"], 1 - d["p_up"]) <= _mk.breakeven(pair, payout_pct):
@@ -331,15 +354,21 @@ def result(side, entry, exit_price):
 class FableJournal:
     """fable_runtime.sqlite3: строка — один ответ модели. blocks — замечания проверки (пусто — сигнал с перевесом).
     price — цена, когда ответ получен; exit_price и result — исход в срок по стороне side.
-    final: TRADE; BLOCKED — не было живой цены. У первых ответов 24.12 бывает NO_TRADE («не входить»)."""
+    final: TRADE; REJECTED — к моменту ответа цена вышла из допуска или срок сигнала истёк (сделки нет, исход пишется для проверки);
+    BLOCKED — не было живой цены. reference_price, max_entry_price, min_entry_price, valid_until — условия входа. У первых ответов 24.12 бывает NO_TRADE («не входить»)."""
+    ADDED = ["reference_price", "max_entry_price", "min_entry_price", "valid_until"]        # столбцы, которых нет в журнале первых дней
     COLS = ["ts", "pair", "otc", "bar_close", "expiry", "model", "version", "p_up", "side", "action", "reason",
             "payout", "atr", "ask_price", "delay_sec", "latency_sec", "price", "price_ts", "final", "blocks", "exit_price", "result",
-            "in_tok", "out_tok", "cache_r", "cache_w", "cost_usd", "payload"]
+            "in_tok", "out_tok", "cache_r", "cache_w", "cost_usd", "payload", *ADDED]
 
     def __init__(self, path):
         self.path, self.lock = path, threading.Lock()
         with self._con() as c:
             c.execute(f"CREATE TABLE IF NOT EXISTS votes ({', '.join(self.COLS)})")
+            have = {r[1] for r in c.execute("PRAGMA table_info(votes)")}
+            for k in self.ADDED:
+                if k not in have:
+                    c.execute(f"ALTER TABLE votes ADD COLUMN {k}")
             c.execute("CREATE TABLE IF NOT EXISTS errors (ts, pair, error, cost_usd)")
 
     def _con(self):
@@ -413,9 +442,14 @@ def report(df, errors=None):
         verdict = f"до вывода нужно {MIN_EXAM}" if t[2] < MIN_EXAM else "✅ выше безубытка" if t[1] > be else "❌ преимущества нет"
         L.append(f"• все сигналы: {_txt(t)} — {verdict}")
         L.append(f"• с перевесом: {_txt(_wr(tr[tr.blocks.isna()].result))}; слабые: {_txt(_wr(tr[tr.blocks.notna()].result))}")
+        rj = g[g.final == "REJECTED"]
+        if len(rj):
+            why = ", ".join(f"{REJECT_RU[k]} {v}" for k, v in rj.blocks.str.split(",").str[0].value_counts().items())
+            L.append(f"• отклонено: {len(rj)} ({why}); если бы вошли: {_txt(_wr(rj.result))}")
         no = g[g.action == "NO_TRADE"]
         if len(no):
             L.append(f"• «не входить», если бы вошли по p_up: {_txt(_wr(no.result))}" + " (отказ верен, если это не выше безубытка)")
+        g = g[g.final != "REJECTED"]
         q = pd.DataFrame({"p": g.p_up, "s": g.side, "r": g.result})
         q = q[q.r.isin(["WIN", "LOSE"])]
         q["p"] = q.p.where(q.s == "BUY", 1 - q.p).astype(float)
