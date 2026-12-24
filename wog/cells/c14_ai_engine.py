@@ -434,8 +434,6 @@ def _ai_center_step(pair, m1, res, px, ts, pay):
         hit = _AI_NOW.get((pair, _bkey(res["bar_close"])))
     c = hit or _center_eval(pair, m1, pay)                          # 17.12: то же решение, что видел анализ бота
     x, votes, dec = c["x"], c["votes"], c["dec"]
-    if hit is not None and globals().get("_FB_TLS") is not None:   # теневой Fable (c14b) берёт решение из этого потока
-        _FB_TLS.last = (pair, x, votes, dec)
     inv = getattr(_aic, "ACTIVE_INVERT", set())                  # 18.12: в журнал — исходные голоса методов (до переворота),
     flat = {f"{mk}: {name}": int(v[0]) * (-1 if (mk, name) in inv else 1)   # mods — оценки модулей, как их видел центр
             for mk, vv in votes.items() for name, v in vv.items() if v[0]}

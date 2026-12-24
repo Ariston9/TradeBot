@@ -1,45 +1,39 @@
 # ======================================================================
-# FABLE — ВТОРОЕ МНЕНИЕ ЦЕНТРА РЕШЕНИЙ (17.12, режим SHADOW; код — wog/fable_center.py).
-# Выполняется ПОСЛЕ c14_ai_engine.py. На свече анализируемой пары центр решений считает признаки, голоса методов
-# и решение; эта ячейка отдаёт ту же сводку + последние свечи модели Claude Fable 5.2 и пишет её решение
-# (BUY / SELL / NO TRADE и P(BUY) на экспирацию пользователя — FABLE_EXPIRY_MIN / FORCED_EXPIRY_MIN, причина) в fable_votes.sqlite3 с живым исходом.
-# В Telegram и на кнопку пары НИЧЕГО не уходит. Сетапы бота работают как раньше.
+# FABLE RUNTIME (24.12): сигнал Claude Fable 5.2 по кнопке в Telegram. Расчёт — wog/fable_center.py.
+# Под списком пар — раздел «🧠 FABLE»: кнопки EUR/USD и EUR/USD OTC и срок сделки 1, 2, 3 или 5 мин. Нажатие = один платный запрос:
+# снимок рынка → ответ модели (покупать / продавать / не входить) → проверка условий кодом → сообщение → исход по живой цене в журнал
+# fable_runtime.sqlite3. Сама модель ничего не запускает: без нажатия запросов нет. На сигналы WOG и автосканер не влияет.
 #
-# Ключ: Colab → слева «🔑 Секреты» → ANTHROPIC_API_KEY (доступ для ноутбука — включить). Без ключа ячейка просто выключена.
+# Ключ: Colab → слева «🔑 Секреты» → ANTHROPIC_API_KEY (доступ для ноутбука — включить).
 #   fable_ping()                # проверить ключ одним коротким запросом (~$0.001)
-#   print(fable_status())       # сколько запросов, пропусков, ошибок, расход сегодня
-#   print(fable_report())       # итоги: выигрыш сделок Fable против безубытка, сравнение с центром, калибровка
-#   print(fable_last(5))        # последние решения с причинами
+#   print(fable_status())       # сколько ответов, расход сегодня, последняя ошибка
+#   print(fable_report())       # итоги против безубытка
+#   print(fable_last(5))        # последние ответы с причинами
 # ======================================================================
-import os, threading, importlib, time, json
+import os, threading, importlib, time, json, asyncio
 import pandas as pd
 
-FABLE_MODE = "SHADOW"              # "SHADOW" — только журнал; "OFF" — выключить
 FABLE_MODEL = "claude-fable-5-2"
-FABLE_DAILY_USD = 5.0              # лимит расхода в сутки (UTC); при ~$0.03 за запрос ≈ 160 решений в день
-FABLE_PAIR_EVERY_MIN = 3           # не чаще одного запроса по паре раз в N минут
-FABLE_PAIRS = None                 # None — все анализируемые пары; или список, например ["EUR/USD OTC", "AUD/CAD OTC"]
-FABLE_MAX_PARALLEL = 2             # одновременных запросов; если заняты — свеча пропускается
-FABLE_MAX_DELAY_SEC = 30           # свеча закрылась больше N секунд назад — не спрашивать (вход был бы поздним)
+FABLE_PAIRS = ["EUR/USD", "EUR/USD OTC"]   # кнопки раздела «🧠 FABLE»; по этим парам пишутся тики, их потоки всегда открыты (c12b)
+FABLE_EXPIRY_MIN = None            # срок сделки: 1, 2, 3 или 5 мин, меняется кнопкой; None — как у сигналов бота (FORCED_EXPIRY_MIN)
+FABLE_DAILY_USD = 3.0              # лимит расхода в сутки (UTC); при ~$0.04 за ответ ≈ 75 ответов
+FABLE_EFFORT = "high"              # глубина размышления: low / medium / high (меньше — быстрее и дешевле)
 FABLE_TIMEOUT_SEC = 25
-FABLE_HOLD_STREAM_MIN = 1          # удерживать поток пары до исхода на 1 мин (2/3 мин — если поток ещё открыт)
-FABLE_EXPIRY_MIN = None            # 18.12: экспирация прогноза; None — как у сигналов бота (FORCED_EXPIRY_MIN)
-FABLE_VOTES = os.path.join(os.path.dirname(LOG_FILE), "fable_votes.sqlite3")
+FABLE_BARS = 2400                  # свечей M1 для снимка: 40 ч, чтобы хватило на тренд M30
+FABLE_VOTES = os.path.join(os.path.dirname(LOG_FILE), "fable_runtime.sqlite3")     # старый fable_votes.sqlite3 (4 ответа) не трогается
 
 import wog.fable_center as _fb
 importlib.reload(_fb)
-_fb.MODEL = FABLE_MODEL
+_fb.CFG["min_payout"] = PO_MIN_PAYOUT
 FABLE_J = _fb.FableJournal(FABLE_VOTES)
-_FB_TLS = threading.local()
-_FB_SEM = threading.Semaphore(FABLE_MAX_PARALLEL)
-_FB_LAST = {}
-_FB_CNT = {"asked": 0, "ok": 0, "errors": 0, "skip_budget": 0, "skip_rate": 0, "skip_busy": 0, "skip_late": 0,
-           "skip_nodata": 0, "last_err": "", "lat": [], "since": pd.Timestamp.now(tz="UTC")}
+_FB_CNT = {"asked": 0, "ok": 0, "errors": 0, "last_err": "", "since": pd.Timestamp.now(tz="UTC")}
 _FB_CLIENT = {"c": None, "err": ""}
+_FB_RUN = set()                    # пары, по которым ждём ответ модели
 
 
 def _fable_client():
-    if _FB_CLIENT["c"] is None and not _FB_CLIENT["err"]:
+    if _FB_CLIENT["c"] is None:
+        _FB_CLIENT["err"] = ""                                      # ключ могли добавить после прошлой попытки
         try:
             try:
                 import anthropic
@@ -62,126 +56,197 @@ def _fable_client():
     return _FB_CLIENT["c"]
 
 
-def _fable_patch_decide():
-    """Запоминать (признаки, голоса, решение) центра в текущем потоке — ячейка 14 вызывает _aic.decide()."""
-    if getattr(_aic.decide, "_fable", False):
-        return
-    base = _aic.decide
-
-    def decide(model, x, pair, payout_pct=None, votes=None):
-        dec = base(model, x, pair, payout_pct, votes)
-        _FB_TLS.last = (pair, x, votes, dec)
-        return dec
-
-    decide._fable = True
-    _aic.decide = decide
-
-
 def _fable_expiry():
-    """Экспирация, которую задал пользователь: FABLE_EXPIRY_MIN, иначе FORCED_EXPIRY_MIN, иначе 1 мин."""
-    try:
-        h = int(FABLE_EXPIRY_MIN or globals().get("FORCED_EXPIRY_MIN") or 1)
-    except (TypeError, ValueError):
-        h = 1
-    return h if h in (1, 2, 3) else 1
+    """Срок сделки. Не 1, 2, 3 или 5 мин — None: молча подменять его нельзя."""
+    h = FABLE_EXPIRY_MIN or globals().get("FORCED_EXPIRY_MIN") or 1
+    return int(h) if h in _fb.EXPIRIES else None
 
 
-def _fable_ask(pair, m1, x, votes, dec, bar_close, pay):
+def _fable_m1(pair):
+    """(закрытые свечи M1, время закрытия последней). (None, None) — последней свечи ещё нет или в последнем часе разрыв."""
+    for _ in range(3):
+        time.sleep(max(0.0, 3 - time.time() % 60))                  # первые 3 с минуты поток ещё может отдать прошлую свечу
+        df, _err = _fetch_hist(pair, "1min", FABLE_BARS)
+        df = _closed_only(df, 1)
+        if df is not None and len(df) >= 400:
+            t = pd.to_datetime(df["dt_utc"], utc=True)
+            bar_close = t.iloc[-1] + pd.Timedelta(minutes=1)
+            if 0 <= time.time() - bar_close.timestamp() < 62:
+                return (df, bar_close) if t.iloc[-1] - t.iloc[-60] <= pd.Timedelta(minutes=64) else (None, None)
+        time.sleep(1.5)
+    return None, None
+
+
+def _fable_hold(pair, until):
+    """Поток пары не закрывать до until (с)."""
+    a = PAIR_MAP[pair][0]
+    PO.last_use[a] = max(PO.last_use.get(a, 0), until + 5)
+
+
+def _fable_price_at(pair, when):
+    """Живая цена в момент when (с). None — поток молчит."""
+    time.sleep(max(0.0, when - time.time()))
+    return _po_live_price(pair)[0]
+
+
+# ---------------------- текст сообщений ------------------------------
+_FB_SIDE = {"BUY": "🔼 ПОКУПАТЬ 🟢", "SELL": "🔽 ПРОДАВАТЬ 🔴"}
+
+
+def _fable_title(pair, expiry):
+    return f"🧠 FABLE · {pair} · {expiry} мин"
+
+
+def _fable_text(row):
+    """Сообщение по ответу модели: покупать, продавать или не входить."""
+    p = max(row["p_up"], 1 - row["p_up"]) * 100
+    be = _fb._mk.breakeven(row["pair"], row["payout"]) * 100
+    if row["final"] == "TRADE":
+        L = [_FB_SIDE[row["side"]], f"💵 Цена: {_fmt_px(row['price'])}"]
+    else:
+        why = ", ".join(_fb.BLOCK_RU[b] for b in row["blocks"].split(",")) if row["blocks"] else "модель не видит перевеса"
+        L = ["⚪ НЕ ВХОДИТЬ", f"Почему: {why}"]
+    if row["side"]:
+        L.append(f"📊 Оценка модели: {'рост' if row['side'] == 'BUY' else 'падение'} {p:.0f}%, для безубытка нужно больше {be:.1f}%. "
+                 "Оценка пока не проверена на сделках")
+    L.append(f"💬 {row['reason']}")
+    return _fable_title(row["pair"], row["expiry"]) + "\n\n" + "\n".join(L)
+
+
+_FB_RES = {"WIN": "✅ Плюс", "LOSE": "❌ Минус", "DRAW": "➖ Возврат, цена не изменилась", "NO_LIVE": "❔ Итога нет: поток цены прервался"}
+
+
+# ---------------------- один запрос ----------------------------------
+def _fable_cycle(pair, expiry, say, free=lambda: None):
+    """Снимок → ответ → проверка → сообщение → исход. say(текст) — заменить текст сообщения; free() — по паре можно спрашивать снова."""
+    t0 = time.time()
+    no = lambda why: say(f"{_fable_title(pair, expiry)}\n\n⚠️ {why}")
+    pay = PO.payout(pair)
+    if pay is None:
+        return no("Пары нет на Pocket Option или рынок закрыт")
+    pay = pay if pay > 0 else None                                  # выплата неизвестна — считается обычной для рынка
+    if pay is not None and pay < _fb.CFG["min_payout"]:
+        return no(f"Выплата {pay:.0f}% ниже {_fb.CFG['min_payout']}%")
+    if FABLE_J.spent_today() >= FABLE_DAILY_USD:
+        return no(f"Дневной лимит расхода ${FABLE_DAILY_USD:.2f} исчерпан, новый день — в 00:00 UTC")
+    client = _fable_client()
+    if client is None:
+        return no(_FB_CLIENT["err"])
+    m1, bar_close = _fable_m1(pair)
+    px_ask, _ = _po_live_price(pair)
+    if m1 is None or px_ask is None:
+        return no("Нет свежих свечей" if m1 is None else "Нет живой цены, попробуйте через минуту")
+    st = PO.store.get(PAIR_MAP[pair][0])
+    live = st[2] if st and isinstance(st[2], dict) else {}
+    t_ask = time.time()
+    payload, atr = _fb.build_payload(pair, m1, px_ask, t_ask - bar_close.timestamp(), pay, expiry, live)
+    _FB_CNT["asked"] += 1
+    d, u, lat = _fb.ask(client, payload, model=FABLE_MODEL, effort=FABLE_EFFORT)
+
+    now = time.time()                                               # цена входа — когда ответ уже получен
+    px, _ = _po_live_price(pair)
+    delay = now - t_ask
+    blocks = _fb.check(d, pair, pay, px_ask, px, atr, delay) if d["action"] != "NO_TRADE" else []
+    final = "NO_TRADE" if d["action"] == "NO_TRADE" else "BLOCKED" if blocks else "TRADE"
+    iso = pd.Timestamp(now, unit="s", tz="UTC").isoformat()
+    row = {"ts": iso, "pair": pair, "otc": int(pair.endswith(" OTC")), "bar_close": bar_close.isoformat(), "expiry": expiry, "model": FABLE_MODEL,
+           "version": _fb.version(FABLE_EFFORT, FABLE_MODEL), **d, "payout": pay, "atr": atr, "ask_price": px_ask, "delay_sec": round(delay, 1),
+           "latency_sec": round(lat, 2), "price": px, "price_ts": iso, "final": final, "blocks": ",".join(blocks) or None,
+           "in_tok": u.input_tokens, "out_tok": u.output_tokens, "cache_r": u.cache_read_input_tokens or 0,
+           "cache_w": u.cache_creation_input_tokens or 0, "cost_usd": round(_fb.cost_usd(u), 5), "payload": json.dumps(payload, ensure_ascii=False)}
+    text = _fable_text(row)
+    say(text)                                                       # сначала сообщение: вход ждёт, журнал — нет
+    rowid = FABLE_J.log(row)
+    _FB_CNT["ok"] += 1
+    print(f"🧠 FABLE [{pair}] {d['action']} {expiry} мин, рост {d['p_up'] * 100:.0f}% · {final}"
+          + (f" ({', '.join(_fb.BLOCK_RU[b] for b in blocks)})" if blocks else "") + f" · от нажатия {now - t0:.0f} с")
+    free()
+
+    end = now + expiry * 60
+    _fable_hold(pair, end)
+    x = _fable_price_at(pair, end)
+    res = _fb.result(d["side"], px, x)
+    FABLE_J.update(rowid, exit_price=x, result=res)
+    if final == "TRADE":
+        say(f"{text}\n\n{_FB_RES[res]}" + (f": {_fmt_px(px)} → {_fmt_px(x)}" if x is not None else ""))
+
+
+def _fable_safe(pair, expiry, say):
+    """Проход в своём потоке. Ошибка — в журнал и в чат."""
     try:
-        cl = _fable_client()
-        if cl is None:
-            return
-        px0, ts0 = _po_live_price(pair)
-        if px0 is None:
-            _FB_CNT["skip_nodata"] += 1
-            return
-        delay = (pd.Timestamp(ts0) - bar_close).total_seconds()
-        st = PO.store.get(PAIR_MAP[pair][0]) if pair in PAIR_MAP else None       # открытие формирующейся свечи (живой поток)
-        live_open = st[2].get("open") if st and isinstance(st[2], dict) else None
-        payload = _fb.build_payload(pair, x, votes, dec, m1, px0, delay, pay, live_open=live_open, expiry_min=_fable_expiry())
-        _FB_CNT["asked"] += 1
-        d, u, lat = _fb.ask(cl, payload, model=FABLE_MODEL)
-        px, ts = _po_live_price(pair)                        # вход — по цене в момент ответа Fable
-        if px is None:
-            _FB_CNT["skip_nodata"] += 1
-            return
-        direction = d["decision"] if d["decision"] != "NO_TRADE" else ("BUY" if d["p_buy"] >= 0.5 else "SELL")
-        otc = int(pair.endswith(" OTC"))
-        row = {"ts": pd.Timestamp.now(tz="UTC").isoformat(), "pair": pair, "otc": otc, "bar_close": str(bar_close),
-               "model": FABLE_MODEL, "decision": d["decision"], "expiry": d["expiry"],   # 18.12: экспирация пользователя
-               "direction": direction, "p1": d["p_buy_1"], "p2": d["p_buy_2"], "p3": d["p_buy_3"], "reason": d["reason"],
-               "entry_price": px, "entry_ts": pd.Timestamp(ts).isoformat(), "latency_sec": round(lat, 2),
-               "delay_sec": round(delay, 1), "payout": pay,
-               "c_decision": dec.get("decision"), "c_expiry": dec.get("expiry"),
-               "c_p1": dec["p"].get(1), "c_p2": dec["p"].get(2), "c_p3": dec["p"].get(3),
-               "in_tok": getattr(u, "input_tokens", 0), "out_tok": getattr(u, "output_tokens", 0),
-               "cache_r": getattr(u, "cache_read_input_tokens", 0) or 0,
-               "cache_w": getattr(u, "cache_creation_input_tokens", 0) or 0,
-               "cost_usd": round(_fb.cost_usd(u), 5), "payload": json.dumps(payload, ensure_ascii=False)}
-        rowid = FABLE_J.log(row)
-        _FB_CNT["ok"] += 1
-        _FB_CNT["lat"] = (_FB_CNT["lat"] + [lat])[-200:]
-        if rowid:
-            if pair in PAIR_MAP:
-                hold = (pd.Timestamp(ts) + pd.Timedelta(minutes=max(FABLE_HOLD_STREAM_MIN, d["expiry"]), seconds=10)).timestamp()
-                PO.last_use[PAIR_MAP[pair][0]] = max(PO.last_use.get(PAIR_MAP[pair][0], 0), hold)
-            _mm.track(FABLE_J, rowid, {"pair": pair, "entry_price": px, "direction": direction}, _po_live_price, pd.Timestamp(ts))
-        if d["decision"] != "NO_TRADE":
-            print(f"🧠 FABLE [{pair}] {d['decision']} {d['expiry']} мин P(BUY) {d['p_buy'] * 100:.0f}% · "
-                  f"центр {dec.get('decision')} · {d['reason'][:80]}")
+        _fable_cycle(pair, expiry, say, lambda: _FB_RUN.discard(pair))
     except Exception as e:
         _FB_CNT["errors"] += 1
         _FB_CNT["last_err"] = f"{pair}: {type(e).__name__}: {e}"[:300]
+        u = getattr(e, "usage", None)
+        FABLE_J.log_error(pair, f"{type(e).__name__}: {e}", _fb.cost_usd(u) if u is not None else 0.0)
+        say(f"{_fable_title(pair, expiry)}\n\n❌ Ответа нет: {type(e).__name__}: {str(e)[:200]}")
     finally:
-        _FB_SEM.release()
+        _FB_RUN.discard(pair)
 
 
-def _fable_after_center(pair, m1, res, px, ts):
-    if FABLE_MODE != "SHADOW" or _FB_CLIENT["err"]:
-        return
-    last = getattr(_FB_TLS, "last", None)
-    if not last or last[0] != pair or (FABLE_PAIRS and pair not in FABLE_PAIRS):
-        return
-    _, x, votes, dec = last
-    bc = pd.Timestamp(res["bar_close"])
-    bc = bc.tz_localize("UTC") if bc.tzinfo is None else bc
-    now = pd.Timestamp.now(tz="UTC")
-    if (now - bc).total_seconds() > FABLE_MAX_DELAY_SEC:
-        _FB_CNT["skip_late"] += 1
-        return
-    prev = _FB_LAST.get(pair)
-    if prev is not None and (now - prev).total_seconds() < FABLE_PAIR_EVERY_MIN * 60 - 5:
-        _FB_CNT["skip_rate"] += 1
-        return
-    if FABLE_J.spent_today() >= FABLE_DAILY_USD:
-        _FB_CNT["skip_budget"] += 1
-        return
-    if not _FB_SEM.acquire(blocking=False):
-        _FB_CNT["skip_busy"] += 1
-        return
-    _FB_LAST[pair] = now
-    threading.Thread(target=_fable_ask, args=(pair, m1, x, votes, dec, bc, PO.payout(pair)), daemon=True).start()
+# ---------------------- Telegram --------------------------------------
+def _fable_rows(src="F"):
+    """Кнопки Fable. src: M — в общем списке пар (kb_main, c12), F — под сообщением Fable."""
+    def btn(p):
+        v = PO.payout(p)
+        return InlineKeyboardButton(text=f"🧠 {p}" + (f" {v:.0f}%" if v is not None and v >= 0 else " —" if v is None else ""), callback_data=f"FBL|P|{p}")
+    h = _fable_expiry()
+    return [[btn(p) for p in FABLE_PAIRS if p in PAIR_MAP],
+            [InlineKeyboardButton(text=f"{'✅ ' if e == h else ''}{e} мин", callback_data=f"FBL|E|{e}|{src}") for e in _fb.EXPIRIES]]
 
 
-if not getattr(_ai_center_step, "_fable_wrapped", False):
-    _ai_center_step_before_fable = _ai_center_step
-
-    def _ai_center_step(pair, m1, res, px, ts, pay):
-        _fable_patch_decide()                               # после перезапуска ячейки 14 — заново
-        _FB_TLS.last = None
-        _ai_center_step_before_fable(pair, m1, res, px, ts, pay)
+async def _fable_press(cb):
+    """Нажатие кнопки Fable: пара — запрос, срок — только выбор."""
+    global FABLE_EXPIRY_MIN
+    if not _po_is_admin(cb):                                        # запросы платные
+        return await cb.answer("Нет доступа", show_alert=True)
+    _, what, arg, *src = cb.data.split("|")
+    if what == "E":
+        FABLE_EXPIRY_MIN = int(arg)
+        await cb.answer(f"Fable: срок {arg} мин")
+        kb = kb_main(SESS.get(cb.from_user.id, {}).get("pair")) if src == ["M"] else InlineKeyboardMarkup(inline_keyboard=_fable_rows())
         try:
-            _fable_after_center(pair, m1, res, px, ts)
-        except Exception as e:
-            _FB_CNT["errors"] += 1
-            _FB_CNT["last_err"] = f"{pair}: {type(e).__name__}: {e}"[:300]
+            await cb.message.edit_reply_markup(reply_markup=kb)
+        except TelegramBadRequest:                                  # тот же срок — менять нечего
+            pass
+        return
+    expiry = _fable_expiry()
+    if arg not in FABLE_PAIRS or arg not in PAIR_MAP or expiry is None:
+        return await cb.answer("Пара недоступна" if expiry else "Сначала выберите срок: 1, 2, 3 или 5 мин", show_alert=True)
+    if arg in _FB_RUN:
+        return await cb.answer("По этой паре Fable ещё думает", show_alert=True)
+    _FB_RUN.add(arg)
+    try:
+        await cb.answer()
+        msg = await cb.message.answer(f"{_fable_title(arg, expiry)}\n\n⏳ Анализирую рынок...")
+    except Exception:
+        _FB_RUN.discard(arg)
+        raise
+    loop = asyncio.get_running_loop()
 
-    _ai_center_step._fable_wrapped = True
-_fable_patch_decide()
+    def say(text):                                                  # сбой Telegram не должен оборвать расчёт исхода
+        kb = InlineKeyboardMarkup(inline_keyboard=_fable_rows())
+        try:
+            asyncio.run_coroutine_threadsafe(_safe_edit(msg, text, reply_markup=kb), loop).result(20)
+        except Exception as e:
+            print("⚠️ FABLE: сообщение не отправлено:", type(e).__name__, e)
+
+    threading.Thread(target=_fable_safe, args=(arg, expiry, say), daemon=True, name="fable-cycle").start()
+
+
+async def _fable_cb(cb):
+    await _fable_press(cb)
+
+
+if not getattr(dp, "_fable_registered", False):                     # метка на самом dp: повторный запуск ячейки 3 создаёт новый dp
+    dp.callback_query(lambda c: (c.data or "").startswith("FBL|"))(_fable_cb)
+    dp._fable_registered = True
 
 
 def fable_ping():
     """Проверить ключ и доступ к модели одним коротким запросом."""
+    _FB_CLIENT["err"] = ""
     cl = _fable_client()
     if cl is None:
         print("❌ FABLE:", _FB_CLIENT["err"])
@@ -196,43 +261,29 @@ def fable_ping():
 def fable_status():
     c = _FB_CNT
     mins = max(1, int((pd.Timestamp.now(tz="UTC") - c["since"]).total_seconds() // 60))
-    lat = f"{sum(c['lat']) / len(c['lat']):.1f} с" if c["lat"] else "—"
-    lines = [f"FABLE {FABLE_MODEL}, режим {FABLE_MODE}, работает {mins} мин"
-             + (f" — ВЫКЛЮЧЕН: {_FB_CLIENT['err']}" if _FB_CLIENT["err"] else ""),
-             f"Запросов: {c['asked']} | записано: {c['ok']} | ошибок: {c['errors']} | ответ в среднем {lat}",
-             f"Пропущено: лимит пары {c['skip_rate']} · лимит ${FABLE_DAILY_USD:.0f}/сутки {c['skip_budget']} · "
-             f"заняты {c['skip_busy']} · поздно {c['skip_late']} · нет живой цены {c['skip_nodata']}",
+    lines = [f"FABLE {FABLE_MODEL}: сигнал по кнопке «🧠» в Telegram",
+             f"Пары: {', '.join(FABLE_PAIRS)}; срок {_fable_expiry() or 'не 1, 2, 3 или 5'} мин",
+             f"За {mins} мин с запуска ячеек: запросов {c['asked']}, ответов {c['ok']}, ошибок {c['errors']}",
              f"Расход сегодня: ${FABLE_J.spent_today():.2f} из ${FABLE_DAILY_USD:.2f}"]
-    if c["last_err"]:
-        lines.append("  последняя ошибка: " + c["last_err"])
+    if _FB_CLIENT["err"] or c["last_err"]:
+        lines.append("Последняя ошибка: " + (_FB_CLIENT["err"] or c["last_err"]))
     return "\n".join(lines)
 
 
 def fable_report(days=None):
-    df = FABLE_J.frame()
-    if days and len(df):
-        df = df[pd.to_datetime(df.ts, utc=True) >= pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days)]
-    try:
-        cdf = AI_VJ.frame()
-    except Exception:
-        cdf = None
-    return _fb.report(df, cdf)
-
-
-def _fb_h(r):
-    return int(r.expiry) if not pd.isna(r.expiry) and int(r.expiry) in (1, 2, 3) else 1
-
-
-_fb_p = lambda r: float(getattr(r, f"p{_fb_h(r)}") if not pd.isna(getattr(r, f"p{_fb_h(r)}")) else r.p1)
-_fb_r = lambda r: getattr(r, f"r{_fb_h(r)}", None)
+    df, er = FABLE_J.frame(), FABLE_J.frame(table="errors")
+    if days:
+        since = (pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days)).isoformat()
+        df, er = df[df.ts >= since], er[er.ts >= since]
+    return _fb.report(df, er)
 
 
 def fable_last(n=5):
-    df = FABLE_J.frame().tail(n)
-    return "\n".join(f"{r.ts[:16]} {r.pair} {r.decision} {'' if pd.isna(r.expiry) else f'{int(r.expiry)} мин '}"
-                     f"P(BUY) {_fb_p(r) * 100:.0f}% | центр {r.c_decision} | {_fb_r(r) or '…'} | {r.reason}"
-                     for r in df.itertuples()) or "записей нет"
+    out = []
+    for r in FABLE_J.frame().tail(n).itertuples():
+        out.append(f"{r.ts[:16]} {r.pair} {r.action} {r.expiry} мин, рост {r.p_up * 100:.0f}% · {r.final} · "
+                   f"{'итог' if r.final == 'TRADE' else 'если бы вошли'}: {r.result or ('ещё нет' if r.side else 'стороны нет')} · {r.reason}")
+    return "\n".join(out) or "записей нет"
 
 
-print(f"🧠 FABLE: режим {FABLE_MODE}, модель {FABLE_MODEL}, лимит ${FABLE_DAILY_USD}/сутки, пара — не чаще раза в "
-      f"{FABLE_PAIR_EVERY_MIN} мин. Ключ: {'есть' if _fable_client() else _FB_CLIENT['err']}")
+print("🧠 FABLE Runtime: сигнал по кнопке «🧠» в Telegram, без нажатия запросов нет")

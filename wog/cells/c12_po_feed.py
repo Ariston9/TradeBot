@@ -920,6 +920,9 @@ def kb_main(pair_selected=None):
     if otc:
         rows.append([InlineKeyboardButton(text=f"©️ OTC (выплата от {PO_MIN_PAYOUT}%)", callback_data="ACT|NOP")])
         rows += [[btn(p, "▫️") for p in otc[i:i + 3]] for i in range(0, len(otc), 3)]
+    if globals().get("_fable_rows"):                              # 24.12: сигнал Claude Fable по нажатию (c14b)
+        rows.append([InlineKeyboardButton(text="🧠 FABLE — сам анализирует, платный запрос", callback_data="ACT|NOP")])
+        rows += _fable_rows("M")
     rows.append([
         InlineKeyboardButton(text="🔄 Обновить", callback_data="ACT|REFRESH"),
         InlineKeyboardButton(text="📊 Статистика", callback_data="ACT|STATS"),
