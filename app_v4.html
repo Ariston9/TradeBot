@@ -459,9 +459,9 @@ function showTrack(t) {
   set("acc", t.accuracy, t.accuracy > t.breakeven ? good : "#ef4444", t.breakeven);
   set("conf", t.confidence, col(t.confidence), 50);
   set("stab", t.stability, col(t.stability), 50);
-  $("trk-note").textContent = (t.approved ? "" : "Не подтверждено. ") + `Прогноз ${t.models} моделей, за это направление ${t.agree}. Безубыток ${t.breakeven}%. ` +
+  $("trk-note").textContent = (t.approved ? "" : "Не подтверждено. ") + `За это направление ${t.agree} из ${t.models} моделей. Безубыток ${t.breakeven}% сравнивайте только с точностью, у остальных 50% — монетка. ` +
     (t.approved ? "Проверка на новых данных пройдена." : "Проверка на новых данных не пройдена." +
-      (t.flat ? " На этом рынке и сроке прогноз моделей не лучше монетки, поэтому точность всегда 50%." : ""));
+      (t.flat ? " На этом рынке и сроке прогноз моделей не лучше монетки, поэтому точность и уверенность всегда 50%." : ""));
 }
 
 // ---------- график ----------

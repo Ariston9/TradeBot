@@ -8,8 +8,9 @@ ai_signal_models_train(), отчёт — print(ai_signal_models_report()).
 в BUY или SELL нет.
 
   Точность     — вероятность выигрыша в сторону сигнала, сверенная с исходами на отрезке, которого модели не видели (калибровка).
-  Уверенность  — вероятность, что настоящий шанс сделки выше безубытка: прогноз против разброса моделей и погрешности калибровки.
-  Стабильность — доля моделей, у которых эта сделка остаётся выше безубытка.
+  Уверенность  — вероятность, что направление верное (настоящий шанс выше 50%): прогноз против разброса моделей и погрешности калибровки.
+  Стабильность — доля моделей, которые за направление сигнала.
+Оба числа с безубытком не связаны (26.12): 50% — монетка. С безубытком сравнивается только точность.
 
 Экзамен: история делится на 8 периодов, модели каждый раз учатся на прошлом, калибруются на следующем периоде и проверяются
 на ещё более позднем. Сдан, если сделки с прогнозом выше безубытка и на деле выигрывали чаще безубытка (нижняя граница 95% с поправкой
@@ -129,14 +130,14 @@ def calibrate(z, y, hour):
     return a, float(math.sqrt((g ** 2).sum()) / max((z ** 2 * p * (1 - p)).sum(), 1e-9))
 
 
-def measure(Z, a, se, be):
-    """Показатели сделок (доли): Z — прогнозы моделей в сторону сделки, be — безубыток. → точность, уверенность, стабильность."""
+def measure(Z, a, se):
+    """Показатели сделок (доли): Z — прогнозы моделей в сторону сделки. → точность, уверенность, стабильность."""
     P = _c._sig(a * Z)
     z = WEIGHT @ Z
     p = _c._sig(a * z)
     sd = np.sqrt(P.var(0) + (se * z / 4) ** 2)
-    conf = _norm_cdf((p - be) / np.maximum(sd, 1e-6))
-    return p, conf, (P > be).mean(0)
+    conf = _norm_cdf((p - 0.5) / np.maximum(sd, 1e-6))
+    return p, conf, (Z > 0).mean(0)
 
 
 def _norm_cdf(x):
@@ -171,7 +172,7 @@ def fit_market(D, X, V, otc, h, log=print):
         e = np.nonzero(blk == f)[0]
         Z = raw(models, X.iloc[e], V[e])
         d = np.where(WEIGHT @ Z >= 0, 1.0, -1.0)
-        p, conf, stab = measure(Z * d, a, se, be)
+        p, conf, stab = measure(Z * d, a, se)
         ex.append(pd.DataFrame({"f": f, "a": a, "p": p, "raw": np.abs(WEIGHT @ Z), "conf": conf, "stab": stab,
                                 "win": (d > 0) == (y[e] == 1), "hour": hour[e]}))
     ex = pd.concat(ex, ignore_index=True)
@@ -204,10 +205,10 @@ def score(model, x, votes, otc, expiry, direction, payout_pct=None):
     be = _mk.breakeven(otc, payout_pct if (payout_pct or 0) > 0 else None)
     Z = raw(f["models"], X, np.nan_to_num(V)) * (1 if direction == "BUY" else -1)
     ok = f["approved"] and be >= f["be"] - 0.02                     # экзамен сдан при обычной выплате
-    p, conf, stab = measure(Z, f["a"], f["se"], be)
+    p, conf, stab = measure(Z, f["a"], f["se"])
     return {"kind": "models", "accuracy": round(float(p[0]) * 100, 1), "confidence": round(float(conf[0]) * 100),
             "stability": round(float(stab[0]) * 100), "breakeven": round(be * 100, 1), "approved": bool(ok),
-            "flat": f["a"] == 0,                                    # калибровка 0: прогноз не лучше монетки, точность всегда 50%
+            "flat": f["a"] == 0,                                    # калибровка 0: прогноз не лучше монетки, точность и уверенность всегда 50%
             "models": len(Z), "agree": int((Z[:, 0] > 0).sum()), "trained_at": model["trained_at"]}
 
 
