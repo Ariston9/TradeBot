@@ -232,7 +232,7 @@ def _hour_edge(direction, rk):
 FLIP_RULES = {"FLIP_FORCED": ("OTC", "REAL"), "FLIP_EMA50": ("OTC",), "FLIP_COIN": ("REAL",)}
 FLIP_EMA50_ATR = 1.0
 FLIP_COIN_MAX = 0.0016
-FLIP_EXAM_N = 1000
+FLIP_EXAM_N = 200
 FLIP_EXAM_Z = 2.24                # односторонние 5% на 4 экзамена
 OVERLAY_MODE.update({k: "once" for k in FLIP_RULES})     # "off" — выключить, "live" — переворачивать в бою
 REASON_TRANSLATE_RU.update({
