@@ -130,6 +130,46 @@ def ai_decision_brain(raw1, raw5, raw15, technical_result):
 # 10–11.12 (126 сигналов, новые данные) 38,5% против 49,4%. Отклонение пишется в CSV: entry_drift_atr.
 LATE_ENTRY_MAX_ATR = None      # 0.2 None = выключить фильтр (отклонение всё равно пишется в CSV)
 REASON_TRANSLATE_RU["LATE_ENTRY"] = "Цена уже ушла в сторону сделки — поздний вход, сигнал пропущен"
+
+# 26.12: ДВИЖЕНИЕ УЖЕ ПРОШЛО. Цена закрытия дальше CHASE_MAX_ATR ATR от EMA50 в сторону сделки — вход не даётся; когда цена
+# откатится, следующая свеча снова может дать сигнал. По запросу направление показывается с этой причиной, как и при других
+# фильтрах. Отсеянное пишется в журнал (<сетап>_OFF, причина CHASE) и проверяется живой ценой: print(chase_report()).
+# Архив: на реальных такой вход выигрывает 49,2% (331 367), после отката к EMA21 — 51,2% (61 076); на OTC разницы нет.
+# Журнал 19–26.12: OTC 50,6% → 51,9%, реальные 49,0% → 49,3%; уходит 22% и 17% сигналов.
+CHASE_MAX_ATR = 1.0            # None — выключить
+REASON_TRANSLATE_RU["CHASE"] = "Движение уже прошло: цена далеко от EMA50 — дождитесь отката"
+
+
+def _chase(raw1, direction):
+    """True — вход вслед за движением, которое уже прошло (по закрытым свечам M1)."""
+    if CHASE_MAX_ATR is None or direction not in ("BUY", "SELL"):
+        return False
+    c = _prep(raw1).iloc[-1]
+    d = (float(c["close"]) - float(c["ema50"])) / max(float(c["atr"]), 1e-12)
+    return (d if direction == "BUY" else -d) >= CHASE_MAX_ATR
+
+
+def chase_report():
+    """print(chase_report()) — чем закончились бы входы, отсеянные CHASE, против отправленных за то же время (живая цена)."""
+    d = _with_outcome(_stats_log())
+    if d is None or d.empty or "reasons" not in d:
+        return "Отсеянных входов ещё нет."
+    d = d[d["result"].isin(["WIN", "LOSE"])]
+    off = d["setup"].astype(str).str.fullmatch(r"(FORCED|AI_DIR|TREND_FORCED|SLOPE_FORCED|STRONG_FORCED|LEAN_FORCED|HOUR_EDGE)_OFF")
+    hit = off & d["reasons"].astype(str).str.startswith('["CHASE"')
+    if not hit.any():
+        return "Отсеянных входов с итогом ещё нет."
+    t = pd.to_datetime(d["timestamp_utc"], utc=True, errors="coerce")
+    sent = ~_shadow_setup(d["setup"]) & (t >= t[hit].min())
+    otc = d["pair"].astype(str).str.endswith(" OTC")
+    lines = [f"Фильтр «движение уже прошло» (от {CHASE_MAX_ATR} ATR):"]
+    for mkt, m in (("OTC", otc), ("REAL", ~otc)):
+        for name, k in (("отсеяно", hit & m), ("отправлено", sent & m)):
+            w, n = int((d.loc[k, "result"] == "WIN").sum()), int(k.sum())
+            lines.append(f"  {mkt} · {name}: " + (f"{w / n * 100:.1f}% побед из {n}" if n else "нет сделок"))
+    return "\n".join(lines)
+
+
 REASON_TRANSLATE_RU["FORCED_FILTERED"] = "Сигнал против тренда M5/M15 — отсеян фильтром тренда"
 
 # 16.12: FORCED на реальных парах — живой журнал 11–16.12: 41,5% (183), архив 2 мес.: 49,5%. False = на реальных
@@ -855,6 +895,8 @@ def analyze_pair_every_candle(pair):
     if (OVERLAY_MODE.get("HOUR_EDGE") != "off" and tag in ("FORCED", "AI_DIR") + ARB_RULES
             and _hour_edge(direction, rk if live_px is None else _rank60(raw1, live_px))):
         warns = warns + ["HOUR_EDGE_" + direction]
+    if passes and tag in ("FORCED", "AI_DIR", "HOUR_EDGE") + ARB_RULES and _chase(raw1, direction):   # 26.12: движение уже прошло
+        passes, filt_why = False, "CHASE"
     srv = None
     if tag in ("FORCED", "AI_DIR") and direction in ("BUY", "SELL"):   # правило по журналу (центр); 19.12: и для AI_DIR
         _srf = globals().get("ai_signal_rule")

@@ -245,7 +245,10 @@ def panel_text_analysis(pair, direction, prob, expiry, updated_str, price=None, 
             text += f"💵 Цена входа: {_fmt_px(live)} (текущая)\n"
         elif price is not None:
             text += f"💵 Цена входа: {_fmt_px(price)} (закрытие сигнальной свечи)\n"
-        text += "⚡ Входить сразу — сигнал живёт около минуты\n"
+        if advisory and "CHASE" in (reasons or []):              # 26.12: движение уже прошло
+            text += "⏳ Сейчас не входить — дождитесь отката и запросите сигнал снова\n"
+        else:
+            text += "⚡ Входить сразу — сигнал живёт около минуты\n"
     else:
         text += "Ожидание ⚪\n⏳ Входа сейчас нет\n"
     text += f"📅 Обновлено: {updated_str}"
