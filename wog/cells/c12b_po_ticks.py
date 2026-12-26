@@ -9,12 +9,21 @@
 import os, time, threading, collections, gzip, shutil
 
 PO_TICK_PAIRS = ["EUR/USD", "EUR/USD OTC", "AUD/CAD OTC"]   # [] — запись выключена; 22.12: включена для проверки микродвижений
+PO_FROZEN_SEC = 300                # 26.12: цена реальной пары стоит дольше — рынок закрыт: ни тики, ни свечи в архив не пишутся
 PO_TICK_DIR   = os.path.join(os.path.dirname(LOG_FILE), "ticks_po")
 
 _PO_TICK_BUF = globals().get("_PO_TICK_BUF") or {}               # актив → очередь (время мс, цена) до записи на Диск
 _PO_TICK_LAST = globals().get("_PO_TICK_LAST") or {}              # 24.12: последние минуты тиков в памяти — для снимка Fable (c14b)
 _PO_TICK_N = globals().get("_PO_TICK_N") or {}                    # сколько тиков записано по активу с запуска
 _PO_TICK_SEEN = globals().get("_PO_TICK_SEEN") or {}              # время последнего записанного обновления потока
+_PO_TICK_MOVE = globals().get("_PO_TICK_MOVE") or {}              # актив → (цена, с какого времени она не меняется)
+
+
+def _po_frozen(asset, now=None):
+    """Рынок реальной пары закрыт: цена не меняется дольше PO_FROZEN_SEC. Pocket Option и в выходные шлёт последнюю цену,
+    из неё получались «плоские» свечи: они скрывали перерыв в торгах от признаков и обучения. OTC торгуется всегда."""
+    mv = _PO_TICK_MOVE.get(asset)
+    return mv is not None and not asset.endswith("_otc") and (time.time() if now is None else now) - mv[1] > PO_FROZEN_SEC
 
 
 def _po_tick_assets():
@@ -37,8 +46,10 @@ def _po_tick_poll():
                     px = float(forming.get("close"))
                 except Exception:
                     continue
+                if _PO_TICK_MOVE.get(a, (None,))[0] != px:
+                    _PO_TICK_MOVE[a] = (px, st[0])
                 tick = (int(st[0] * 1000), px)
-                if a in to_file:
+                if a in to_file and not _po_frozen(a, st[0]):
                     _PO_TICK_BUF.setdefault(a, collections.deque()).append(tick)
                 _PO_TICK_LAST.setdefault(a, collections.deque(maxlen=3000)).append(tick)   # не меньше 5 минут
         except Exception:
@@ -94,6 +105,9 @@ def _po_tick_loop():
             po = globals().get("PO")
             if po is not None and getattr(po, "state", "") == "ok":
                 for a in _po_tick_assets():
+                    # рынок закрыт: место в PO_MAX_STREAMS не держим, поток отдаётся другой паре; закрылся — раз в 30 мин проверяем рынок
+                    if _po_frozen(a) and (a in po.store or time.time() - _PO_TICK_SEEN.get(a, 0) < 1800):
+                        continue
                     po.last_use[a] = time.time() + 600           # не закрывать как простаивающий
                     t = po.tasks.get(a)
                     if t is None or t.done() or a not in po.store:

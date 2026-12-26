@@ -456,6 +456,16 @@ def _share(rows, i, j, z=1.96):
     return f"{_m._pc(a)} (нижн. {_m._pc(lo)}, n {n})" if n else "нет случаев"
 
 
+def replay_lines(T):
+    """Повтор на прошлом → строки отчёта. В модель пишутся они, а не сами массивы исходов: файл был 20 МБ, а бот читает его с Диска."""
+    if isinstance(T[0], str):
+        return T
+    return [f"- повтор на прошлом, 3 шага с {_day(T[0]['from'])}: подтверждалось {sum(t['ok'] for t in T)} из {sum(t['short'] for t in T)}; "
+            f"на следующем отрезке подтверждённые {_share([t['conf'] for t in T], 1, 2)}, "
+            f"10 лучших по прошлому {_share([t['best'] for t in T], 1, 2)}",
+            f"- веса в том же повторе: все прогнозы {_share([t['all'] for t in T], 0, 1)}, уверенные {_share([t['strong'] for t in T], 0, 1)}"]
+
+
 def report(model, state):
     pc = _m._pc
     L = [f"# Доводы WOG: веса и новые сочетания — {model['trained_at'][:16].replace('T', ' ')} UTC", "",
@@ -486,12 +496,8 @@ def report(model, state):
         if q:
             L.append(f"- веса на новых днях: уверенные прогнозы {pc(q[0])} (нижн. {pc(q[1])}, n {q[2]}, дней {q[3]}) "
                      + ("✅" if weights_ok(state["weights"][f"{m}_{h}"], m) else "❔ экзамен идёт" if q[2] < W_N or q[3] < W_DAYS else "❌"))
-        T = f.get("replay")
-        if T:
-            L += [f"- повтор на прошлом, 3 шага с {_day(T[0]['from'])}: подтверждалось {sum(t['ok'] for t in T)} из {sum(t['short'] for t in T)}; "
-                  f"на следующем отрезке подтверждённые {_share([t['conf'] for t in T], 1, 2)}, "
-                  f"10 лучших по прошлому {_share([t['best'] for t in T], 1, 2)}",
-                  f"- веса в том же повторе: все прогнозы {_share([t['all'] for t in T], 0, 1)}, уверенные {_share([t['strong'] for t in T], 0, 1)}"]
+        if f.get("replay"):
+            L += replay_lines(f["replay"])
     return "\n".join(L)
 
 
@@ -527,9 +533,9 @@ def train(D, X, V, state, old=None, with_replay=False, log=print):
                             "train": [r.train, int(r.train_n)], "valid": [r.valid, int(r.valid_n)], "n_now": 0} for r in new]
         state["tried"] += f["tried"]
         if with_replay:
-            f["replay"] = replay(Xp, Vp, y, minute, h, be)
+            f["replay"] = replay_lines(replay(Xp, Vp, y, minute, h, be))
         elif ((old or {}).get("fit") or {}).get((m, h), {}).get("replay"):
-            f["replay"] = old["fit"][(m, h)]["replay"]
+            f["replay"] = replay_lines(old["fit"][(m, h)]["replay"])
         fit[(m, h)] = f
         log(f"Доводы — {_m.MARKET_RU[m]} {h} мин: проверено {f['tried']}, подтвердилось {int(f['found'].ok.sum())}, "
             f"новых на экзамен {len(new)} ({time.time() - t0:.0f} с)")

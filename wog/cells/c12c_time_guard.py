@@ -156,6 +156,8 @@ def _pog_close_minute(a, cur):
     m, o, h, l, c = cur
     if m < _POG["conn"].get(a, 0):                                          # неполная минута подключения
         return
+    if _po_frozen(a):                                                       # 26.12: рынок закрыт, цена стоит (c12b)
+        return
     lv = _POG["live"].setdefault(a, collections.OrderedDict())
     lv[m] = (o, h, l, c)
     while len(lv) > PO_GUARD_LIVE_KEEP:

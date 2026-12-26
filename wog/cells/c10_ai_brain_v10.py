@@ -250,6 +250,15 @@ C_BLOCK_WARNS = ()
 CENTER_COOLDOWN_MIN = 3          # сигналы центра по паре в ту же сторону — не чаще раза в 3 мин (как при обучении)
 _LAST_CENTER = {}
 REASON_TRANSLATE_RU["CENTER_EDGE"] = "AI-центр: статистическое преимущество подтверждено в сейфе"
+REASON_TRANSLATE_RU.update({                                      # 26.12: панель показывала эти причины кодами
+    "AI_BRAIN_BLOCK": "Сигнал A/B остановлен проверкой AI Brain",
+    "NO_AB_SETUP": "Сетапа A/B нет",
+    "QUANT_CONFIRMS_AB": "Квант-модель подтверждает сигнал",
+    "QUANT_NEUTRAL": "Квант-модель не дала уверенного прогноза",
+    "QUANT_NOT_CONCLUSIVE": "Прогноз квант-модели слишком слабый для решения",
+    "QUANT_STRONGLY_OPPOSES_AB": "Квант-модель уверенно против сигнала",
+    "QUANT_MODEL_UNAVAILABLE": "Квант-модель недоступна",
+    "LEARNING_MODEL_LOW_WIN_PROBABILITY": "Модель обучения на прошлых сделках даёт низкий шанс"})
 REASON_TRANSLATE_RU["CENTER_SKIP"] = "AI-центр против этого FORCED (фильтр центра)"
 REASON_TRANSLATE_RU["CENTER_PRIORITY"] = "На этой свече сигнал AI-центра — FORCED не отправлен"
 REASON_TRANSLATE_RU["SIGNAL_RULE_SKIP"] = "AI-центр: правило по журналу сигналов против этого сигнала"
@@ -266,7 +275,8 @@ def overlay_exam(tag, mkt, force=False):
     min_n, last_n = OVERLAY_EXAM_SIZE.get(tag, (OVERLAY_EXAM_MIN_N, OVERLAY_EXAM_LAST))
     if mode != "exam":
         return {"live": mode == "live", "mode": mode, "n": None, "acc": None, "lo": None, "be": be}
-    key, now = (tag, mkt), time.time()
+    exp = int(_c_expiry("FORCED"))                                   # 26.12: срок сделки сменили — экзамен считается по сделкам нового срока
+    key, now = (tag, mkt, exp), time.time()
     with _OVERLAY_LOCK:
         hit = _OVERLAY_EXAM.get(key)
         if hit and not force and now - hit["t"] < OVERLAY_EXAM_TTL:
@@ -279,6 +289,7 @@ def overlay_exam(tag, mkt, force=False):
                 rs = d["reasons"].astype(str) if "reasons" in d else pd.Series("", index=d.index)
                 m = ((st == tag) | ((st == tag + "_OFF") & rs.str.contains("SHADOW_MODE"))) & d["result"].isin(["WIN", "LOSE"])
                 m &= d["pair"].astype(str).str.endswith(" OTC") == (mkt == "OTC")
+                m &= pd.to_numeric(d["expiry_min"], errors="coerce") == exp
                 g = d[m].assign(_t=pd.to_datetime(d.loc[m, "timestamp_utc"], utc=True, errors="coerce"))
                 if OVERLAY_EXAM_SINCE.get(tag):
                     g = g[g["_t"] >= pd.Timestamp(OVERLAY_EXAM_SINCE[tag], tz="UTC")]
@@ -945,7 +956,7 @@ print("   RANGE_EDGE (отбой от границ боковика, корид�
 print("   FORCED_FLIP (разворот у края часа):", f"крайние {(0.5 - FORCED_FLIP_EDGE) * 100:.0f}% диапазона часа, рынки {', '.join(FORCED_FLIP_MARKETS) or '—'}"
       if FORCED_FLIP_EDGE is not None and FORCED_FLIP_MARKETS else "ВЫКЛ")
 print("   Надстройки FORCED:", ", ".join(f"{k} — {v}" for k, v in OVERLAY_MODE.items()),
-      f"(exam: в бой после ≥ {OVERLAY_EXAM_MIN_N} сделок в тени с нижней границей выше безубытка; print(overlay_report()))")
+      f"(exam: в бой после ≥ {OVERLAY_EXAM_MIN_N} сделок в тени, HOUR_EDGE — ≥ {OVERLAY_EXAM_SIZE['HOUR_EDGE'][0]}, с нижней границей выше безубытка; print(overlay_report()))")
 print("   Блокеры C-сигналов:", ", ".join(C_BLOCK_WARNS) or "нет", "| при COOLDOWN (недавний A/B по паре) C не выдаётся")
 print("   Экспирация: НЕ ИЗМЕНЯЕТСЯ — берётся из существующих настроек _decide().")
 print("   Quant-модель:", "загружена" if globals().get("_QUANT", {}).get("obj") else "не загружена — A/B остаются на старой логике")
