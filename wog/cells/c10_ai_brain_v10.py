@@ -427,11 +427,14 @@ def _range_edge(raw1):
         return None
 
 
-def _rank60(raw1):
+def _rank60(raw1, px=None):
     """18.12: ранг закрытия последней свечи среди закрытий 60 последних свечей M1, минус 0,5: −0,5 — дно часа, +0,5 — вершина
-    (как pct_rank60 центра). Считается из свечей анализа — не зависит от длинной истории."""
+    (как pct_rank60 центра). Считается из свечей анализа — не зависит от длинной истории.
+    26.12: px — живая цена входа: её место среди неё самой и 59 последних закрытий."""
     try:
         w = raw1["close"].astype(float).tail(60)
+        if px is not None:
+            w = pd.concat([w.iloc[-59:], pd.Series([float(px)])], ignore_index=True)
         if len(w) < 60:
             return None
         return float(w.rank(pct=True).iloc[-1]) - 0.5
@@ -755,12 +758,14 @@ def analyze_pair_every_candle(pair):
         if overlay_exam("HOUR_EDGE", mkt)["live"]:
             if passes and e_late:
                 passes, filt_why = False, "LATE_ENTRY"
-            flip_from, edge = direction, False
+            flip_from = direction
             tag, direction, why, drift, aw = "HOUR_EDGE", e_dir, "HOUR_EDGE", e_drift, None
         else:
             tshadow.append(("HOUR_EDGE", e_ok, "SHADOW_MODE" if e_ok else
                             "LATE_ENTRY" if e_late else "CENTER_PRIORITY" if ctr_sig else filt_why, e_dir, direction))
-    if edge:
+    # 26.12: предупреждение — по цене входа (к ней цена могла уйти от края), а тень и экзамен выше — по-прежнему по закрытию свечи
+    if (OVERLAY_MODE.get("HOUR_EDGE") != "off" and tag in ("FORCED", "AI_DIR") + ARB_RULES
+            and _hour_edge(direction, rk if live_px is None else _rank60(raw1, live_px))):
         warns = warns + ["HOUR_EDGE_" + direction]
     srv = None
     if tag in ("FORCED", "AI_DIR") and direction in ("BUY", "SELL"):   # правило по журналу (центр); 19.12: и для AI_DIR

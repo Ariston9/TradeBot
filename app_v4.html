@@ -384,15 +384,26 @@ setInterval(fbTick, 250);
 const WOG_SIG = {};                                          // пара → последний сигнал WOG: возвращается после Fable или другой пары
 const wogSig = pair => { const x = WOG_SIG[pair]; return x && Date.now() - x.t < 3600e3 ? x : null; };
 
+function barShift(s) {                                       // по какой свече посчитан сигнал и куда цена ушла к моменту входа
+  if (!s.bar_close || s.entry_price == null) return "";
+  const d = s.entry_live == null ? null : s.entry_live - s.entry_price, atr = s.entry_price * s.atr_pct / 100;
+  const n = d == null ? "" : Math.abs(d).toFixed(pxDigits(s.entry_price));
+  return `<br>Расчёт по свече, закрытой в ${hhmm(s.bar_close)} по ${fmtPrice(s.entry_price)}. ` + (d == null ? "Живой цены входа нет." :
+    !+n ? "К входу цена не изменилась." :
+    `К входу цена ушла ${d > 0 ? "вверх" : "вниз"} на ${n}${atr > 0 ? ` (${(Math.abs(d) / atr).toFixed(1)} ATR)` : ""}, ` +
+    ((d > 0) === (s.dir === "BUY") ? "в сторону сигнала." : "против сигнала."));
+}
+
 function showWog(pair) {
   const x = wogSig(pair);
   if (!x) return;
   const s = x.s, has = s.dir === "BUY" || s.dir === "SELL";
   $("sig-dir").textContent = has ? (s.dir === "BUY" ? "▲ ВВЕРХ (BUY)" : "▼ ВНИЗ (SELL)") : "Входа сейчас нет";
   $("sig-dir").className = "dir " + (has ? s.dir.toLowerCase() : "none");
-  $("sig-sub").textContent = `${pair} · обновлено ${hhmm(s.updated)}` +
+  const text = `${pair} · обновлено ${hhmm(s.updated)}` +
     (has && s.grade ? ` · качество ${s.grade}` + (s.prob != null ? ` (рейтинг ${Math.round(s.prob)}/100)` : "") : "") +
     (has && Date.now() - x.t > 60e3 ? " · прошлый сигнал, для входа нажмите кнопку заново" : "");
+  $("sig-sub").innerHTML = esc(text) + (has ? barShift(s) : "");
   $("sig-grid").style.display = has ? "grid" : "none";
   if (has) {
     $("sig-exp").textContent = (s.expiry ?? "–") + " мин";
@@ -406,7 +417,14 @@ function wogLine(pair) {
   if (x && pair === chartPair && (x.s.dir === "BUY" || x.s.dir === "SELL")) markEntry(x.s);
 }
 
+function dropFeedMark() {                                    // новый сигнал: отметка и линия «вход» старого, открытого из ленты, убираются
+  if (!chartMark) return;
+  chartMark = null; setMarkLine(); placeMark();
+  $("chart-note").textContent = "Время на графике — UTC. Обновляется раз в 30 с.";
+}
+
 async function getSignal() {
+  dropFeedMark();
   if (FABLE()) { $("btn-signal").disabled = true; return loadFable(true); }
   const pair = $("pair").value, btn = $("btn-signal");
   btn.disabled = true; btn.textContent = "Анализ…";
