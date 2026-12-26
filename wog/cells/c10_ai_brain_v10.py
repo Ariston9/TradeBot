@@ -131,13 +131,16 @@ def ai_decision_brain(raw1, raw5, raw15, technical_result):
 LATE_ENTRY_MAX_ATR = None      # 0.2 None = выключить фильтр (отклонение всё равно пишется в CSV)
 REASON_TRANSLATE_RU["LATE_ENTRY"] = "Цена уже ушла в сторону сделки — поздний вход, сигнал пропущен"
 
-# 26.12: ДВИЖЕНИЕ УЖЕ ПРОШЛО. Цена закрытия дальше CHASE_MAX_ATR ATR от EMA50 в сторону сделки — вход не даётся; когда цена
-# откатится, следующая свеча снова может дать сигнал. По запросу направление показывается с этой причиной, как и при других
-# фильтрах. Отсеянное пишется в журнал (<сетап>_OFF, причина CHASE) и проверяется живой ценой: print(chase_report()).
-# Архив: на реальных такой вход выигрывает 49,2% (331 367), после отката к EMA21 — 51,2% (61 076); на OTC разницы нет.
-# Журнал 19–26.12: OTC 50,6% → 51,9%, реальные 49,0% → 49,3%; уходит 22% и 17% сигналов.
+# 26.12: ДВИЖЕНИЕ УЖЕ ПРОШЛО. Цена закрытия дальше CHASE_MAX_ATR ATR от EMA50 в сторону сделки. Что делать — CHASE_ACTION:
+#  "FLIP" — сигнал в обратную сторону, против прошедшего движения (сетап CHASE_FLIP);
+#  "SKIP" — вход не даётся до отката; по запросу направление показывается с этой причиной (<сетап>_OFF, причина CHASE).
+# Итоги по живой цене: print(chase_report()).
+# Обратный вход: журнал 19–26.12 — OTC 53,8% из 390, реальные 52,5% из 162; архив свечей — OTC 50,0% (51 551), реальные 50,8%
+# (331 367). Безубыток 52,1% / 54,1%: преимущество не доказано, включено по решению Жени (демо-счёт).
 CHASE_MAX_ATR = 1.0            # None — выключить
+CHASE_ACTION = "FLIP"
 REASON_TRANSLATE_RU["CHASE"] = "Движение уже прошло: цена далеко от EMA50 — дождитесь отката"
+REASON_TRANSLATE_RU["CHASE_FLIP"] = "Движение уже прошло: сигнал в обратную сторону от него"
 
 
 def _chase(raw1, direction):
@@ -150,23 +153,28 @@ def _chase(raw1, direction):
 
 
 def chase_report():
-    """print(chase_report()) — чем закончились бы входы, отсеянные CHASE, против отправленных за то же время (живая цена)."""
+    """print(chase_report()) — сигналы против прошедшего движения (CHASE_FLIP) и пропущенные входы (CHASE) рядом с остальными
+    сигналами за то же время, только по живой цене."""
     d = _with_outcome(_stats_log())
     if d is None or d.empty or "reasons" not in d:
-        return "Отсеянных входов ещё нет."
+        return "Сделок ещё нет."
     d = d[d["result"].isin(["WIN", "LOSE"])]
-    off = d["setup"].astype(str).str.fullmatch(r"(FORCED|AI_DIR|TREND_FORCED|SLOPE_FORCED|STRONG_FORCED|LEAN_FORCED|HOUR_EDGE)_OFF")
-    hit = off & d["reasons"].astype(str).str.startswith('["CHASE"')
-    if not hit.any():
-        return "Отсеянных входов с итогом ещё нет."
+    st = d["setup"].astype(str)
+    flip = st == "CHASE_FLIP"
+    skip = (st.str.fullmatch(r"(FORCED|AI_DIR|TREND_FORCED|SLOPE_FORCED|STRONG_FORCED|LEAN_FORCED|HOUR_EDGE)_OFF")
+            & d["reasons"].astype(str).str.startswith('["CHASE"'))
+    if not (flip | skip).any():
+        return "Сделок с итогом по этому фильтру ещё нет."
     t = pd.to_datetime(d["timestamp_utc"], utc=True, errors="coerce")
-    sent = ~_shadow_setup(d["setup"]) & (t >= t[hit].min())
+    rest = ~_shadow_setup(d["setup"]) & ~flip & (t >= t[flip | skip].min())
     otc = d["pair"].astype(str).str.endswith(" OTC")
-    lines = [f"Фильтр «движение уже прошло» (от {CHASE_MAX_ATR} ATR):"]
+    lines = [f"Движение уже прошло (от {CHASE_MAX_ATR} ATR), режим {CHASE_ACTION}:"]
     for mkt, m in (("OTC", otc), ("REAL", ~otc)):
-        for name, k in (("отсеяно", hit & m), ("отправлено", sent & m)):
+        for name, k in (("обратный сигнал", flip & m), ("пропущено", skip & m), ("остальные сигналы", rest & m)):
             w, n = int((d.loc[k, "result"] == "WIN").sum()), int(k.sum())
-            lines.append(f"  {mkt} · {name}: " + (f"{w / n * 100:.1f}% побед из {n}" if n else "нет сделок"))
+            if n:
+                lines.append(f"  {mkt} · {name}: {w / n * 100:.1f}% побед из {n}, нижняя граница {_wilson_lo(w, n) * 100:.1f}%, "
+                             f"безубыток {BREAKEVEN[mkt] * 100:.1f}%")
     return "\n".join(lines)
 
 
@@ -275,6 +283,8 @@ FLIP_COIN_MAX = 0.0016
 FLIP_EXAM_N = 200
 FLIP_EXAM_Z = 2.24                # односторонние 5% на 4 экзамена
 OVERLAY_MODE.update({k: "once" for k in FLIP_RULES})     # "off" — выключить, "live" — переворачивать в бою
+if CHASE_ACTION == "FLIP" and CHASE_MAX_ATR is not None:
+    OVERLAY_MODE["FLIP_EMA50"] = "off"                   # те же входы уже переворачивает CHASE_FLIP в бою: print(chase_report())
 REASON_TRANSLATE_RU.update({
     "FLIP_FORCED": "Переворот: центр и FORCED смотрели в одну сторону",
     "FLIP_EMA50": "Переворот: цена уже далеко ушла от EMA50 в сторону сделки",
@@ -891,12 +901,17 @@ def analyze_pair_every_candle(pair):
         if live_f:
             flip_from = direction
             tag, direction, why, drift, aw = live_f, f_dir, live_f, _entry_drift_atr(res, f_dir, live_px), None
+    if tag in ("FORCED", "AI_DIR", "HOUR_EDGE") + ARB_RULES and _chase(raw1, direction):   # 26.12: движение уже прошло
+        if CHASE_ACTION == "FLIP":
+            flip_from, direction = direction, "SELL" if direction == "BUY" else "BUY"
+            tag, why, aw = "CHASE_FLIP", "CHASE_FLIP", None
+            drift = _entry_drift_atr(res, direction, live_px)
+        elif passes:
+            passes, filt_why = False, "CHASE"
     # 26.12: предупреждение — по цене входа (к ней цена могла уйти от края), а тень и экзамен выше — по-прежнему по закрытию свечи
-    if (OVERLAY_MODE.get("HOUR_EDGE") != "off" and tag in ("FORCED", "AI_DIR") + ARB_RULES
+    if (OVERLAY_MODE.get("HOUR_EDGE") != "off" and tag in ("FORCED", "AI_DIR", "CHASE_FLIP") + ARB_RULES
             and _hour_edge(direction, rk if live_px is None else _rank60(raw1, live_px))):
         warns = warns + ["HOUR_EDGE_" + direction]
-    if passes and tag in ("FORCED", "AI_DIR", "HOUR_EDGE") + ARB_RULES and _chase(raw1, direction):   # 26.12: движение уже прошло
-        passes, filt_why = False, "CHASE"
     srv = None
     if tag in ("FORCED", "AI_DIR") and direction in ("BUY", "SELL"):   # правило по журналу (центр); 19.12: и для AI_DIR
         _srf = globals().get("ai_signal_rule")
@@ -933,14 +948,14 @@ def analyze_pair_every_candle(pair):
     res.update(prob=50.0, points=0, agree=0, grade="C", lean=lean, ai_grade=aw)
     if passes:
         res.update(dir=direction,
-                   expiry=_c_expiry("FORCED" if tag in ("FORCED_FLIP", "RANGE_EDGE", "AI_DIR", "HOUR_EDGE") + ARB_RULES + tuple(FLIP_RULES) else tag),
+                   expiry=_c_expiry("FORCED" if tag in ("FORCED_FLIP", "RANGE_EDGE", "AI_DIR", "HOUR_EDGE", "CHASE_FLIP") + ARB_RULES + tuple(FLIP_RULES) else tag),
                    setup=tag, reasons=[why] + warns)
     else:
         res.update(dir="NONE", expiry=None, setup=None, reasons=[filt_why])
         _ac = globals().get("_PO_AUTOSCAN")
         manual = not (_ac is not None and _ac.get())
         if (ALWAYS_DIRECTION and manual and not ctr_sig and direction in ("BUY", "SELL")
-                and tag in ("FORCED", "AI_DIR", "HOUR_EDGE") + ARB_RULES + tuple(FLIP_RULES)):                     # 19.12: по запросу — направление всегда
+                and tag in ("FORCED", "AI_DIR", "HOUR_EDGE", "CHASE_FLIP") + ARB_RULES + tuple(FLIP_RULES)):                     # 19.12: по запросу — направление всегда
             res.update(dir=direction, expiry=_c_expiry("FORCED"), setup=tag, advisory=True, reasons=[filt_why] + warns)
 
     if LOG_FORCED and direction in ("BUY", "SELL"):
@@ -976,7 +991,7 @@ def analyze_pair_every_candle(pair):
                     "aw_p": aw["p_dir"] if aw else None,
                     "args": _args_js(pair, res["bar_close"]),             # 24.12: доводы с весами и новые сочетания (тень)
                 }
-                exp = _c_expiry("FORCED" if tag in ("FORCED_FLIP", "RANGE_EDGE", "AI_DIR", "HOUR_EDGE") + ARB_RULES + tuple(FLIP_RULES) else tag)
+                exp = _c_expiry("FORCED" if tag in ("FORCED_FLIP", "RANGE_EDGE", "AI_DIR", "HOUR_EDGE", "CHASE_FLIP") + ARB_RULES + tuple(FLIP_RULES) else tag)
                 if passes:
                     log_signal(pair, direction, 50.0, exp, res["entry_price"],
                                dict(extra, setup=tag), ts=ts)
