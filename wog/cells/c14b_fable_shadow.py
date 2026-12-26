@@ -27,8 +27,29 @@ importlib.reload(_fb)
 _fb.CFG["min_payout"] = PO_MIN_PAYOUT
 FABLE_J = _fb.FableJournal(FABLE_VOTES)
 _FB_CNT = {"asked": 0, "ok": 0, "errors": 0, "last_err": "", "since": pd.Timestamp.now(tz="UTC")}
-_FB_CLIENT = {"c": None, "err": ""}
+_FB_CLIENT = {"c": None, "key": "", "err": ""}
 _FB_RUN = set()                    # пары, по которым ждём ответ модели
+
+
+# Почему Colab не отдал секрет: имя исключения google.colab.userdata → текст для человека
+_FB_KEY_ERR = {
+    "TimeoutException": "Colab не отдал ключ за 10 с: вкладка ноутбука закрыта или уснула. Откройте её и повторите",
+    "SecretNotFoundError": "в Colab нет секрета ANTHROPIC_API_KEY (или ноутбук открыт под другим аккаунтом Google)",
+    "NotebookAccessError": "секрет ANTHROPIC_API_KEY есть, но «Доступ для ноутбука» выключен",
+}
+
+
+def _fable_key():
+    """Ключ из секретов Colab; прочитанный хранится в памяти до перезапуска. Нет ключа — "" и причина в _FB_CLIENT["err"]."""
+    if not _FB_CLIENT["key"]:
+        try:
+            from google.colab import userdata
+            key, err = userdata.get("ANTHROPIC_API_KEY"), "секрет ANTHROPIC_API_KEY в Colab пустой"
+        except Exception as e:
+            key, err = "", _FB_KEY_ERR.get(type(e).__name__) or f"Colab не отдал ключ: {type(e).__name__}: {e}"
+        _FB_CLIENT["key"] = ((key or "").strip() or os.environ.get("ANTHROPIC_API_KEY", "").strip())
+        _FB_CLIENT["err"] = "" if _FB_CLIENT["key"] else err
+    return _FB_CLIENT["key"]
 
 
 def _fable_client():
@@ -41,15 +62,8 @@ def _fable_client():
                 import subprocess, sys
                 subprocess.run([sys.executable, "-m", "pip", "install", "-q", "anthropic"], check=True)
                 import anthropic
-            key = ""
-            try:
-                from google.colab import userdata
-                key = userdata.get("ANTHROPIC_API_KEY") or ""
-            except Exception:
-                key = os.environ.get("ANTHROPIC_API_KEY", "")
-            if not key:
-                _FB_CLIENT["err"] = "нет секрета ANTHROPIC_API_KEY в Colab"
-            else:
+            key = _fable_key()
+            if key:
                 _FB_CLIENT["c"] = anthropic.Anthropic(api_key=key, timeout=FABLE_TIMEOUT_SEC, max_retries=0)
         except Exception as e:
             _FB_CLIENT["err"] = f"{type(e).__name__}: {e}"
@@ -330,3 +344,5 @@ def fable_last(n=5):
 
 
 print("🧠 FABLE Runtime: сигнал по кнопке «🧠» в Telegram, без нажатия запросов нет")
+# Ключ читается сразу, пока вкладка Colab открыта: потом бот работает и без неё. Не вышло — повтор при нажатии на пару
+print("🔑 FABLE: ключ прочитан" if _fable_key() else f"⚠️ FABLE: {_FB_CLIENT['err']}. Сигналы WOG работают и без этого ключа")
