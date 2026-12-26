@@ -74,9 +74,9 @@ async def _bot_log_cmd(message):
     for i in range(0, len(text), 3800):                        # лимит Telegram ~4096 символов
         await message.answer(text[i:i + 3800])
 
-if not globals().get("_LOG_REGISTERED"):
+if not getattr(dp, "_log_registered", False):               # метка на самом dp: повторный запуск ячейки 3 создаёт новый dp
     dp.message(Command("log"))(_bot_log_cmd)
-    _LOG_REGISTERED = True
+    dp._log_registered = True
 
 
 #----авто-проверка оценки сигналов в статистике
@@ -141,10 +141,10 @@ async def _bot_restart_cmd(message):
     msgs = await _bot_soft_restart()
     await message.answer("♻️ Перезапуск:\n• " + "\n• ".join(msgs))
 
-if not globals().get("_RESTART_REGISTERED"):
+if not getattr(dp, "_restart_registered", False):
     dp.callback_query(lambda c: c.data == "ACT|RESTART")(_bot_restart_cb)
     dp.message(Command("restart"))(_bot_restart_cmd)
-    _RESTART_REGISTERED = True
+    dp._restart_registered = True
 
 # ---------- запуск ----------
 async def _run_polling(old):

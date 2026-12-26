@@ -933,11 +933,11 @@ def kb_main(pair_selected=None):
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-if not globals().get("_PO_NOP_REGISTERED"):                      # заголовки разделов — просто подписи
+if not getattr(dp, "_po_nop_registered", False):                 # заголовки разделов — просто подписи; метка на dp: ячейка 3 создаёт новый dp
     @dp.callback_query(lambda c: c.data == "ACT|NOP")
     async def _po_nop(cb):
         await cb.answer()
-    _PO_NOP_REGISTERED = True
+    dp._po_nop_registered = True
 
 
 # ---------------------- связь с Pocket Option: уведомления, /ssid, /po --
@@ -1051,12 +1051,12 @@ async def _po_status_handler(message):
         await message.answer(await asyncio.to_thread(_po_short_status))
 
 
-if not globals().get("_PO_SSID_REGISTERED"):
+if not getattr(dp, "_po_ssid_registered", False):                # 26.12: иначе после повторного запуска ячейки 3 команды /ssid и /po молчали
     dp.message(Command("ssid"))(_po_ssid_handler)
     dp.message(lambda m: not (getattr(m, "text", None) or "").lstrip().startswith("/")
                and _po_extract_ssid(getattr(m, "text", None)).startswith('42["auth"'))(_po_ssid_handler)
     dp.message(Command("po"))(_po_status_handler)
-    _PO_SSID_REGISTERED = True
+    dp._po_ssid_registered = True
 
 
 # ---------------------- статистика по рынкам -------------------------

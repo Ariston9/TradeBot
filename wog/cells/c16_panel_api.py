@@ -12,7 +12,7 @@
 #                     если не задан, берётся домен из API_URL, а если и его нет — случайный адрес.
 #   PANEL_KEY       — пароль панели (любая строка); если не задан, создаётся сам и хранится на Диске.
 # ======================================================================
-import os, json, math, time, secrets, asyncio
+import os, re, json, math, time, secrets, asyncio
 from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
@@ -144,6 +144,12 @@ async def _h_pairs(request):
     return _ok({"pairs": rows, "min_payout": PO_MIN_PAYOUT, "po": PO.state})
 
 
+def _reason_ru(code):
+    """Код причины → русский текст; в «IMPULSE_2.8ATR» размер импульса записан прямо в коде."""
+    m = re.fullmatch(r"IMPULSE_([\d.]+)ATR", str(code))
+    return f"Размер импульса: {m[1]} ATR" if m else REASON_TRANSLATE_RU.get(code, code)
+
+
 _PANEL_CACHE = {}
 
 # Архив журнала: старые signals_v7.csv, перенесённые в папку signals_archive рядом с журналом
@@ -193,7 +199,7 @@ async def _h_signal(request):
         keep = ("pair", "dir", "prob", "expiry", "entry_price", "entry_live", "setup", "grade", "agree",
                 "atr_pct", "trend_m1", "trend_m5", "trend_m15", "trend_m30", "bar_close", "age_sec", "reasons")
         out = {k: res.get(k) for k in keep}
-        out["reasons_ru"] = [REASON_TRANSLATE_RU.get(r, r) for r in res.get("reasons", [])]
+        out["reasons_ru"] = [_reason_ru(r) for r in res.get("reasons", [])]
         out["advisory"] = bool(res.get("advisory"))               # 19.12: направление по запросу, фильтры против входа
         if out["advisory"]:
             out["reasons_ru"].insert(0, "Фильтры против входа — направление показано по запросу, для справки")
@@ -218,8 +224,7 @@ def _panel_reasons(raw):
         codes = json.loads(raw) if isinstance(raw, str) else list(raw)
     except Exception:
         codes = [str(raw)]
-    tr = globals().get("REASON_TRANSLATE_RU", {})
-    return [tr.get(c, c) for c in codes if c]
+    return [_reason_ru(c) for c in codes if c]
 
 
 # ---------------------------- Fable (24.12) ---------------------------
