@@ -369,7 +369,7 @@ function showFable(pair, j) {
   const res = { WIN: "✅ Плюс", LOSE: "❌ Минус", DRAW: "➖ Ничья", NO_LIVE: "Итога нет: живая цена пропала" }[j.result];
   const L = [res && (j.exit != null ? `${res}: ${fmtPrice(j.price)} → ${fmtP(j.exit, j.price)}` : res), j.note,
              no && `Цена анализа ${fmtPrice(j.reference_price)}, прогноз был: ${buy ? "вверх" : "вниз"}`,
-             j.warn.length && (no ? "Почему: " : "⚠️ Слабый сигнал: ") + j.warn.join(", "), j.reason];
+             j.warn.length && (no ? "Почему: " : "⚠️ Fable: ") + j.warn.join(", "), j.reason];
   $("sig-reasons").innerHTML = L.filter(Boolean).map(x => `<li>${esc(x)}</li>`).join("");
   if (j.final === "TRADE" && pair === chartPair) markEntry({ dir: j.side, entry_live: j.price });
 }
