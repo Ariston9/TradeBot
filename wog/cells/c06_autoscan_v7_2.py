@@ -209,7 +209,7 @@ def stats_by_setup(min_n=1, log=None):
             lines.append(f"{name:<16} сделок: {n:>4}  винрейт: {w / n * 100:5.1f}%  (ДИ {lo:.0f}–{hi:.0f}%)")
     st = d["setup"].astype(str)
     shadow = _shadow_setup(d["setup"])                                  # 18.12: *_OFF и FORCED_2M/3M — не сделки
-    c_set = st.isin(["FORCED", "FORCED_FLIP", "RANGE_EDGE", "QUANT", "AI_DIR", "TREND_FORCED", "SLOPE_FORCED", "STRONG_FORCED", "LEAN_FORCED", "HOUR_EDGE"])   # 18.12: RANGE_EDGE — только в «ИТОГО C»
+    c_set = st.isin(["FORCED", "FORCED_FLIP", "RANGE_EDGE", "QUANT", "AI_DIR", "TREND_FORCED", "SLOPE_FORCED", "STRONG_FORCED", "LEAN_FORCED", "HOUR_EDGE", "FLIP_FORCED", "FLIP_EMA50", "FLIP_COIN"])   # 18.12: RANGE_EDGE — только в «ИТОГО C»
     for title, mask in (("ИТОГО A/B", ~shadow & ~c_set & (st != "CENTER")),
                         ("ИТОГО C", c_set),
                         ("ИТОГО AI-центр", st == "CENTER")):            # 17.12: сигналы центра решений

@@ -222,6 +222,57 @@ def _hour_edge(direction, rk):
     return (rk if direction == "BUY" else -rk) >= HOUR_EDGE
 
 
+# 26.12: переворот сигнала. Бот даёт обычный сигнал, а рядом в тени (<правило>_OFF) пишется вход в обратную сторону:
+#  FLIP_FORCED — центр и FORCED смотрят в одну сторону (OTC и реальные);
+#  FLIP_EMA50  — цена уже ушла от EMA50 на FLIP_EMA50_ATR ATR в сторону сделки (OTC);
+#  FLIP_COIN   — центр почти 50 на 50: не дальше FLIP_COIN_MAX от половины (реальные).
+# На журнале 19–26.12 ни одно из 54 правил переворота проверку не прошло, эти три — лучшие из простых. Поэтому режим "once":
+# экзамен один раз, на первых FLIP_EXAM_N сделках; нижняя граница (сделки одной минуты считаются связанными, поправка на
+# четыре экзамена) должна быть выше безубытка рынка. Сам в бой не включается: после сдачи — OVERLAY_MODE[правило] = "live".
+FLIP_RULES = {"FLIP_FORCED": ("OTC", "REAL"), "FLIP_EMA50": ("OTC",), "FLIP_COIN": ("REAL",)}
+FLIP_EMA50_ATR = 1.0
+FLIP_COIN_MAX = 0.0016
+FLIP_EXAM_N = 1000
+FLIP_EXAM_Z = 2.24                # односторонние 5% на 4 экзамена
+OVERLAY_MODE.update({k: "once" for k in FLIP_RULES})     # "off" — выключить, "live" — переворачивать в бою
+REASON_TRANSLATE_RU.update({
+    "FLIP_FORCED": "Переворот: центр и FORCED смотрели в одну сторону",
+    "FLIP_EMA50": "Переворот: цена уже далеко ушла от EMA50 в сторону сделки",
+    "FLIP_COIN": "Переворот: центр был почти 50 на 50"})
+
+
+def _flip_hits(direction, mkt, forced_dir, d_ema50, p_dir):
+    """Какие правила переворота сработали для сигнала direction. d_ema50 — (цена − EMA50) в ATR, p_dir — P центра за сигнал."""
+    sg = 1 if direction == "BUY" else -1
+    ok = {"FLIP_FORCED": forced_dir == direction,
+          "FLIP_EMA50": d_ema50 is not None and d_ema50 * sg >= FLIP_EMA50_ATR,
+          "FLIP_COIN": p_dir is not None and abs(p_dir - 0.5) <= FLIP_COIN_MAX}
+    return [k for k, m in FLIP_RULES.items() if mkt in m and OVERLAY_MODE.get(k) != "off" and ok[k]]
+
+
+def flip_exam(tag, mkt):
+    """Экзамен переворота: первые FLIP_EXAM_N сделок тени → {"n", "acc", "lo", "be", "done", "passed"}. До FLIP_EXAM_N решения нет."""
+    out = {"n": 0, "acc": None, "lo": None, "be": BREAKEVEN[mkt], "done": False, "passed": False}
+    d = _with_outcome(_stats_log())
+    if d is None or d.empty or "setup" not in d:
+        return out
+    rs = d["reasons"].astype(str) if "reasons" in d else pd.Series("", index=d.index)
+    m = (d["setup"].astype(str) == tag + "_OFF") & rs.str.contains("SHADOW_MODE") & d["result"].isin(["WIN", "LOSE"])
+    m &= d["pair"].astype(str).str.endswith(" OTC") == (mkt == "OTC")
+    m &= pd.to_numeric(d["expiry_min"], errors="coerce") == int(_c_expiry("FORCED"))
+    g = d[m].assign(_t=pd.to_datetime(d.loc[m, "timestamp_utc"], utc=True, errors="coerce")).sort_values("_t", kind="stable").head(FLIP_EXAM_N)
+    n = len(g)
+    if not n:
+        return out
+    y = (g["result"] == "WIN").astype(float)
+    acc = float(y.mean())
+    se = float(np.sqrt((((y - acc) / n).groupby(g["_t"]).sum() ** 2).sum()))   # сделки одной минуты связаны
+    lo = min(acc - FLIP_EXAM_Z * se, _wilson_lo(int(y.sum()), n))
+    out.update(n=n, acc=acc, lo=lo, done=n >= FLIP_EXAM_N)
+    out["passed"] = bool(out["done"] and lo > out["be"])
+    return out
+
+
 _OVERLAY_EXAM, _OVERLAY_LOCK = {}, threading.Lock()
 REASON_TRANSLATE_RU["SHADOW_MODE"] = "Надстройка в тени: экзамен ещё не сдан — в бою FORCED"
 
@@ -335,7 +386,14 @@ def overlay_report():
     for tag, mode in OVERLAY_MODE.items():
         if mode == "off":                                            # 19.12: выключенные не показываем
             continue
-        for mkt in ("OTC", "REAL"):
+        for mkt in FLIP_RULES.get(tag, ("OTC", "REAL")):
+            if tag in FLIP_RULES:                                    # 26.12: переворот — один экзамен на первых сделках
+                f = flip_exam(tag, mkt)
+                verdict = ("СДАН, можно включать" if f["passed"] else "не сдан" if f["done"] else f"решение после {FLIP_EXAM_N}")
+                lines.append(f"  {tag} · {mkt}: {'в бою' if mode == 'live' else 'в тени'} ({mode})" + (
+                    f" — переворот {f['acc'] * 100:.1f}% на {f['n']}, нижняя граница {f['lo'] * 100:.1f}%, порог {f['be'] * 100:.1f}%, {verdict}"
+                    if f["n"] else " — сделок пока нет"))
+                continue
             r = overlay_exam(tag, mkt, force=True)
             st = "в бою" if r["live"] else {"exam": "в тени", "shadow": "только тень", "off": "выключена"}.get(r["mode"], r["mode"])
             ex = (f" — {r['acc'] * 100:.1f}% на {r['n']} (нужно ≥ {OVERLAY_EXAM_SIZE.get(tag, (OVERLAY_EXAM_MIN_N,))[0]}), нижняя граница {r['lo'] * 100:.1f}%, "
@@ -774,6 +832,25 @@ def analyze_pair_every_candle(pair):
         else:
             tshadow.append(("HOUR_EDGE", e_ok, "SHADOW_MODE" if e_ok else
                             "LATE_ENTRY" if e_late else "CENTER_PRIORITY" if ctr_sig else filt_why, e_dir, direction))
+    mf = None                                                         # 26.12: переворот сигнала — тень (в бою только при "live")
+    if tag in ("FORCED", "AI_DIR") and direction in ("BUY", "SELL"):
+        try:
+            if "OTC" == mkt and OVERLAY_MODE.get("FLIP_EMA50") != "off":
+                mf = _features(raw1, raw5, raw15)
+            flips = _flip_hits(direction, mkt, forced_dir if tag == "AI_DIR" else None, (mf or {}).get("d_ema50"),
+                               aw["p_dir"] if aw and tag == "AI_DIR" else None)
+        except Exception as e:
+            print(f"⚠️ переворот [{pair}]:", e)
+            flips = []
+        f_dir, f_from = ("SELL" if direction == "BUY" else "BUY"), direction
+        live_f = next((k for k in flips if OVERLAY_MODE.get(k) == "live"), None)
+        f_ok = passes and not ctr_sig
+        for k in flips:
+            if k != live_f:
+                tshadow.append((k, f_ok, "SHADOW_MODE" if f_ok else "CENTER_PRIORITY" if ctr_sig else filt_why, f_dir, f_from))
+        if live_f:
+            flip_from = direction
+            tag, direction, why, drift, aw = live_f, f_dir, live_f, _entry_drift_atr(res, f_dir, live_px), None
     # 26.12: предупреждение — по цене входа (к ней цена могла уйти от края), а тень и экзамен выше — по-прежнему по закрытию свечи
     if (OVERLAY_MODE.get("HOUR_EDGE") != "off" and tag in ("FORCED", "AI_DIR") + ARB_RULES
             and _hour_edge(direction, rk if live_px is None else _rank60(raw1, live_px))):
@@ -814,14 +891,14 @@ def analyze_pair_every_candle(pair):
     res.update(prob=50.0, points=0, agree=0, grade="C", lean=lean, ai_grade=aw)
     if passes:
         res.update(dir=direction,
-                   expiry=_c_expiry("FORCED" if tag in ("FORCED_FLIP", "RANGE_EDGE", "AI_DIR", "HOUR_EDGE") + ARB_RULES else tag),
+                   expiry=_c_expiry("FORCED" if tag in ("FORCED_FLIP", "RANGE_EDGE", "AI_DIR", "HOUR_EDGE") + ARB_RULES + tuple(FLIP_RULES) else tag),
                    setup=tag, reasons=[why] + warns)
     else:
         res.update(dir="NONE", expiry=None, setup=None, reasons=[filt_why])
         _ac = globals().get("_PO_AUTOSCAN")
         manual = not (_ac is not None and _ac.get())
         if (ALWAYS_DIRECTION and manual and not ctr_sig and direction in ("BUY", "SELL")
-                and tag in ("FORCED", "AI_DIR", "HOUR_EDGE") + ARB_RULES):                     # 19.12: по запросу — направление всегда
+                and tag in ("FORCED", "AI_DIR", "HOUR_EDGE") + ARB_RULES + tuple(FLIP_RULES)):                     # 19.12: по запросу — направление всегда
             res.update(dir=direction, expiry=_c_expiry("FORCED"), setup=tag, advisory=True, reasons=[filt_why] + warns)
 
     if LOG_FORCED and direction in ("BUY", "SELL"):
@@ -832,7 +909,7 @@ def analyze_pair_every_candle(pair):
                     "points": 0, "atr_pct": res["atr_pct"], "trend_m1": res.get("trend_m1"),
                     "trend_m5": res["trend_m5"], "trend_m15": res["trend_m15"], "trend_m30": res.get("trend_m30"),
                     "agree": 0, "lean": lean, "model_p": p_up,
-                    "memory_features": _features(raw1, raw5, raw15),
+                    "memory_features": mf or _features(raw1, raw5, raw15),
                     "reasons": json.dumps(res["reasons"], ensure_ascii=False),
                     "entry_live": live_px, "entry_live_utc": live_ts.isoformat() if live_ts else None,
                     "entry_drift_atr": drift,
@@ -857,7 +934,7 @@ def analyze_pair_every_candle(pair):
                     "aw_p": aw["p_dir"] if aw else None,
                     "args": _args_js(pair, res["bar_close"]),             # 24.12: доводы с весами и новые сочетания (тень)
                 }
-                exp = _c_expiry("FORCED" if tag in ("FORCED_FLIP", "RANGE_EDGE", "AI_DIR", "HOUR_EDGE") + ARB_RULES else tag)
+                exp = _c_expiry("FORCED" if tag in ("FORCED_FLIP", "RANGE_EDGE", "AI_DIR", "HOUR_EDGE") + ARB_RULES + tuple(FLIP_RULES) else tag)
                 if passes:
                     log_signal(pair, direction, 50.0, exp, res["entry_price"],
                                dict(extra, setup=tag), ts=ts)
@@ -881,7 +958,7 @@ def analyze_pair_every_candle(pair):
                         reasons=json.dumps([sh_why] + ([shadow[2]] if sh_pass else []) + warns, ensure_ascii=False),
                         entry_drift_atr=_entry_drift_atr(res, s_dir, live_px)), ts=ts)
                     _track(pair, s_dir, s_exp, s_tag + "_OFF", ts, live_px, live_ts)
-                for r, t_ok, t_why, t_dir, t_from in tshadow:     # 19.12: тени правил «центр против FORCED», 24.12: HOUR_EDGE
+                for r, t_ok, t_why, t_dir, t_from in tshadow:     # 19.12: тени правил «центр против FORCED», 24.12: HOUR_EDGE, 26.12: FLIP_*
                     s_exp = _c_expiry("FORCED")
                     log_signal(pair, t_dir, 50.0, s_exp, res["entry_price"], dict(
                         extra, setup=r + "_OFF", flip_from=t_from, entry_drift_atr=_entry_drift_atr(res, t_dir, live_px),
