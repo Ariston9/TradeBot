@@ -1,7 +1,7 @@
 # ======================================================================
 # FABLE RUNTIME (24.12): сигнал Claude Fable 5.2 по кнопке в Telegram. Расчёт — wog/fable_center.py.
 # Под списком пар — раздел «🧠 FABLE»: частые пары (FABLE_PAIRS), «📋 Все пары» — весь список WOG, и срок сделки 1, 2, 3 или 5 мин. Нажатие на пару = один платный запрос:
-# снимок рынка → ответ модели (покупать / продавать) → сторона по тикам, если на OTC прогноз против последней минуты → предел цены входа и срок сигнала, пометка слабых сигналов кодом → сообщение → исход по живой цене в журнал
+# снимок рынка → ответ модели (покупать / продавать) → предел цены входа и срок сигнала, пометка слабых сигналов кодом → сообщение → исход по живой цене в журнал
 # fable_runtime.sqlite3. Сама модель ничего не запускает: без нажатия запросов нет. На сигналы WOG и автосканер не влияет.
 #
 # Ключ: Colab → слева «🔑 Секреты» → ANTHROPIC_API_KEY (доступ для ноутбука — включить).
@@ -18,14 +18,13 @@ FABLE_PAIRS = ["EUR/USD", "EUR/USD OTC", "AUD/CAD OTC"]   # частые пар�
 FABLE_EXPIRY_MIN = None            # срок сделки: 1, 2, 3 или 5 мин, меняется кнопкой; None — как у сигналов бота (FORCED_EXPIRY_MIN)
 FABLE_DAILY_USD = 3.0              # лимит расхода в сутки (UTC); при ~$0.04 за ответ ≈ 75 ответов
 FABLE_EFFORT = "high"              # глубина размышления: low / medium / high (меньше — быстрее и дешевле)
-FABLE_BY_TICKS_ATR = 0.5           # OTC: цена за 60 с ушла против прогноза на столько ATR — сигнал в сторону тиков; None — правило выключено
 FABLE_TIMEOUT_SEC = 25
 FABLE_BARS = 2400                  # свечей M1 для снимка: 40 ч, чтобы хватило на тренд M30
 FABLE_VOTES = os.path.join(os.path.dirname(LOG_FILE), "fable_runtime.sqlite3")     # старый fable_votes.sqlite3 (4 ответа) не трогается
 
 import wog.fable_center as _fb
 importlib.reload(_fb)
-_fb.CFG.update(min_payout=PO_MIN_PAYOUT, by_ticks_atr=FABLE_BY_TICKS_ATR)
+_fb.CFG["min_payout"] = PO_MIN_PAYOUT
 FABLE_J = _fb.FableJournal(FABLE_VOTES)
 _FB_CNT = {"asked": 0, "ok": 0, "errors": 0, "last_err": "", "since": pd.Timestamp.now(tz="UTC")}
 _FB_CLIENT = {"c": None, "err": ""}
@@ -103,32 +102,24 @@ def _fable_title(pair, expiry):
     return f"🧠 FABLE · {pair} · {expiry} мин"
 
 
-def _fable_flip_ru(row, mv):
-    """Сторона по тикам: почему она и что считал Fable. Своей вероятности у такого сигнала нет."""
-    return (f"⚡ Сторона по тикам: за 60 с цена ушла {'вверх' if mv > 0 else 'вниз'} на {abs(mv):.1f} ATR. "
-            f"Fable считал иначе: {'рост' if row['action'] == 'BUY' else 'падение'} {round(max(row['p_up'], 1 - row['p_up']) * 100, 1):g}%")
-
-
 def _fable_text(row):
-    """Сообщение по ответу модели: всегда сторона; слабый сигнал и сторона по тикам — с пометкой."""
+    """Сообщение по ответу модели: всегда сторона; слабый сигнал — с пометкой."""
     p = max(row["p_up"], 1 - row["p_up"]) * 100
     be = _fb._mk.breakeven(row["pair"], row["payout"]) * 100
-    buy, flip = row["side"] == "BUY", row["side"] != row["action"]
+    buy = row["side"] == "BUY"
     limit = row["max_entry_price"] if buy else row["min_entry_price"]
     until = f"{pd.Timestamp(row['valid_until']):%H:%M:%S} UTC"
     if row["final"] == "REJECTED":
-        L = ["⛔ СДЕЛКА ОТКЛОНЕНА", f"Почему: {_fb.REJECT_RU[row['blocks'].split(',')[0]]}", f"{'Сторона по тикам' if flip else 'Прогноз'}: {_FB_SIDE[row['side']]}",
+        L = ["⛔ СДЕЛКА ОТКЛОНЕНА", f"Почему: {_fb.REJECT_RU[row['blocks'].split(',')[0]]}", f"Прогноз: {_FB_SIDE[row['side']]}",
              f"Цена анализа: {_fmt_px(row['reference_price'])}", f"{'Максимальная цена BUY' if buy else 'Минимальная цена SELL'}: {_fmt_px(limit)}",
              f"Текущая цена: {_fmt_px(row['price'])}", f"Сигнал действовал до {until}"]
         return _fable_title(row["pair"], row["expiry"]) + "\n\n" + "\n".join(L)
     L = [_FB_SIDE[row["side"]], f"💵 Цена: {_fmt_px(row['price'])} (цена анализа {_fmt_px(row['reference_price'])})",
          f"🚧 Входить не {'дороже' if buy else 'дешевле'} {_fmt_px(limit)} и до {until}",
-         _fable_flip_ru(row, _fb.tick_move(json.loads(row["payload"]))) if flip else
-         f"📊 Оценка модели: {'рост' if buy else 'падение'} {round(p, 1):g}%, для безубытка нужно больше {be:.1f}%"]
-    weak = [_fb.BLOCK_RU[b] for b in (row["blocks"] or "").split(",") if b and b != "BY_TICKS"]
-    if weak:
-        L.append("⚠️ Слабый сигнал: " + ", ".join(weak))
-    L.append(f"💬 {'Довод Fable за обратную сторону: ' if flip else ''}{row['reason']}")
+         f"📊 Оценка модели: {'рост' if row['side'] == 'BUY' else 'падение'} {round(p, 1):g}%, для безубытка нужно больше {be:.1f}%"]
+    if row["blocks"]:
+        L.append("⚠️ Слабый сигнал: " + ", ".join(_fb.BLOCK_RU[b] for b in row["blocks"].split(",")))
+    L.append(f"💬 {row['reason']}")
     return _fable_title(row["pair"], row["expiry"]) + "\n\n" + "\n".join(L)
 
 
@@ -166,7 +157,6 @@ def _fable_cycle(pair, expiry, say, free=lambda: None):
     _FB_CNT["asked"] += 1
     d, u, lat = _fb.ask(client, payload, model=FABLE_MODEL, effort=FABLE_EFFORT)
 
-    d["side"] = _fb.tick_side(d["action"], payload)                 # 26.12: на OTC против движения последней минуты не идём; action — сторона модели
     now = time.time()                                               # цена входа — когда ответ уже получен
     px, _ = _po_live_price(pair)
     delay = now - t_ask
@@ -186,7 +176,7 @@ def _fable_cycle(pair, expiry, say, free=lambda: None):
     say(text, row=row)                                              # сначала сообщение: вход ждёт, журнал — нет
     rowid = FABLE_J.log(row)
     _FB_CNT["ok"] += 1
-    print(f"🧠 FABLE [{pair}] {d['side']} {expiry} мин, рост {d['p_up'] * 100:.0f}% · {final}"
+    print(f"🧠 FABLE [{pair}] {d['action']} {expiry} мин, рост {d['p_up'] * 100:.0f}% · {final}"
           + (f" ⚠️ {', '.join(_fb.BLOCK_RU[b] for b in blocks)}" if blocks else "") + f" · от нажатия {now - t0:.0f} с")
     free()
 
@@ -334,7 +324,7 @@ def fable_report(days=None):
 def fable_last(n=5):
     out = []
     for r in FABLE_J.frame().tail(n).itertuples():
-        out.append(f"{r.ts[:16]} {r.pair} {r.side or r.action} {r.expiry} мин{' (по тикам)' if r.side and r.action not in (r.side, 'NO_TRADE') else ''}, рост по Fable {r.p_up * 100:.0f}% · {r.final} · "
+        out.append(f"{r.ts[:16]} {r.pair} {r.action} {r.expiry} мин, рост {r.p_up * 100:.0f}% · {r.final} · "
                    f"{'итог' if r.final == 'TRADE' else 'если бы вошли'}: {r.result or ('ещё нет' if r.side else 'стороны нет')} · {r.reason}")
     return "\n".join(out) or "записей нет"
 

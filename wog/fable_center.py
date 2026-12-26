@@ -3,7 +3,7 @@
 Порядок: пользователь нажал пару в Telegram → рыночный снимок (тики последних 2 минут, свечи M1–M30 и величины, посчитанные только из них; голоса и вероятности WOG
 не передаются) → модель даёт вероятность роста на срок пользователя (1, 2, 3 или 5 мин) и сторону: BUY или SELL, всегда одну из двух
 → код ставит допустимую цену входа и срок сигнала (entry_limits): цена ушла или срок вышел — сделка отклонена без нового запроса
-→ код берёт сторону по тикам, если прогноз против движения последней минуты (tick_side, только OTC), и отмечает слабые сигналы (check) → сообщение и журнал fable_runtime.sqlite3 → исход по живой цене → отчёт (report).
+→ код отмечает слабые сигналы (check) → сообщение и журнал fable_runtime.sqlite3 → исход по живой цене → отчёт (report).
 
 На сигналы WOG не влияет. В этом файле — чистый расчёт без потоков и сети (кроме ask), вся работа со временем и ценой — в c14b.
 """
@@ -30,7 +30,7 @@ CANDLES_N = {1: 60, 5: 24, 15: 16, 30: 12}     # свечей в снимке: M
 TICK_SEC, TICK_STEP = 120, 5                    # путь цены по тикам: последние 2 минуты с шагом 5 с
 MIN_EXAM = 300                                  # меньше сделок — вывода нет
 SHIFT_ATR, VALID_SEC = (0.1, 0.7), (10, 60)     # пределы, которые код ставит модели: допуск цены (ATR) и срок сигнала (с)
-CFG = {"min_payout": 70, "by_ticks_atr": 0.5}     # меняет c14b
+CFG = {"min_payout": 70}                        # меняет c14b
 
 SYSTEM = """Ты самостоятельно анализируешь рынок для бинарных опционов (Pocket Option). Тебе дают снимок одной пары на текущий момент:
 пользователь входит сейчас и спрашивает, в какую сторону. Чужих сигналов и голосов в снимке нет: вывод делаешь ты сам по котировкам. Срок сделки задан в market.expiry_min.
@@ -304,8 +304,8 @@ def ask(client, payload, model=MODEL, effort="high", max_tokens=2000):
 
 # ----------------------------- ПРОВЕРКА СИГНАЛА -----------------------------------------------------
 REJECT_RU = {"PRICE_OUT": "цена вышла за допустимый диапазон", "EXPIRED": "срок действия сигнала вышел"}
-BLOCK_RU = {"NO_LIVE": "нет живой цены", **REJECT_RU, "BY_TICKS": "сторона взята по тикам, прогноз Fable был обратным",
-            "LOW_PAYOUT": "низкая выплата", "NO_EDGE": "вероятность не выше безубытка"}
+BLOCK_RU = {"NO_LIVE": "нет живой цены", **REJECT_RU, "LOW_PAYOUT": "низкая выплата", "NO_EDGE": "вероятность не выше безубытка",
+            "BY_TICKS": "сторона по тикам, прогноз Fable был обратным"}     # правило отменено 26.12, метка нужна старым строкам журнала
 
 
 def entry_limits(d, reference_price, atr, t_ref):
@@ -325,27 +325,12 @@ def rejected(side, lim, px, now):
     return None
 
 
-def tick_move(payload):
-    """Сдвиг цены за последние 60 с до запроса, в ATR(M1). None — тиков нет."""
-    return ((payload.get("ticks") or {}).get("move") or {}).get("s60")
-
-
-def tick_side(side, payload):
-    """26.12: сторона сделки. За минуту до запроса цена ушла против прогноза на CFG["by_ticks_atr"] ATR или больше — берётся сторона
-    тиков, иначе сторона модели. Только OTC: на реальных парах правило не проверялось. Порог None — правило выключено."""
-    lim, mv = CFG["by_ticks_atr"], tick_move(payload)
-    if not lim or not payload["market"]["otc"] or mv is None or abs(mv) < lim:
-        return side
-    return "BUY" if mv > 0 else "SELL"
-
-
 def check(d, pair, payout_pct):
-    """Замечания к сигналу (пусто — сигнал с перевесом). Вероятность модели относится к её стороне (action), не к стороне по тикам."""
-    flip = d["side"] != d["action"]
-    out = ["BY_TICKS"] if flip else []
+    """Замечания к сигналу (пусто — сигнал с перевесом)."""
+    out = []
     if payout_pct is not None and payout_pct < CFG["min_payout"]:
         out.append("LOW_PAYOUT")
-    if not flip and max(d["p_up"], 1 - d["p_up"]) <= _mk.breakeven(pair, payout_pct):
+    if max(d["p_up"], 1 - d["p_up"]) <= _mk.breakeven(pair, payout_pct):
         out.append("NO_EDGE")
     return out
 
@@ -368,8 +353,7 @@ def result(side, entry, exit_price):
 
 # ----------------------------- ЖУРНАЛ ------------------------------------------------------------
 class FableJournal:
-    """fable_runtime.sqlite3: строка — один ответ модели. action — сторона модели, side — сторона сделки: они расходятся, когда сторона взята по тикам (BY_TICKS).
-    blocks — замечания проверки (пусто — сигнал с перевесом).
+    """fable_runtime.sqlite3: строка — один ответ модели. blocks — замечания проверки (пусто — сигнал с перевесом).
     price — цена, когда ответ получен; exit_price и result — исход в срок по стороне side.
     final: TRADE; REJECTED — к моменту ответа цена вышла из допуска или срок сигнала истёк (сделки нет, исход пишется для проверки);
     BLOCKED — не было живой цены. reference_price, max_entry_price, min_entry_price, valid_until — условия входа. У первых ответов 24.12 бывает NO_TRADE («не входить»)."""
@@ -458,12 +442,7 @@ def report(df, errors=None):
         t = _wr(tr.result)
         verdict = f"до вывода нужно {MIN_EXAM}" if t[2] < MIN_EXAM else "✅ выше безубытка" if t[1] > be else "❌ преимущества нет"
         L.append(f"• все сигналы: {_txt(t)} — {verdict}")
-        own = tr[tr.side == tr.action]
-        L.append(f"• с перевесом: {_txt(_wr(own[own.blocks.isna()].result))}; слабые: {_txt(_wr(own[own.blocks.notna()].result))}")
-        tk = tr[tr.side != tr.action].result
-        if len(tk):
-            w, l = int((tk == "WIN").sum()), int((tk == "LOSE").sum())
-            L.append(f"• по тикам, против прогноза Fable: плюс {w}, минус {l}, ничьи {int((tk == 'DRAW').sum())}; по стороне Fable было бы: плюс {l}, минус {w}")
+        L.append(f"• с перевесом: {_txt(_wr(tr[tr.blocks.isna()].result))}; слабые: {_txt(_wr(tr[tr.blocks.notna()].result))}")
         rj = g[g.final == "REJECTED"]
         if len(rj):
             why = ", ".join(f"{REJECT_RU[k]} {v}" for k, v in rj.blocks.str.split(",").str[0].value_counts().items())
@@ -471,7 +450,7 @@ def report(df, errors=None):
         no = g[g.action == "NO_TRADE"]
         if len(no):
             L.append(f"• «не входить», если бы вошли по p_up: {_txt(_wr(no.result))}" + " (отказ верен, если это не выше безубытка)")
-        g = g[(g.final != "REJECTED") & (g.side.eq(g.action) | g.action.eq("NO_TRADE"))]     # вероятность модели — только для её стороны
+        g = g[g.final != "REJECTED"]
         q = pd.DataFrame({"p": g.p_up, "s": g.side, "r": g.result})
         q = q[q.r.isin(["WIN", "LOSE"])]
         q["p"] = q.p.where(q.s == "BUY", 1 - q.p).astype(float)
