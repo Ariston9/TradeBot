@@ -281,7 +281,7 @@ def _fable_trades(final=("TRADE",)):
     df = FABLE_J.frame()
     df = df[df["final"].isin(final) & df["side"].isin(["BUY", "SELL"])].copy()
     df["timestamp_utc"], df["direction"], df["_o"] = df["ts"], df["side"], df["result"].fillna("").astype(str)
-    df["setup"] = np.where(df["blocks"].isna(), "С перевесом", "Слабый сигнал")
+    df["setup"] = np.where(df["blocks"].isna(), "С перевесом", "Fable")
     return df
 
 
