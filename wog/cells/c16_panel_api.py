@@ -223,6 +223,11 @@ def _panel_reasons(raw):
 
 
 # ---------------------------- Fable (24.12) ---------------------------
+def _fable_warn(blocks):
+    """Замечания к сигналу Fable для панели. «Вероятность не выше безубытка» здесь не пишется (26.12, просьба Жени): она есть в журнале и отчёте."""
+    return [_fb.BLOCK_RU[b] for b in (blocks or "").split(",") if b and b != "NO_EDGE"]
+
+
 _FB_JOBS = {}                                                  # пара → последний запрос к Fable из панели
 
 
@@ -249,7 +254,7 @@ def _panel_fable(pair, admin):
             buy = r["side"] == "BUY"
             out["job"].update({k: r[k] for k in ("side", "final", "price", "reference_price", "valid_until", "reason", "price_ts")},
                               limit_price=r["max_entry_price"] if buy else r["min_entry_price"], p=max(r["p_up"], 1 - r["p_up"]) * 100,
-                              breakeven=_fb._mk.breakeven(pair, r["payout"]) * 100, warn=[_fb.BLOCK_RU[b] for b in (r["blocks"] or "").split(",") if b])
+                              breakeven=_fb._mk.breakeven(pair, r["payout"]) * 100, warn=_fable_warn(r["blocks"]))
     return out
 
 
@@ -276,7 +281,7 @@ def _fable_trades(final=("TRADE",)):
     df = FABLE_J.frame()
     df = df[df["final"].isin(final) & df["side"].isin(["BUY", "SELL"])].copy()
     df["timestamp_utc"], df["direction"], df["_o"] = df["ts"], df["side"], df["result"].fillna("").astype(str)
-    df["setup"] = np.where(df["blocks"].isna(), "С перевесом", "Слабый сигнал")
+    df["setup"] = ""                                               # у Fable сетапов нет
     return df
 
 
@@ -285,11 +290,10 @@ def _fable_feed(n):
     for r in _fable_trades(("TRADE", "REJECTED")).tail(n).iloc[::-1].itertuples():
         due = pd.Timestamp(r.price_ts) + pd.Timedelta(minutes=int(r.expiry))
         no = r.final == "REJECTED"
-        why = [_fb.BLOCK_RU[b] for b in (r.blocks or "").split(",") if b]
         rows.append({"id": r.id, "time": r.bar_close, "pair": r.pair, "dir": r.side, "expiry": r.expiry, "prob": None, "setup": "Отклонён" if no else r.setup,
                      "entry": r.price, "entry_time": r.price_ts, "exit": r.exit_price, "exit_time": due if pd.notna(r.exit_price) else None,
                      "result": "REJECTED" if no else r.result if pd.notna(r.result) else "PENDING" if now < due + pd.Timedelta(minutes=1) else "",
-                     "reasons_ru": [f"Оценка модели: {'рост' if r.side == 'BUY' else 'падение'} {max(r.p_up, 1 - r.p_up) * 100:.0f}%", *why, r.reason]})
+                     "reasons_ru": [f"Оценка модели: {'рост' if r.side == 'BUY' else 'падение'} {max(r.p_up, 1 - r.p_up) * 100:.0f}%", *_fable_warn(r.blocks), r.reason]})
     return rows
 
 
@@ -364,7 +368,7 @@ async def _h_stats(request):
     return _ok({"days": days, "breakeven": round(BREAKEVEN["REAL"] * 100, 1),
                 "breakeven_otc": round(BREAKEVEN["OTC"] * 100, 1),
                 "total": (_stats_rows(df, "_all") or [None])[0],
-                "markets": _stats_rows(df, "market"), "setups": _stats_rows(df, "setup"),
+                "markets": _stats_rows(df, "market"), "setups": [] if fable else _stats_rows(df, "setup"),
                 "pairs": _stats_rows(df, "pair")[:20]})
 
 

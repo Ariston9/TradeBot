@@ -369,7 +369,7 @@ function showFable(pair, j) {
   const res = { WIN: "✅ Плюс", LOSE: "❌ Минус", DRAW: "➖ Ничья", NO_LIVE: "Итога нет: живая цена пропала" }[j.result];
   const L = [res && (j.exit != null ? `${res}: ${fmtPrice(j.price)} → ${fmtP(j.exit, j.price)}` : res), j.note,
              no && `Цена анализа ${fmtPrice(j.reference_price)}, прогноз был: ${buy ? "вверх" : "вниз"}`,
-             j.warn.length && (no ? "Почему: " : "⚠️ Слабый сигнал: ") + j.warn.join(", "), j.reason];
+             j.warn.length && (no ? "Почему: " : "⚠️ ") + j.warn.join(", "), j.reason];
   $("sig-reasons").innerHTML = L.filter(Boolean).map(x => `<li>${esc(x)}</li>`).join("");
   if (j.final === "TRADE" && pair === chartPair) markEntry({ dir: j.side, entry_live: j.price });
 }
@@ -641,7 +641,7 @@ async function loadFeed() {
       return `<div class="feed-item${open.has(k) ? " open" : ""}" data-k="${k}">
         <div class="feed-row"><div class="muted">${hhmm(r.time)}</div>
           <div><span class="${r.dir === "BUY" ? "b" : "s"}">${r.dir === "BUY" ? "▲" : "▼"}</span> ${esc(r.pair)}
-            <span class="muted small">· ${esc(r.expiry)} мин · ${esc(r.setup || "")}</span></div>
+            <span class="muted small">· ${esc(r.expiry)} мин${r.setup ? " · " + esc(r.setup) : ""}</span></div>
           <span class="tag ${res}">${esc(resTxt)}</span></div>
         <div class="feed-det">${feedDetail(r)}</div></div>`;
     }).join("") : '<div class="muted small">Сигналов пока нет</div>';
@@ -677,7 +677,7 @@ async function loadStats() {
     if (!d.total) { $("stats").innerHTML = '<div class="muted small">Нет оценённых сигналов за период</div>'; return; }
     $("stats").innerHTML = statRow(d.total, be) +
       `<h3 style="margin-top:12px">Рынки</h3>` + d.markets.map(r => statRow(r, be)).join("") +
-      `<h3 style="margin-top:12px">Сетапы</h3>` + d.setups.map(r => statRow(r, be)).join("") +
+      (d.setups.length ? `<h3 style="margin-top:12px">Сетапы</h3>` + d.setups.map(r => statRow(r, be)).join("") : "") +
       `<h3 style="margin-top:12px">Пары</h3>` + d.pairs.map(r => statRow(r, be)).join("");
   } catch (e) { $("stats").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }
