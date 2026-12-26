@@ -246,10 +246,11 @@ def _panel_fable(pair, admin):
         r = job.get("row") or {}
         out["job"] = {k: job.get(k) for k in ("id", "expiry", "text", "note", "result", "exit")}
         if r:
-            buy = r["side"] == "BUY"
+            buy, flip = r["side"] == "BUY", r["side"] != r["action"]
             out["job"].update({k: r[k] for k in ("side", "final", "price", "reference_price", "valid_until", "reason", "price_ts")},
-                              limit_price=r["max_entry_price"] if buy else r["min_entry_price"], p=max(r["p_up"], 1 - r["p_up"]) * 100,
-                              breakeven=_fb._mk.breakeven(pair, r["payout"]) * 100, warn=[_fb.BLOCK_RU[b] for b in (r["blocks"] or "").split(",") if b])
+                              limit_price=r["max_entry_price"] if buy else r["min_entry_price"], p=None if flip else max(r["p_up"], 1 - r["p_up"]) * 100,
+                              flip=_fable_flip_ru(r, _fb.tick_move(json.loads(r["payload"]))) if flip else None,
+                              breakeven=_fb._mk.breakeven(pair, r["payout"]) * 100, warn=[_fb.BLOCK_RU[b] for b in (r["blocks"] or "").split(",") if b and b != "BY_TICKS"])
     return out
 
 
@@ -276,7 +277,7 @@ def _fable_trades(final=("TRADE",)):
     df = FABLE_J.frame()
     df = df[df["final"].isin(final) & df["side"].isin(["BUY", "SELL"])].copy()
     df["timestamp_utc"], df["direction"], df["_o"] = df["ts"], df["side"], df["result"].fillna("").astype(str)
-    df["setup"] = np.where(df["blocks"].isna(), "С перевесом", "Слабый сигнал")
+    df["setup"] = np.where(df["side"] != df["action"], "По тикам", np.where(df["blocks"].isna(), "С перевесом", "Слабый сигнал"))
     return df
 
 
@@ -289,7 +290,7 @@ def _fable_feed(n):
         rows.append({"id": r.id, "time": r.bar_close, "pair": r.pair, "dir": r.side, "expiry": r.expiry, "prob": None, "setup": "Отклонён" if no else r.setup,
                      "entry": r.price, "entry_time": r.price_ts, "exit": r.exit_price, "exit_time": due if pd.notna(r.exit_price) else None,
                      "result": "REJECTED" if no else r.result if pd.notna(r.result) else "PENDING" if now < due + pd.Timedelta(minutes=1) else "",
-                     "reasons_ru": [f"Оценка модели: {'рост' if r.side == 'BUY' else 'падение'} {max(r.p_up, 1 - r.p_up) * 100:.0f}%", *why, r.reason]})
+                     "reasons_ru": [f"{'Оценка модели' if r.side == r.action else 'Fable считал'}: {'рост' if r.action == 'BUY' else 'падение'} {max(r.p_up, 1 - r.p_up) * 100:.0f}%", *why, r.reason]})
     return rows
 
 

@@ -361,15 +361,15 @@ function showFable(pair, j) {
   $("sig-dir").className = "dir " + (j.final === "TRADE" ? j.side.toLowerCase() : "none");
   $("sig-sub").textContent = `${name} · Fable · ${hhmm(j.price_ts)} · ${j.expiry} мин · для безубытка нужно больше ${j.breakeven.toFixed(1)}%`;
   $("sig-grid").style.display = "grid";
-  $("fb-prob").textContent = `${buy ? "рост" : "падение"} ${+j.p.toFixed(1)}%`;
+  $("fb-prob").textContent = j.flip ? "нет: по тикам" : `${buy ? "рост" : "падение"} ${+j.p.toFixed(1)}%`;
   $("sig-price").textContent = fmtPrice(j.price);
   $("fb-limit-k").textContent = fbLimit = buy ? "Входить не дороже" : "Входить не дешевле"; $("fb-limit").textContent = fmtPrice(j.limit_price);
   fbUntil = j.final === "TRADE" && !j.note ? +new Date(j.valid_until) : 0;
   fbTick();
   const res = { WIN: "✅ Плюс", LOSE: "❌ Минус", DRAW: "➖ Ничья", NO_LIVE: "Итога нет: живая цена пропала" }[j.result];
   const L = [res && (j.exit != null ? `${res}: ${fmtPrice(j.price)} → ${fmtP(j.exit, j.price)}` : res), j.note,
-             no && `Цена анализа ${fmtPrice(j.reference_price)}, прогноз был: ${buy ? "вверх" : "вниз"}`,
-             j.warn.length && (no ? "Почему: " : "⚠️ Слабый сигнал: ") + j.warn.join(", "), j.reason];
+             j.flip, no && `Цена анализа ${fmtPrice(j.reference_price)}, ${j.flip ? "сторона была" : "прогноз был"}: ${buy ? "вверх" : "вниз"}`,
+             j.warn.length && (no ? "Почему: " : "⚠️ Слабый сигнал: ") + j.warn.join(", "), (j.flip ? "Довод Fable за обратную сторону: " : "") + j.reason];
   $("sig-reasons").innerHTML = L.filter(Boolean).map(x => `<li>${esc(x)}</li>`).join("");
   if (j.final === "TRADE" && pair === chartPair) markEntry({ dir: j.side, entry_live: j.price });
 }
