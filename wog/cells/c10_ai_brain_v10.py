@@ -956,7 +956,8 @@ def analyze_pair_every_candle(pair):
         manual = not (_ac is not None and _ac.get())
         if (ALWAYS_DIRECTION and manual and not ctr_sig and direction in ("BUY", "SELL")
                 and tag in ("FORCED", "AI_DIR", "HOUR_EDGE", "CHASE_FLIP") + ARB_RULES + tuple(FLIP_RULES)):                     # 19.12: по запросу — направление всегда
-            res.update(dir=direction, expiry=_c_expiry("FORCED"), setup=tag, advisory=True, reasons=[filt_why] + warns)
+            res.update(dir=direction, expiry=_c_expiry("FORCED"), setup=tag, advisory=True,
+                       reasons=[filt_why] + ([why] if tag == "CHASE_FLIP" else []) + warns)
 
     if LOG_FORCED and direction in ("BUY", "SELL"):
         with _DECISION_LOCK:
