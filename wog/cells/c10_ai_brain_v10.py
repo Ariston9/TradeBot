@@ -378,7 +378,7 @@ def ai_trend_report():
     why = d["reasons"].astype(str) if "reasons" in d.columns else pd.Series("", index=d.index)
     d = d.assign(_t=pd.to_datetime(d["timestamp_utc"], utc=True, errors="coerce"))
     st = d["setup"].astype(str)
-    d = d[((st == "AI_DIR") | ((st == "AI_DIR_OFF") & why.str.contains("AI_DIR_AGAINST_TREND")))
+    d = d[((st == "AI_DIR") | ((st == "AI_DIR_OFF") & why.str.contains("AI_DIR_AGAINST_TREND|ADX_WEAK")))
           & d["pair"].astype(str).str.endswith(" OTC") & d["result"].isin(["WIN", "LOSE"])
           & (d["_t"] >= pd.Timestamp(AI_TREND_SINCE, tz="UTC"))].sort_values("_t", kind="stable")
     ok = pd.Series([_trend_ok(a, b, c) for a, b, c in zip(d["direction"], d["trend_m5"], d["trend_m15"])], index=d.index, dtype=bool)
