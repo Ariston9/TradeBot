@@ -188,11 +188,11 @@ def _read_log_all():
 
 
 def _fresh_px(out):
-    """27.12: цена входа в ответе панели — текущая на момент отправки, а не на начало расчёта (и не из кэша, где ей до 15 с)."""
+    """27.12: entry_live — цена входа сделки, та же, что «Открытие» в ленте; price_now — текущая на момент отправки ответа."""
     if out.get("dir") in ("BUY", "SELL"):
         px, _ = _po_live_price(out["pair"])
         if px is not None:
-            return {**out, "entry_live": px}
+            return {**out, "price_now": px}
     return out
 
 
@@ -208,6 +208,8 @@ async def _h_signal(request):
         keep = ("pair", "dir", "prob", "expiry", "entry_price", "entry_live", "setup", "grade", "agree",
                 "atr_pct", "trend_m1", "trend_m5", "trend_m15", "trend_m30", "bar_close", "age_sec", "reasons")
         out = {k: res.get(k) for k in keep}
+        if res.get("entry_logged") is not None:                   # повторное нажатие на той же свече: в журнале — первая цена
+            out["entry_live"] = res["entry_logged"]
         out["reasons_ru"] = [_reason_ru(r) for r in res.get("reasons", [])]
         out["advisory"] = bool(res.get("advisory"))               # 19.12: направление по запросу, фильтры против входа
         if out["advisory"]:

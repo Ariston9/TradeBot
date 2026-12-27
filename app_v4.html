@@ -394,6 +394,13 @@ function barShift(s) {                                       // по какой 
     ((d > 0) === (s.dir === "BUY") ? "в сторону сигнала." : "против сигнала."));
 }
 
+function priceNow(s) {                                       // «Цена входа» — та же, что в ленте; здесь — насколько цена ушла к выдаче сигнала
+  if (s.price_now == null || s.entry_live == null) return "";
+  const d = s.price_now - s.entry_live, n = Math.abs(d).toFixed(pxDigits(s.entry_live));
+  return `<br>При выдаче сигнала цена ${fmtPrice(s.price_now)}` +
+    (!+n ? ", как цена входа." : `, на ${n} ${(d > 0) === (s.dir === "BUY") ? "хуже" : "лучше"} цены входа.`);
+}
+
 function showWog(pair) {
   const x = wogSig(pair);
   if (!x) return;
@@ -403,7 +410,7 @@ function showWog(pair) {
   const text = `${pair} · обновлено ${hhmm(s.updated)}` +
     (has && s.grade ? ` · качество ${s.grade}` + (s.prob != null ? ` (рейтинг ${Math.round(s.prob)}/100)` : "") : "") +
     (has && Date.now() - x.t > 60e3 ? " · прошлый сигнал, для входа нажмите кнопку заново" : "");
-  $("sig-sub").innerHTML = esc(text) + (has ? barShift(s) : "");
+  $("sig-sub").innerHTML = esc(text) + (has ? barShift(s) + priceNow(s) : "");
   $("sig-grid").style.display = has ? "grid" : "none";
   if (has) {
     $("sig-exp").textContent = (s.expiry ?? "–") + " мин";
