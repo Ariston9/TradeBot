@@ -187,20 +187,11 @@ def _read_log_all():
     return d.drop_duplicates(subset=k, keep="last").reset_index(drop=True) if k else d
 
 
-def _fresh_px(out):
-    """27.12: entry_live — цена входа сделки, та же, что «Открытие» в ленте; price_now — текущая на момент отправки ответа."""
-    if out.get("dir") in ("BUY", "SELL"):
-        px, _ = _po_live_price(out["pair"])
-        if px is not None:
-            return {**out, "price_now": px}
-    return out
-
-
 async def _h_signal(request):
     pair, t0 = _pair_arg(request), time.time()
     hit = _PANEL_CACHE.get(pair)
     if hit and time.time() - hit[0] < PANEL_SIGNAL_CACHE_SEC:
-        return _ok(_fresh_px(hit[1]))
+        return _ok(hit[1])
     res, err = await analyze_pair_for_user(0, pair)
     if err or not res:
         out = {"pair": pair, "error": err or "Нет данных"}
@@ -208,7 +199,7 @@ async def _h_signal(request):
         keep = ("pair", "dir", "prob", "expiry", "entry_price", "entry_live", "setup", "grade", "agree",
                 "atr_pct", "trend_m1", "trend_m5", "trend_m15", "trend_m30", "bar_close", "age_sec", "reasons")
         out = {k: res.get(k) for k in keep}
-        if res.get("entry_logged") is not None:                   # повторное нажатие на той же свече: в журнале — первая цена
+        if res.get("entry_logged") is not None:                   # 27.12: цена входа — та же, что «Открытие» в ленте (сделка одна на свечу)
             out["entry_live"] = res["entry_logged"]
         out["reasons_ru"] = [_reason_ru(r) for r in res.get("reasons", [])]
         out["advisory"] = bool(res.get("advisory"))               # 19.12: направление по запросу, фильтры против входа
@@ -225,7 +216,7 @@ async def _h_signal(request):
     out["updated"] = datetime.now(timezone.utc)
     _PANEL_CACHE[pair] = (time.time(), out)
     print(f"⏱ сигнал {pair}: ответ панели готов за {time.time() - t0:.1f} с")
-    return _ok(_fresh_px(out))
+    return _ok(out)
 
 
 def _panel_reasons(raw):
