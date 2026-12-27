@@ -243,6 +243,7 @@ def _trend_ok(direction, t5, t15):
 
 
 _OVERLAY_EXAM, _OVERLAY_LOCK = {}, threading.Lock()
+_LOGGED_PX = {}         # 27.12: пара → (свеча, направление, цена входа), с которыми сделка записана в журнал
 REASON_TRANSLATE_RU["SHADOW_MODE"] = "Надстройка в тени: экзамен ещё не сдан — в бою FORCED"
 
 # 19.12: «направление всегда». На запрос пользователя (нажатие пары / «Получить сигнал», панель) бот всегда выдаёт
@@ -960,6 +961,9 @@ def analyze_pair_every_candle(pair):
                         reasons=json.dumps([t_why] + ([r] if t_ok else []) + warns, ensure_ascii=False)), ts=ts)
                     _track(pair, t_dir, s_exp, r + "_OFF", ts, live_px, live_ts)
                 _LAST_FORCED[pair] = res["bar_close"]
+                _LOGGED_PX[pair] = (res["bar_close"], direction, live_px)
+        if _LOGGED_PX.get(pair, (None,) * 3)[:2] == (res["bar_close"], direction):
+            res["entry_logged"] = _LOGGED_PX[pair][2]                 # 27.12: сделка в журнале одна на свечу — панель показывает её цену
 
     if ctr_sig:                                                    # 17.12: сигнал центра — вместо C/FORCED на этой свече
         d_, e_ = ctr_sig["decision"], int(ctr_sig["expiry"])
