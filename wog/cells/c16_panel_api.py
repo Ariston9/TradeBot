@@ -187,11 +187,20 @@ def _read_log_all():
     return d.drop_duplicates(subset=k, keep="last").reset_index(drop=True) if k else d
 
 
+def _fresh_px(out):
+    """27.12: цена входа в ответе панели — текущая на момент отправки, а не на начало расчёта (и не из кэша, где ей до 15 с)."""
+    if out.get("dir") in ("BUY", "SELL"):
+        px, _ = _po_live_price(out["pair"])
+        if px is not None:
+            return {**out, "entry_live": px}
+    return out
+
+
 async def _h_signal(request):
-    pair = _pair_arg(request)
+    pair, t0 = _pair_arg(request), time.time()
     hit = _PANEL_CACHE.get(pair)
     if hit and time.time() - hit[0] < PANEL_SIGNAL_CACHE_SEC:
-        return _ok(hit[1])
+        return _ok(_fresh_px(hit[1]))
     res, err = await analyze_pair_for_user(0, pair)
     if err or not res:
         out = {"pair": pair, "error": err or "Нет данных"}
@@ -213,7 +222,8 @@ async def _h_signal(request):
                 print(f"⚠️ показатели сигнала [{pair}]:", type(e).__name__, e)
     out["updated"] = datetime.now(timezone.utc)
     _PANEL_CACHE[pair] = (time.time(), out)
-    return _ok(out)
+    print(f"⏱ сигнал {pair}: ответ панели готов за {time.time() - t0:.1f} с")
+    return _ok(_fresh_px(out))
 
 
 def _panel_reasons(raw):
