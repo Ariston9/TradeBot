@@ -20,6 +20,9 @@ FABLE_DAILY_USD = 3.0              # лимит расхода в сутки (UT
 FABLE_EFFORT = "high"              # глубина размышления: low / medium / high (меньше — быстрее и дешевле)
 FABLE_TIMEOUT_SEC = 25
 FABLE_BARS = 2400                  # свечей M1 для снимка: 40 ч, чтобы хватило на тренд M30
+FABLE_HIST_BARS = 100000           # 27.12: свечей M1 из архива для дальних уровней и статистики похожих ситуаций
+FABLE_PEERS = 4                    # 27.12: реальные пары — до стольких других пар на каждую валюту
+FABLE_PEERS_SEC = 4                # и сколько секунд их ждать
 FABLE_VOTES = os.path.join(os.path.dirname(LOG_FILE), "fable_runtime.sqlite3")     # старый fable_votes.sqlite3 (4 ответа) не трогается
 
 import wog.fable_center as _fb
@@ -80,6 +83,50 @@ def _fable_m1(pair):
                 return (df, bar_close) if t.iloc[-1] - t.iloc[-60] <= pd.Timedelta(minutes=64) else (None, None)
         time.sleep(1.5)
     return None, None
+
+
+def _fable_peers_start(pair):
+    """Реальная пара: в фоне собирает закрытые свечи M1 других пар с теми же валютами. → (потоки, {пара: свечи})."""
+    got, th = {}, []
+    if _is_otc(pair):
+        return th, got
+    pairs = [p for p in _fable_all() if not _is_otc(p) and p != pair]
+    pairs.sort(key=lambda p: PAIR_MAP[p][0] not in PO.store)         # сначала пары с открытым потоком: их свечи уже есть
+    take = list(dict.fromkeys(p for cur in pair.split("/") for p in [q for q in pairs if cur in q.split("/")][:FABLE_PEERS]))
+
+    def one(p):
+        try:
+            asset = PAIR_MAP[p][0]
+            if asset in PO.bad:                                     # цены потока и history расходятся
+                return
+            st = PO.store.get(asset)
+            if not st or time.time() - st[0] > 10:
+                st = PO._snapshot(asset, archive=False)
+            df = _po_frame(st[1])
+            if df is not None:
+                got[p] = df.tail(300).tz_localize("UTC")
+        except Exception as e:
+            _FB_CNT["extra_err"] = f"{p}: {type(e).__name__}: {e}"[:200]
+    for p in take:
+        th.append(threading.Thread(target=one, args=(p,), daemon=True, name="fable-peer"))
+        th[-1].start()
+    return th, got
+
+
+def _fable_extra(pair, m1, bar_close, expiry, peers):
+    """Дальние уровни, похожие ситуации и движение валют. Не успело или не посчиталось — null, запрос идёт без них."""
+    t0 = time.time()
+    hist, _err = _fetch_hist(pair, "1min", FABLE_HIST_BARS)
+    for t in peers[0]:
+        t.join(max(0.0, FABLE_PEERS_SEC - (time.time() - t0)))
+    atr = float(_fb._atr(_fb._stitch(m1)).iloc[-1])
+    if hist is None or not atr > 0:
+        hist = m1
+    out, err = _fb.extra_block(pair, hist, atr if atr > 0 else 1e-9, expiry, dict(peers[1]), bar_close)
+    if err:
+        _FB_CNT["extra_err"] = f"{pair}: {'; '.join(err)}"[:200]
+    print(f"🧠 {pair}: доп. данные за {time.time() - t0:.1f} с, есть: {', '.join(k for k, v in out.items() if v) or 'ничего'}" + (f" | {err}" if err else ""))
+    return out
 
 
 def _fable_hold(pair, until):
@@ -143,8 +190,10 @@ def _fable_cycle(pair, expiry, say, free=lambda: None):
     client = _fable_client()
     if client is None:
         return no(_FB_CLIENT["err"])
+    peers = _fable_peers_start(pair)                                # свечи других пар с теми же валютами: собираются, пока готовятся свои
     m1, bar_close = _fable_m1(pair)
-    px_ask, _ = _po_live_price(pair)
+    extra = _fable_extra(pair, m1, bar_close, expiry, peers) if m1 is not None else {}
+    px_ask, _ = _po_live_price(pair)                                # цена анализа — после всей подготовки
     if m1 is None or px_ask is None:
         full = PAIR_MAP[pair][0] not in PO.store and len(PO.store) >= PO_MAX_STREAMS
         return no(f"Заняты все {PO_MAX_STREAMS} потоков цен, попробуйте через 2–3 минуты" if full else
@@ -154,6 +203,7 @@ def _fable_cycle(pair, expiry, say, free=lambda: None):
     t_ask = time.time()
     payload, atr = _fb.build_payload(pair, m1, px_ask, t_ask - bar_close.timestamp(), pay, expiry, live,
                                     list(_PO_TICK_LAST.get(PAIR_MAP[pair][0], ())), t_ask * 1000)
+    payload.update(extra)
     _FB_CNT["asked"] += 1
     d, u, lat = _fb.ask(client, payload, model=FABLE_MODEL, effort=FABLE_EFFORT)
 
@@ -310,6 +360,8 @@ def fable_status():
              f"Расход сегодня: ${FABLE_J.spent_today():.2f} из ${FABLE_DAILY_USD:.2f}"]
     if _FB_CLIENT["err"] or c["last_err"]:
         lines.append("Последняя ошибка: " + (_FB_CLIENT["err"] or c["last_err"]))
+    if c.get("extra_err"):
+        lines.append("Доп. данные, последняя ошибка (запрос идёт без них): " + c["extra_err"])
     return "\n".join(lines)
 
 
