@@ -1,7 +1,7 @@
 """FABLE RUNTIME (24.12): Claude Fable 5.2 сам анализирует рынок по котировкам. Запуск — ячейка wog/cells/c14b_fable_shadow.py.
 
-Порядок: пользователь нажал пару в Telegram → рыночный снимок (тики последних 2 минут, свечи M1–M30 и величины, посчитанные только из них; голоса и вероятности WOG
-не передаются) → модель даёт вероятность роста на срок пользователя (1, 2, 3 или 5 мин) и сторону: BUY или SELL, всегда одну из двух
+Порядок: пользователь нажал пару в Telegram → рыночный снимок (тики последних 2 минут, свечи M1–M30 и величины, посчитанные из них; с 27.12 — ещё
+статистика похожих ситуаций из архива и движение валют по другим парам; голоса и вероятности WOG не передаются) → модель даёт вероятность роста на срок пользователя (1, 2, 3 или 5 мин) и сторону: BUY или SELL, всегда одну из двух
 → код ставит допустимую цену входа и срок сигнала (entry_limits): цена ушла или срок вышел — сделка отклонена без нового запроса
 → код отмечает слабые сигналы (check) → сообщение и журнал fable_runtime.sqlite3 → исход по живой цене → отчёт (report).
 
@@ -53,6 +53,13 @@ SYSTEM = """Ты самостоятельно анализируешь рыно�
 - swings: расстояние до последнего свинг-максимума (to_high) и свинг-минимума (to_low) каждого ТФ; меньше 0 — уже пробит; null — нет в окне.
 - stats: доля растущих свечей за 30 и 60 мин; revert — как часто после свечи с телом больше 1 ATR цена через 2 мин была против неё, и число случаев.
 - candles: свечи M1, M5, M15, M30, старая → новая, [open, high, low, close] от закрытия последней свечи M1. Только закрытые.
+- similar: что было дальше в похожих ситуациях этой же пары по архиву: такое же движение за 3 минуты и такое же место в диапазоне часа.
+  n — случаев, up_share — доля роста через expiry_min минут, err — погрешность этой доли (одно стандартное отклонение), base_up — доля
+  роста во всех ситуациях. up_share выше 0.5 — довод за BUY, ниже 0.5 — довод за SELL, даже если отличие небольшое: учитывай его при выборе
+  стороны вместе с остальными данными, а когда они равны или противоречат друг другу, выбирай сторону up_share. Чем больше отличие против err,
+  тем сильнее довод; p_up из-за малого отличия не завышай. null — случаев мало.
+- currency: только реальный рынок — сдвиг каждой валюты пары по ДРУГИМ парам с ней, среднее в ATR этих пар: больше 0 — валюта дорожает.
+  m5, m15, m60 — за 5, 15 и 60 минут, pairs — по скольким парам. Рост пары — это рост первой валюты к второй. null — OTC или нет данных.
 
 Что ответить:
 1. p_up — вероятность от 0 до 1, что через expiry_min минут цена будет ВЫШЕ текущей. Вероятность падения — это 1 − p_up.
@@ -87,7 +94,7 @@ SCHEMA = {
 
 def version(effort, model=MODEL):
     """Метка условий теста: модель, инструкция, снимок и проверки. Изменилось что-то — счёт в отчёте начинается заново."""
-    s = json.dumps([model, effort, SYSTEM, SCHEMA, CANDLES_N, TICK_SEC, TICK_STEP, SHIFT_ATR, VALID_SEC, CFG], ensure_ascii=False, sort_keys=True)
+    s = json.dumps([model, effort, SYSTEM, SCHEMA, CANDLES_N, TICK_SEC, TICK_STEP, SHIFT_ATR, VALID_SEC, CFG, SIM_MOVE, SIM_POS, SIM_MIN_N], ensure_ascii=False, sort_keys=True)
     return hashlib.md5(s.encode()).hexdigest()[:6]
 
 
@@ -251,6 +258,97 @@ def build_payload(pair, m1, live_px, delay_sec, payout_pct, expiry_min, live=Non
                      "level_shift_atr": round((base - ref) / atr, 2) if has else None, "delay_sec": round(float(delay_sec), 1)},
             "ticks": tick_block(ticks, now_ms, float(live_px), atr) if now_ms else None,
             **_context(m1, atr), "candles": _candles(m1, ref, atr)}, atr
+
+
+# ----------------------------- ДАННЫЕ ИЗ АРХИВА WOG (27.12) ---------------------------------------
+# Только факты о цене. Голоса методов, решение и вероятность центра не передаются.
+SIM_MOVE, SIM_POS = (-2.0, -0.7, 0.7, 2.0), (1 / 3, 2 / 3)     # границы групп «похожих ситуаций»: движение за 3 мин (ATR) и место в часе
+SIM_MIN_N = 200                                 # случаев меньше — статистика не передаётся
+JUMP_CUT = 6.0                                  # разрыв архива: скачок больше 6 ATR·√минут — старые цены на другом уровне, не берём
+
+
+def archive_frame(df):
+    """Архив + поток M1 → сшитые свечи с индексом UTC, без части до несопоставимого скачка уровня."""
+    d = _stitch(df)
+    d = d[~d.index.duplicated(keep="last")].sort_index()
+    gap = d.index.to_series().diff().dt.total_seconds().to_numpy() / 60
+    rng = (d["high"] - d["low"]).rolling(30, min_periods=5).mean().shift().to_numpy()
+    jump = (d["open"] - d["close"].shift()).abs().to_numpy()
+    with np.errstate(invalid="ignore", divide="ignore"):
+        bad = np.flatnonzero((gap > 1) & (rng > 0) & (jump / (rng * np.sqrt(gap)) > JUMP_CUT))
+    return d.iloc[bad[-1]:] if len(bad) else d
+
+
+def similar(d, expiry_min, otc):
+    """Доля роста через expiry_min минут после таких же минут в прошлом этой пары. Исход каждой взятой минуты уже известен к концу d."""
+    c, t = d["close"].to_numpy(), d.index.values.astype("datetime64[m]").astype("int64")
+    a = _atr(d).to_numpy()
+    hi, lo = d["high"].rolling(60).max().to_numpy(), d["low"].rolling(60).min().to_numpy()
+    n, k = len(c), int(expiry_min)
+    if n < 200:
+        return None
+    ok = np.zeros(n, bool)
+    ok[60:] = (t[60:] - t[:-60] <= 64) & (a[60:] > 0) & (hi[60:] > lo[60:])
+    ok[3:] &= t[3:] - t[:-3] == 3
+    mv, pos = np.zeros(n), np.zeros(n)
+    mv[3:] = c[3:] - c[:-3]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        g = np.digitize(mv / a, SIM_MOVE) * 3 + np.digitize((c - lo) / (hi - lo), SIM_POS)
+    if not ok[-1]:
+        return None
+    fut = np.zeros(n)
+    fut[:-k] = np.where(t[k:] - t[:-k] == k, c[k:] - c[:-k], 0.0)     # у последних k минут исхода ещё нет: 0 — не берутся
+    use = ok & (fut != 0)
+    if not otc:                                                      # 21–23 UTC: перенос позиций, цены архива искажены спредом
+        hour = d.index.hour.to_numpy()
+        use &= (hour < 21) | (hour == 23)
+    s = use & (g == g[-1])
+    if s.sum() < SIM_MIN_N:
+        return None
+    p = float((fut[s] > 0).mean())
+    return {"n": int(s.sum()), "up_share": round(p, 3), "err": round(float(np.sqrt(p * (1 - p) / s.sum())), 3), "base_up": round(float((fut[use] > 0).mean()), 3)}
+
+
+def currency(pair, others, bar_close):
+    """Сдвиг валют реальной пары по другим парам. others — {пара: закрытые свечи M1, индекс UTC}; bar_close — закрытие сигнальной свечи.
+    Пара, отставшая больше чем на 2 мин или с пропуском минут, не берётся."""
+    last, out = pd.Timestamp(bar_close) - pd.Timedelta(minutes=1), {}
+    for cur in pair.split("/"):
+        mv = {5: [], 15: [], 60: []}
+        for q, d in others.items():
+            legs = q.split("/")
+            if q == pair or cur not in legs or d is None:
+                continue
+            d = d[d.index <= last]
+            if len(d) < 61 or last - d.index[-1] > pd.Timedelta(minutes=2) or last - d.index[-61] > pd.Timedelta(minutes=66):
+                continue
+            a = float(_atr(d).iloc[-1])
+            if not a > 0:
+                continue
+            for k in mv:
+                mv[k].append((1 if legs[0] == cur else -1) * float(d["close"].iloc[-1] - d["close"].iloc[-1 - k]) / a)
+        if mv[5]:
+            out[cur] = {"pairs": len(mv[5]), **{f"m{k}": round(float(np.mean(v)), 2) for k, v in mv.items()}}
+    return out or None
+
+
+def extra_block(pair, hist, expiry_min, others, bar_close):
+    """similar и currency для снимка. Не посчиталось — null: запрос из-за этого не отменяется. → (dict, [ошибки])."""
+    out, err, otc = {"similar": None, "currency": None}, [], pair.endswith(" OTC")
+    try:
+        d = archive_frame(hist)
+        d = d[d.index < pd.Timestamp(bar_close)]
+        if len(d) and d.index[-1] + pd.Timedelta(minutes=1) == pd.Timestamp(bar_close):      # архив кончается той же свечой, что снимок
+            out["similar"] = similar(d, expiry_min, otc)
+        else:
+            err.append("архив не дошёл до сигнальной свечи")
+    except Exception as e:
+        err.append(f"архив: {type(e).__name__}: {e}")
+    try:
+        out["currency"] = None if otc else currency(pair, others or {}, bar_close)
+    except Exception as e:
+        err.append(f"валюты: {type(e).__name__}: {e}")
+    return out, err
 
 
 # ----------------------------- ВЫЗОВ МОДЕЛИ ------------------------------------------------------
