@@ -888,6 +888,14 @@ def analyze_pair_every_candle(pair):
                 and tag in ("FORCED", "AI_DIR", "HOUR_EDGE") + ARB_RULES):                     # 19.12: по запросу — направление всегда
             res.update(dir=direction, expiry=_c_expiry("FORCED"), setup=tag, advisory=True, reasons=[filt_why] + warns)
 
+    # 27.12: цена входа — на момент готового сигнала. Выше она взята до расчёта (~1,2 с), и за это время цена успевала уйти.
+    # Направление и фильтры уже решены и не меняются; журнал и живой итог считаются от той же цены, что показана в сигнале.
+    now_px, now_ts = _lp(pair)
+    if now_px is not None:
+        live_px, live_ts, res["entry_live"] = now_px, now_ts, now_px
+        if drift is not None:
+            drift = _entry_drift_atr(res, direction, live_px)
+
     if LOG_FORCED and direction in ("BUY", "SELL"):
         with _DECISION_LOCK:
             if _LAST_FORCED.get(pair) != res["bar_close"]:
