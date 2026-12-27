@@ -1,7 +1,7 @@
 # ======================================================================
 # FABLE RUNTIME (24.12): сигнал Claude Fable 5.2 по кнопке в Telegram. Расчёт — wog/fable_center.py.
 # Под списком пар — раздел «🧠 FABLE»: частые пары (FABLE_PAIRS), «📋 Все пары» — весь список WOG, и срок сделки 1, 2, 3 или 5 мин. Нажатие на пару = один платный запрос:
-# снимок рынка → ответ модели (покупать / продавать) → предел цены входа и срок сигнала, пометка слабых сигналов кодом → сообщение → исход по живой цене в журнал
+# снимок рынка → ответ модели (покупать / продавать / не входить) → предел цены входа и срок сигнала, пометка слабых сигналов кодом → сообщение → исход по живой цене в журнал
 # fable_runtime.sqlite3. Сама модель ничего не запускает: без нажатия запросов нет. На сигналы WOG и автосканер не влияет.
 #
 # Ключ: Colab → слева «🔑 Секреты» → ANTHROPIC_API_KEY (доступ для ноутбука — включить).
@@ -103,7 +103,9 @@ def _fable_title(pair, expiry):
 
 
 def _fable_text(row):
-    """Сообщение по ответу модели: всегда сторона; слабый сигнал — с пометкой."""
+    """Сообщение по ответу модели: сторона (слабый сигнал — с пометкой) или «не входить»."""
+    if row["final"] == "NO_TRADE":
+        return f"{_fable_title(row['pair'], row['expiry'])}\n\n⚪ НЕ ВХОДИТЬ\n📊 Оценка модели: рост {round(row['p_up'] * 100, 1):g}%\n💬 {row['reason']}"
     p = max(row["p_up"], 1 - row["p_up"]) * 100
     be = _fb._mk.breakeven(row["pair"], row["payout"]) * 100
     buy = row["side"] == "BUY"
@@ -162,9 +164,10 @@ def _fable_cycle(pair, expiry, say, free=lambda: None):
     delay = now - t_ask
     shown = lambda v: float(_fmt_px(v))                             # сверяем цены такими, какими их видит человек
     lim = {k: v if k == "valid_until" else shown(v) for k, v in _fb.entry_limits(d, px_ask, atr, t_ask).items()}
-    bad = "NO_LIVE" if px is None else _fb.rejected(d["side"], lim, shown(px), now)       # модель повторно не спрашиваем
-    blocks = ([bad] if bad else []) + _fb.check(d, pair, pay)
-    final = "BLOCKED" if px is None else "REJECTED" if bad else "TRADE"
+    skip = d["action"] == "NO_TRADE"
+    bad = "NO_LIVE" if px is None else None if skip else _fb.rejected(d["side"], lim, shown(px), now)       # модель повторно не спрашиваем
+    blocks = ([bad] if bad else []) + ([] if skip else _fb.check(d, pair, pay))
+    final = "BLOCKED" if px is None else "REJECTED" if bad else "NO_TRADE" if skip else "TRADE"
     iso = pd.Timestamp(now, unit="s", tz="UTC").isoformat()
     row = {"ts": iso, "pair": pair, "otc": int(pair.endswith(" OTC")), "bar_close": bar_close.isoformat(), "expiry": expiry, "model": FABLE_MODEL,
            "version": _fb.version(FABLE_EFFORT, FABLE_MODEL), "p_up": d["p_up"], "action": d["action"], "side": d["side"], "reason": d["reason"], **lim,
@@ -180,6 +183,8 @@ def _fable_cycle(pair, expiry, say, free=lambda: None):
           + (f" ⚠️ {', '.join(_fb.BLOCK_RU[b] for b in blocks)}" if blocks else "") + f" · от нажатия {now - t0:.0f} с")
     free()
 
+    if d["side"] is None:                                           # «не входить» при ровно 50%: проверять нечего
+        return
     end = now + expiry * 60
     _fable_hold(pair, end)
     note = ""

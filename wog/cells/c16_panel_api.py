@@ -290,13 +290,13 @@ def _fable_trades(final=("TRADE",)):
 
 def _fable_feed(n):
     now, rows = pd.Timestamp.now("UTC"), []
-    for r in _fable_trades(("TRADE", "REJECTED")).tail(n).iloc[::-1].itertuples():
+    for r in _fable_trades(("TRADE", "REJECTED", "NO_TRADE")).tail(n).iloc[::-1].itertuples():
         due = pd.Timestamp(r.price_ts) + pd.Timedelta(minutes=int(r.expiry))
-        no = r.final == "REJECTED"
+        no = r.final != "TRADE"
         why = [_fb.BLOCK_RU[b] for b in (r.blocks or "").split(",") if b]
-        rows.append({"id": r.id, "time": r.bar_close, "pair": r.pair, "dir": r.side, "expiry": r.expiry, "prob": None, "setup": "Отклонён" if no else r.setup,
+        rows.append({"id": r.id, "time": r.bar_close, "pair": r.pair, "dir": r.side, "expiry": r.expiry, "prob": None, "setup": {"REJECTED": "Отклонён", "NO_TRADE": "Не входить"}.get(r.final, r.setup),
                      "entry": r.price, "entry_time": r.price_ts, "exit": r.exit_price, "exit_time": due if pd.notna(r.exit_price) else None,
-                     "result": "REJECTED" if no else r.result if pd.notna(r.result) else "PENDING" if now < due + pd.Timedelta(minutes=1) else "",
+                     "result": r.final if no else r.result if pd.notna(r.result) else "PENDING" if now < due + pd.Timedelta(minutes=1) else "",
                      "reasons_ru": [f"Оценка модели: {'рост' if r.side == 'BUY' else 'падение'} {max(r.p_up, 1 - r.p_up) * 100:.0f}%", *why, r.reason]})
     return rows
 
