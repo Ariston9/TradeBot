@@ -225,11 +225,6 @@ def _hour_edge(direction, rk):
 # 27.12: эксперимент (демо): AI_DIR на OTC при слабом тренде переворачивается. Свой сетап ADX_FLIP; исходный вход — ADX_ORIG_OFF
 ADX_FLIP = 15                      # ADX M1 не выше; None — выключить
 REASON_TRANSLATE_RU["ADX_FLIP"] = "Слабый тренд: направление перевёрнуто (эксперимент)"
-# 27.12: эксперимент (демо): AI_DIR на OTC только при сильном тренде. Журнал голосов 19–27.12, 1 мин: ADX от 24 — 55,3% побед (789),
-# 15–24 — 50,6% (875); порог найден на этом же журнале, архив свечей его не подтвердил. ADX_FLIP (до 15) срабатывает раньше и сюда не попадает.
-# Отсеянные — в журнале AI_DIR_OFF; на ручной запрос направление показывается с пометкой. Проверка на новых: research/otc_losses/frozen_check.py
-ADX_MIN = 24                       # ADX M1 не ниже; None — выключить
-REASON_TRANSLATE_RU["ADX_WEAK"] = "Тренд недостаточно сильный (ADX ниже порога) — отсеян фильтром ADX"
 # 27.12: AI_DIR на OTC только по тренду: M5 и M15 не против направления самого сигнала и хотя бы один за него
 # (FORCED_REQUIRE_TREND_ALIGN проверяет направление FORCED, а сторону потом выбирает центр). Журнал голосов 19–27.12, 1 мин:
 # по тренду 54,0% побед (569), остальные 50,3% (1455); на архиве свечей вход по тренду — только 50,3%. Поэтому сначала тень:
@@ -840,9 +835,6 @@ def analyze_pair_every_candle(pair):
         flip_from, direction = direction, "SELL" if direction == "BUY" else "BUY"
         tshadow.append(("ADX_ORIG", True, "SHADOW_MODE", flip_from, None))
         tag, why, aw, drift = "ADX_FLIP", "ADX_FLIP", None, _entry_drift_atr(res, direction, live_px)
-    if (ADX_MIN is not None and passes and not ctr_sig and tag == "AI_DIR" and mkt == "OTC"
-            and air and 0 < round(air.get("adx", 0), 1) < ADX_MIN):   # 27.12: ADX не посчитан (0) — сигнал не трогаем
-        passes, filt_why = False, "ADX_WEAK"
     if (AI_TREND == "live" and passes and tag == "AI_DIR" and mkt == "OTC"
             and not _trend_ok(direction, res["trend_m5"], res["trend_m15"])):      # 27.12
         passes, filt_why = False, "AI_DIR_AGAINST_TREND"
