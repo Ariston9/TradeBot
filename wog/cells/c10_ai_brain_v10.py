@@ -225,6 +225,23 @@ def _hour_edge(direction, rk):
 # 27.12: эксперимент (демо): AI_DIR на OTC при слабом тренде переворачивается. Свой сетап ADX_FLIP; исходный вход — ADX_ORIG_OFF
 ADX_FLIP = 15                      # ADX M1 не выше; None — выключить
 REASON_TRANSLATE_RU["ADX_FLIP"] = "Слабый тренд: направление перевёрнуто (эксперимент)"
+# 27.12: AI_DIR на OTC только по тренду: M5 и M15 не против направления самого сигнала и хотя бы один за него
+# (FORCED_REQUIRE_TREND_ALIGN проверяет направление FORCED, а сторону потом выбирает центр). Журнал голосов 19–27.12, 1 мин:
+# по тренду 54,0% побед (569), остальные 50,3% (1455); на архиве свечей вход по тренду — только 50,3%. Поэтому сначала тень:
+#  "shadow" — сигналы не меняются, print(ai_trend_report()) сравнивает две группы; "live" — против тренда не отправляется
+#  (в журнале AI_DIR_OFF, на ручной запрос направление показывается с пометкой); "off" — выключено. Сам в бой не переходит.
+AI_TREND = "shadow"
+AI_TREND_SINCE = "2026-12-27 16:00"    # UTC; правило записано до этого момента, экзамен — только на сделках после него
+AI_TREND_EXAM_N = 300                  # экзамен один: первые N сделок по тренду
+REASON_TRANSLATE_RU["AI_DIR_AGAINST_TREND"] = "Сигнал не по тренду M5/M15 — отсеян фильтром тренда"
+
+
+def _trend_ok(direction, t5, t15):
+    """True — M5 и M15 не против направления и хотя бы один за него."""
+    sgn = 1 if direction == "BUY" else -1
+    return t15 != -sgn and t5 != -sgn and (t15 == sgn or t5 == sgn)
+
+
 _OVERLAY_EXAM, _OVERLAY_LOCK = {}, threading.Lock()
 REASON_TRANSLATE_RU["SHADOW_MODE"] = "Надстройка в тени: экзамен ещё не сдан — в бою FORCED"
 
@@ -344,6 +361,41 @@ def overlay_report():
             ex = (f" — {r['acc'] * 100:.1f}% на {r['n']} (нужно ≥ {OVERLAY_EXAM_SIZE.get(tag, (OVERLAY_EXAM_MIN_N,))[0]}), нижняя граница {r['lo'] * 100:.1f}%, "
                   f"порог {r['be'] * 100:.1f}%" if r.get("n") else " — сделок пока нет" if r["mode"] == "exam" else "")
             lines.append(f"  {tag} · {mkt}: {st} ({mode}){ex}")
+    return "\n".join(lines)
+
+
+def ai_trend_report():
+    """print(ai_trend_report()) — AI_DIR на OTC по тренду M5/M15 и остальные, только живая цена, сделки после AI_TREND_SINCE."""
+    head = f"AI_DIR на OTC по тренду M5/M15 (режим {AI_TREND}, с {AI_TREND_SINCE} UTC):"
+    d = _with_outcome(_stats_log())
+    if d.empty:
+        return head + "\n  сделок пока нет"
+    why = d["reasons"].astype(str) if "reasons" in d.columns else pd.Series("", index=d.index)
+    d = d.assign(_t=pd.to_datetime(d["timestamp_utc"], utc=True, errors="coerce"))
+    st = d["setup"].astype(str)
+    d = d[((st == "AI_DIR") | ((st == "AI_DIR_OFF") & why.str.contains("AI_DIR_AGAINST_TREND")))
+          & d["pair"].astype(str).str.endswith(" OTC") & d["result"].isin(["WIN", "LOSE"])
+          & (d["_t"] >= pd.Timestamp(AI_TREND_SINCE, tz="UTC"))].sort_values("_t", kind="stable")
+    ok = pd.Series([_trend_ok(a, b, c) for a, b, c in zip(d["direction"], d["trend_m5"], d["trend_m15"])], index=d.index, dtype=bool)
+
+    def line(name, g):
+        w, n = int((g["result"] == "WIN").sum()), len(g)
+        if not n:
+            return f"  {name}: сделок пока нет"
+        lo, hi = _ci(w, n)
+        return f"  {name}: {w / n * 100:.1f}% побед на {n} (95%: {lo:.1f}–{hi:.1f})"
+
+    a, b = d[ok], d[~ok]
+    lines = [head, line("все", d), line("по тренду", a), line("остальные", b)]
+    if len(b):
+        lines.append(f"  фильтр убрал бы: LOSE {int((b['result'] == 'LOSE').sum())}, WIN {int((b['result'] == 'WIN').sum())}")
+    x = a.head(AI_TREND_EXAM_N)
+    if len(x) < AI_TREND_EXAM_N:
+        lines.append(f"  экзамен: {len(x)} из {AI_TREND_EXAM_N} сделок по тренду")
+    else:
+        w = int((x["result"] == "WIN").sum())
+        lo = _ci(w, len(x))[0]
+        lines.append(f"  экзамен {'сдан' if lo > 50 else 'не сдан'}: {w / len(x) * 100:.1f}% на первых {len(x)}, нижняя граница {lo:.1f}% (нужно выше 50%)")
     return "\n".join(lines)
 
 
@@ -783,6 +835,9 @@ def analyze_pair_every_candle(pair):
         flip_from, direction = direction, "SELL" if direction == "BUY" else "BUY"
         tshadow.append(("ADX_ORIG", True, "SHADOW_MODE", flip_from, None))
         tag, why, aw, drift = "ADX_FLIP", "ADX_FLIP", None, _entry_drift_atr(res, direction, live_px)
+    if (AI_TREND == "live" and passes and tag == "AI_DIR" and mkt == "OTC"
+            and not _trend_ok(direction, res["trend_m5"], res["trend_m15"])):      # 27.12
+        passes, filt_why = False, "AI_DIR_AGAINST_TREND"
     # 26.12: предупреждение — по цене входа (к ней цена могла уйти от края), а тень и экзамен выше — по-прежнему по закрытию свечи
     if (OVERLAY_MODE.get("HOUR_EDGE") != "off" and tag in ("FORCED", "AI_DIR", "ADX_FLIP") + ARB_RULES
             and _hour_edge(direction, rk if live_px is None else _rank60(raw1, live_px))):
