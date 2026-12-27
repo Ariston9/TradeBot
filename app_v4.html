@@ -356,14 +356,14 @@ function showFable(pair, j) {
     $("sig-reasons").innerHTML = j.text ? `<li>${esc(j.text)}</li>` : "";
     return;
   }
-  const no = j.final === "REJECTED", skip = j.final === "NO_TRADE";
-  $("sig-dir").textContent = no ? "⛔ Сделка отклонена" : skip ? "⚪ НЕ ВХОДИТЬ" : j.final !== "TRADE" ? "Сигнала нет" : buy ? "▲ ВВЕРХ (BUY)" : "▼ ВНИЗ (SELL)";
+  const no = j.final === "REJECTED";
+  $("sig-dir").textContent = no ? "⛔ Сделка отклонена" : j.final !== "TRADE" ? "Сигнала нет" : buy ? "▲ ВВЕРХ (BUY)" : "▼ ВНИЗ (SELL)";
   $("sig-dir").className = "dir " + (j.final === "TRADE" ? j.side.toLowerCase() : "none");
   $("sig-sub").textContent = `${name} · Fable · ${hhmm(j.price_ts)} · ${j.expiry} мин · для безубытка нужно больше ${j.breakeven.toFixed(1)}%`;
   $("sig-grid").style.display = "grid";
   $("fb-prob").textContent = `${buy ? "рост" : "падение"} ${+j.p.toFixed(1)}%`;
   $("sig-price").textContent = fmtPrice(j.price);
-  $("fb-limit-k").textContent = fbLimit = buy ? "Входить не дороже" : "Входить не дешевле"; $("fb-limit").textContent = skip ? "–" : fmtPrice(j.limit_price);
+  $("fb-limit-k").textContent = fbLimit = buy ? "Входить не дороже" : "Входить не дешевле"; $("fb-limit").textContent = fmtPrice(j.limit_price);
   fbUntil = j.final === "TRADE" && !j.note ? +new Date(j.valid_until) : 0;
   fbTick();
   const res = { WIN: "✅ Плюс", LOSE: "❌ Минус", DRAW: "➖ Ничья", NO_LIVE: "Итога нет: живая цена пропала" }[j.result];
@@ -635,7 +635,7 @@ async function loadFeed() {
     const open = new Set([...document.querySelectorAll(".feed-item.open")].map(e => e.dataset.k));
     $("feed").innerHTML = d.rows.length ? d.rows.map(r => {
       const res = ["WIN", "LOSE", "DRAW", "PENDING"].includes(r.result) ? r.result : "other";
-      const resTxt = { WIN: "WIN", LOSE: "LOSE", DRAW: "Ничья", PENDING: "ждём", REJECTED: "отказ", NO_TRADE: "не входить", NO_LIVE: "нет цены" }[r.result] || (r.result || "–");
+      const resTxt = { WIN: "WIN", LOSE: "LOSE", DRAW: "Ничья", PENDING: "ждём", REJECTED: "отказ", NO_LIVE: "нет цены" }[r.result] || (r.result || "–");
       const k = esc(feedKey(r));
       FEED_ROWS[feedKey(r)] = r;
       return `<div class="feed-item${open.has(k) ? " open" : ""}" data-k="${k}">
