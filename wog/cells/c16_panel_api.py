@@ -256,7 +256,7 @@ def _panel_fable(pair, admin):
         if r:
             buy = r["side"] == "BUY"
             out["job"].update({k: r[k] for k in ("side", "final", "price", "reference_price", "valid_until", "reason", "price_ts")},
-                              limit_price=r["max_entry_price"] if buy else r["min_entry_price"], p=max(r["p_up"], 1 - r["p_up"]) * 100,
+                              limit_price=r["max_entry_price"] if buy else r["min_entry_price"], price_min=r["min_entry_price"], price_max=r["max_entry_price"], p=max(r["p_up"], 1 - r["p_up"]) * 100,
                               breakeven=_fb._mk.breakeven(pair, r["payout"]) * 100, warn=[_fb.BLOCK_RU[b] for b in (r["blocks"] or "").split(",") if b])
     return out
 

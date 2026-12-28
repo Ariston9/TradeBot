@@ -357,13 +357,13 @@ function showFable(pair, j) {
     return;
   }
   const no = j.final === "REJECTED";
-  $("sig-dir").textContent = no ? "⛔ Сделка отклонена" : j.final !== "TRADE" ? "Сигнала нет" : buy ? "▲ ВВЕРХ (BUY)" : "▼ ВНИЗ (SELL)";
+  $("sig-dir").textContent = no ? "⛔ НЕ ВХОДИТЬ" : j.final !== "TRADE" ? "Сигнала нет" : buy ? "▲ ВВЕРХ (BUY)" : "▼ ВНИЗ (SELL)";
   $("sig-dir").className = "dir " + (j.final === "TRADE" ? j.side.toLowerCase() : "none");
   $("sig-sub").textContent = `${name} · Fable · ${hhmm(j.price_ts)} · ${j.expiry} мин · для безубытка нужно больше ${j.breakeven.toFixed(1)}%`;
   $("sig-grid").style.display = "grid";
   $("fb-prob").textContent = `${buy ? "рост" : "падение"} ${+j.p.toFixed(1)}%`;
   $("sig-price").textContent = fmtPrice(j.price);
-  $("fb-limit-k").textContent = fbLimit = buy ? "Входить не дороже" : "Входить не дешевле"; $("fb-limit").textContent = fmtPrice(j.limit_price);
+  $("fb-limit-k").textContent = fbLimit = j.price_max ? "Вход от – до" : buy ? "Входить не дороже" : "Входить не дешевле"; $("fb-limit").textContent = j.price_max ? `${fmtPrice(j.price_min)} – ${fmtPrice(j.price_max)}` : fmtPrice(j.limit_price);
   fbUntil = j.final === "TRADE" && !j.note ? +new Date(j.valid_until) : 0;
   fbTick();
   const res = { WIN: "✅ Плюс", LOSE: "❌ Минус", DRAW: "➖ Ничья", NO_LIVE: "Итога нет: живая цена пропала" }[j.result];

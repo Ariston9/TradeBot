@@ -106,16 +106,15 @@ def _fable_text(row):
     """Сообщение по ответу модели: всегда сторона; слабый сигнал — с пометкой."""
     p = max(row["p_up"], 1 - row["p_up"]) * 100
     be = _fb._mk.breakeven(row["pair"], row["payout"]) * 100
-    buy = row["side"] == "BUY"
-    limit = row["max_entry_price"] if buy else row["min_entry_price"]
+    limit = f"от {_fmt_px(row['min_entry_price'])} до {_fmt_px(row['max_entry_price'])}"
     until = f"{pd.Timestamp(row['valid_until']):%H:%M:%S} UTC"
     if row["final"] == "REJECTED":
-        L = ["⛔ СДЕЛКА ОТКЛОНЕНА", f"Почему: {_fb.REJECT_RU[row['blocks'].split(',')[0]]}", f"Прогноз: {_FB_SIDE[row['side']]}",
-             f"Цена анализа: {_fmt_px(row['reference_price'])}", f"{'Максимальная цена BUY' if buy else 'Минимальная цена SELL'}: {_fmt_px(limit)}",
+        L = ["⛔ НЕ ВХОДИТЬ", f"Почему: {_fb.REJECT_RU[row['blocks'].split(',')[0]]}", f"Прогноз: {_FB_SIDE[row['side']]}",
+             f"Цена анализа: {_fmt_px(row['reference_price'])}", f"Допустимая цена входа: {limit}",
              f"Текущая цена: {_fmt_px(row['price'])}", f"Сигнал действовал до {until}"]
         return _fable_title(row["pair"], row["expiry"]) + "\n\n" + "\n".join(L)
     L = [_FB_SIDE[row["side"]], f"💵 Цена: {_fmt_px(row['price'])} (цена анализа {_fmt_px(row['reference_price'])})",
-         f"🚧 Входить не {'дороже' if buy else 'дешевле'} {_fmt_px(limit)} и до {until}",
+         f"🚧 Входить только по цене {limit}, до {until}",
          f"📊 Оценка модели: {'рост' if row['side'] == 'BUY' else 'падение'} {round(p, 1):g}%, для безубытка нужно больше {be:.1f}%"]
     if row["blocks"]:
         L.append("⚠️ Слабый сигнал: " + ", ".join(_fb.BLOCK_RU[b] for b in row["blocks"].split(",")))
@@ -162,7 +161,7 @@ def _fable_cycle(pair, expiry, say, free=lambda: None):
     delay = now - t_ask
     shown = lambda v: float(_fmt_px(v))                             # сверяем цены такими, какими их видит человек
     lim = {k: v if k == "valid_until" else shown(v) for k, v in _fb.entry_limits(d, px_ask, atr, t_ask).items()}
-    bad = "NO_LIVE" if px is None else _fb.rejected(d["side"], lim, shown(px), now)       # модель повторно не спрашиваем
+    bad = "NO_LIVE" if px is None else _fb.rejected(lim, shown(px), now)       # модель повторно не спрашиваем
     blocks = ([bad] if bad else []) + _fb.check(d, pair, pay)
     final = "BLOCKED" if px is None else "REJECTED" if bad else "TRADE"
     iso = pd.Timestamp(now, unit="s", tz="UTC").isoformat()
@@ -186,9 +185,9 @@ def _fable_cycle(pair, expiry, say, free=lambda: None):
     while final == "TRADE" and not note:                            # пока сигнал действует, следим за допуском: вход делает человек
         time.sleep(0.2)
         t, (p, _) = time.time(), _po_live_price(pair)
-        why = "EXPIRED" if t > lim["valid_until"] else p is not None and _fb.rejected(d["side"], lim, shown(p), t)
+        why = "EXPIRED" if t > lim["valid_until"] else p is not None and _fb.rejected(lim, shown(p), t)
         if why:
-            note = ("⌛ Срок сигнала вышел, больше не входить" if why == "EXPIRED" else f"⛔ Больше не входить: цена {_fmt_px(p)} вышла за предел")
+            note = ("⌛ Срок сигнала вышел, больше не входить" if why == "EXPIRED" else f"⛔ Больше не входить: цена {_fmt_px(p)} проскользнула за допуск")
             say(f"{text}\n\n{note}", note=note)
     x = _fable_price_at(pair, end)
     res = _fb.result(d["side"], px, x)
