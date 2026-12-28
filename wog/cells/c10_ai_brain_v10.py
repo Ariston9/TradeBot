@@ -222,9 +222,6 @@ def _hour_edge(direction, rk):
     return (rk if direction == "BUY" else -rk) >= HOUR_EDGE
 
 
-# 27.12: эксперимент (демо): AI_DIR на OTC при слабом тренде переворачивается. Свой сетап ADX_FLIP; исходный вход — ADX_ORIG_OFF
-ADX_FLIP = 15                      # ADX M1 не выше; None — выключить
-REASON_TRANSLATE_RU["ADX_FLIP"] = "Слабый тренд: направление перевёрнуто (эксперимент)"
 # 27.12: AI_DIR на OTC только по тренду: M5 и M15 не против направления самого сигнала и хотя бы один за него
 # (FORCED_REQUIRE_TREND_ALIGN проверяет направление FORCED, а сторону потом выбирает центр). Журнал голосов 19–27.12, 1 мин:
 # по тренду 54,0% побед (569), остальные 50,3% (1455); на архиве свечей вход по тренду — только 50,3%. Поэтому сначала тень:
@@ -405,7 +402,6 @@ def _regime_from(x, m1s, step):
     c = m1s["close"].values[-61:]
     path = float(np.abs(np.diff(c)).sum())
     return {"mregime": x.get("mregime"), "mr_dir": float(x.get("mr_dir") or 0.0), "sl21": float(x.get("sl21") or 0.0),
-            "adx": float(x.get("adx") or 0.0),
             "rank60": float(x.get("pct_rank60")) if x.get("pct_rank60") == x.get("pct_rank60") else None,   # 18.12
             "step": step,
             "er60": abs(c[-1] - c[0]) / path if path > 0 else 0.0}   # эффективность движения за 60 мин (0 — на месте, 1 — по прямой)
@@ -831,16 +827,11 @@ def analyze_pair_every_candle(pair):
         else:
             tshadow.append(("HOUR_EDGE", e_ok, "SHADOW_MODE" if e_ok else
                             "LATE_ENTRY" if e_late else "CENTER_PRIORITY" if ctr_sig else filt_why, e_dir, direction))
-    if (ADX_FLIP is not None and passes and not ctr_sig and tag == "AI_DIR" and mkt == "OTC"
-            and air and 0 < air.get("adx", 0) <= ADX_FLIP):           # 27.12
-        flip_from, direction = direction, "SELL" if direction == "BUY" else "BUY"
-        tshadow.append(("ADX_ORIG", True, "SHADOW_MODE", flip_from, None))
-        tag, why, aw, drift = "ADX_FLIP", "ADX_FLIP", None, _entry_drift_atr(res, direction, live_px)
     if (AI_TREND == "live" and passes and tag == "AI_DIR" and mkt == "OTC"
             and not _trend_ok(direction, res["trend_m5"], res["trend_m15"])):      # 27.12
         passes, filt_why = False, "AI_DIR_AGAINST_TREND"
     # 26.12: предупреждение — по цене входа (к ней цена могла уйти от края), а тень и экзамен выше — по-прежнему по закрытию свечи
-    if (OVERLAY_MODE.get("HOUR_EDGE") != "off" and tag in ("FORCED", "AI_DIR", "ADX_FLIP") + ARB_RULES
+    if (OVERLAY_MODE.get("HOUR_EDGE") != "off" and tag in ("FORCED", "AI_DIR") + ARB_RULES
             and _hour_edge(direction, rk if live_px is None else _rank60(raw1, live_px))):
         warns = warns + ["HOUR_EDGE_" + direction]
     srv = None
