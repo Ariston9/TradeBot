@@ -146,6 +146,7 @@
       </div>
       <div class="muted small" id="trk-note" style="display:none;margin-top:6px"></div>
       <ul class="reasons" id="sig-reasons"></ul>
+      <span class="feed-show" id="sig-back" style="display:none">Вернуться к последнему сигналу</span>
       <button class="main" id="btn-signal">Получить сигнал</button>
       <div class="muted small fb" id="fb-note" style="margin-top:8px"></div>
     </div>
@@ -269,16 +270,22 @@ function onPair() {
   try { localStorage.setItem("wog_pair_" + MARKET, p); } catch {}
   if (chartMark && chartMark.pair !== p) { chartMark = null; setMarkLine(); placeMark(); }   // другая пара — отметка убирается
   if (onPair.last !== p) {                                   // другая пара — старый сигнал убираем
-    onPair.last = p; fbShown = ""; fbUntil = 0;
-    $("sig-dir").textContent = `Нажмите «${btnText()}»`; $("sig-dir").className = "dir none";
-    $("sig-sub").textContent = p.replace(/ OTC$/, " (OTC)");
-    gridClear(); showTrack(null); $("sig-reasons").innerHTML = "";
-    if (entryLine && series) { series.removePriceLine(entryLine); entryLine = null; }
-    if (!FABLE()) showWog(p);
+    onPair.last = p;
+    resetCard(p);
   }
   $("chart-title").textContent = "График M1: " + p;
   loadCandles().then(() => { if (!FABLE() && p === $("pair").value) wogLine(p); });
   if (FABLE()) loadFable();
+}
+
+function resetCard(p) {                                      // карточка и линия входа без сигнала из ленты: последний сигнал пары или приглашение
+  fbShown = ""; fbUntil = 0;
+  $("sig-dir").textContent = `Нажмите «${btnText()}»`; $("sig-dir").className = "dir none";
+  $("sig-sub").textContent = p.replace(/ OTC$/, " (OTC)");
+  gridClear(); showTrack(null); $("sig-reasons").innerHTML = "";
+  if (entryLine && series) { series.removePriceLine(entryLine); entryLine = null; }
+  $("sig-back").style.display = "none";
+  if (!FABLE()) showWog(p);
 }
 
 // ---------- режим: WOG (сигнал бота) / Fable (платный запрос к модели) ----------
@@ -309,7 +316,7 @@ document.querySelectorAll("#mode button").forEach(b => b.onclick = () => {
   if (MODE === b.dataset.s) return;
   MODE = b.dataset.s;
   try { localStorage.setItem("wog_mode", MODE); } catch {}
-  clearTimeout(fbTimer); fbUntil = 0; onPair.last = null;
+  clearTimeout(fbTimer); fbUntil = 0; onPair.last = null; dropFeedMark();
   renderMode(); onPair();
   if ($("tab-feed").classList.contains("on")) loadFeed();
   if ($("tab-stats").classList.contains("on")) loadStats();
@@ -338,13 +345,13 @@ async function loadFable(ask) {                              // ask — плат
     if (seq !== fbSeq || !FABLE()) return;
     $("btn-signal").disabled = false; $("btn-signal").textContent = btnText();
     if (ask) { $("sig-dir").textContent = "Ошибка"; $("sig-dir").className = "dir none"; gridClear(); $("sig-reasons").innerHTML = ""; fbShown = ""; }
-    $("sig-sub").innerHTML = `<span class="err">${esc(e.message)}</span>`;
+    if (!chartMark) $("sig-sub").innerHTML = `<span class="err">${esc(e.message)}</span>`;
   }
   fbTimer = setTimeout(loadFable, next);
 }
 
 function showFable(pair, j) {
-  if (!j) return;
+  if (!j || chartMark) return;                               // открыт сигнал из ленты: карточка показывает его
   const key = JSON.stringify([pair, j]);
   if (key === fbShown) return;
   fbShown = key;
@@ -396,7 +403,7 @@ function barShift(s) {                                       // по какой 
 
 function showWog(pair) {
   const x = wogSig(pair);
-  if (!x) return;
+  if (!x || chartMark) return;
   const s = x.s, has = s.dir === "BUY" || s.dir === "SELL";
   $("sig-dir").textContent = has ? (s.dir === "BUY" ? "▲ ВВЕРХ (BUY)" : "▼ ВНИЗ (SELL)") : "Входа сейчас нет";
   $("sig-dir").className = "dir " + (has ? s.dir.toLowerCase() : "none");
@@ -414,12 +421,28 @@ function showWog(pair) {
 }
 function wogLine(pair) {
   const x = wogSig(pair);
-  if (x && pair === chartPair && (x.s.dir === "BUY" || x.s.dir === "SELL")) markEntry(x.s);
+  if (x && !chartMark && pair === chartPair && (x.s.dir === "BUY" || x.s.dir === "SELL")) markEntry(x.s);
 }
 
-function dropFeedMark() {                                    // новый сигнал: отметка и линия «вход» старого, открытого из ленты, убираются
+function showFeedCard(r) {                                   // сигнал из ленты: в карточке он же, что и на графике
+  resetCard(r.pair);
+  const buy = r.dir === "BUY", no = r.result === "REJECTED", way = buy ? "▲ ВВЕРХ (BUY)" : "▼ ВНИЗ (SELL)";
+  $("sig-dir").textContent = no ? "⛔ Сделка отклонена" : way;
+  $("sig-dir").className = "dir " + (no ? "none" : r.dir.toLowerCase());
+  $("sig-sub").textContent = `${r.pair.replace(/ OTC$/, " (OTC)")} · сигнал из ленты за ${hhmm(r.time)} · ${r.expiry} мин`;
+  $("sig-grid").style.display = "grid";
+  $("sig-exp").textContent = r.expiry + " мин"; $("sig-price").textContent = fmtPrice(r.entry);
+  const res = { WIN: "✅ Плюс", LOSE: "❌ Минус", DRAW: "➖ Ничья", PENDING: "Итог появится в ленте" }[r.result];
+  const L = [res && (r.exit != null ? `${res}: ${fmtPrice(r.entry)} → ${fmtP(r.exit, r.entry)}` : res),
+             no && `Прогноз был: ${buy ? "вверх" : "вниз"}`, ...(r.reasons_ru || [])];
+  $("sig-reasons").innerHTML = L.filter(Boolean).map(x => `<li>${esc(x)}</li>`).join("");
+  $("sig-back").style.display = "inline-block";
+}
+$("sig-back").onclick = () => { dropFeedMark(); if (FABLE()) loadFable(); else wogLine($("pair").value); };
+
+function dropFeedMark() {                                    // сигнал из ленты убирается с графика и из карточки
   if (!chartMark) return;
-  chartMark = null; setMarkLine(); placeMark();
+  chartMark = null; setMarkLine(); placeMark(); resetCard($("pair").value);
   $("chart-note").textContent = "Время на графике — UTC. Обновляется раз в 30 с.";
 }
 
@@ -432,9 +455,10 @@ async function getSignal() {
     const s = await api("/get_signal", { pair });
     WOG_SIG[pair] = { s, t: Date.now() };
     if (FABLE() || pair !== $("pair").value) return;         // пока бот считал, выбрали другой режим или пару: сигнал покажем при возврате
-    showWog(pair); wogLine(pair);
+    dropFeedMark(); showWog(pair); wogLine(pair);            // за время расчёта могли открыть сигнал из ленты: новый важнее
   } catch (e) {
     if (FABLE() || pair !== $("pair").value) return;
+    dropFeedMark();
     $("sig-dir").textContent = "Ошибка"; $("sig-dir").className = "dir none";
     $("sig-sub").innerHTML = `<span class="err">${esc(e.message)}</span>`;
     $("sig-grid").style.display = "none"; showTrack(null); $("sig-reasons").innerHTML = "";
@@ -625,6 +649,7 @@ function showOnChart(r) {                                    // сигнал и�
   try { localStorage.setItem("wog_market", MARKET); localStorage.setItem("wog_pair_" + MARKET, r.pair); } catch {}
   showTab("signal");
   if (chartPair === r.pair && $("pair").value === r.pair) { renderPairs(r.pair); loadCandles(); } else renderPairs(r.pair);
+  if ($("pair").value === r.pair) showFeedCard(r);
   if ($("pair").value !== r.pair) $("chart-note").textContent = `Пары ${r.pair} сейчас нет в списке панели (рынок закрыт или нет выплаты) — график не показать.`;
   window.scrollTo({ top: $("chart").getBoundingClientRect().top + window.scrollY - 80, behavior: "smooth" });
 }
@@ -651,7 +676,7 @@ async function loadFeed() {
         document.querySelectorAll(".feed-item.open").forEach(e => e.classList.remove("open"));
         if (!was) item.classList.add("open");
       });
-    document.querySelectorAll(".feed-show").forEach(b => b.onclick = e => {
+    document.querySelectorAll("#feed .feed-show").forEach(b => b.onclick = e => {
       e.stopPropagation();
       const r = FEED_ROWS[b.dataset.k];
       if (r) showOnChart(r);
