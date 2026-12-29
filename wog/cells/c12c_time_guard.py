@@ -549,7 +549,6 @@ for _a in list(getattr(PO, "tasks", {}) or {}):                             # о
 
 
 def po_time_guard_status():
-    s = _POG["shift"]
     sc = _POG.get("srv_check") or {}
     lines = [f"🕒 Защита времени свечей PO: сдвиг пачек {(_pog_shift()) / 3600:+.2f} ч — "
              + (f"ПРОВЕРЕН ({_POG['src']}, {time.strftime('%d.%m %H:%M', time.gmtime(_POG['at']))} UTC)" if _POG["verified"]

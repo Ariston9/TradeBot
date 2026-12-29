@@ -21,8 +21,6 @@
 
 import json
 import math
-import os
-import threading
 import numpy as np
 import pandas as pd
 from datetime import datetime, timezone

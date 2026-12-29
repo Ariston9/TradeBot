@@ -19,14 +19,11 @@
 #          print(meta_report()) — как meta_p сработала на живых сигналах.
 # =====================================================================
 
-import glob
 import json
-import math
 import os
 import pickle
 import threading
 import time
-import warnings
 
 import numpy as np
 import pandas as pd

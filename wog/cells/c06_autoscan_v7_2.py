@@ -12,7 +12,7 @@
 #   • stats_forced_breakdown() — разрез точности C по сессии, тренду, волатильности, силе, парам;
 #   • исправлена оценка результатов при нескольких экспирациях у одного сигнала.
 # ======================================================================
-import asyncio, contextvars, json, time
+import asyncio, contextvars, time
 import numpy as np
 import pandas as pd
 from datetime import datetime, timezone

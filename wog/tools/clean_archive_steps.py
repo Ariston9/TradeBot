@@ -5,7 +5,7 @@
 
 # ===== Разовая чистка архива свечей M1 от «ступенек» (сдвигов уровня в данных Pocket Option) =====
 import os, glob, shutil, threading
-import numpy as np, pandas as pd
+import pandas as pd
 
 DRY_RUN   = globals().get("CLEAN_DRY_RUN", True)    # задаётся в ячейке перед exec(...); по умолчанию — только отчёт
 ONLY_OTC  = globals().get("CLEAN_ONLY_OTC", True)   # реальные пары по умолчанию не трогаем (скачок может быть настоящим)

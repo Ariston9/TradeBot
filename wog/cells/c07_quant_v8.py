@@ -17,10 +17,9 @@
 # Запуск обучения (отдельной ячейкой, ~5–10 минут):   train_quant_model()
 # После обучения модель подхватывается автоматически, перезапуск бота не нужен.
 # ======================================================================
-import os, json, math, pickle, time, asyncio, contextvars
+import os, math, pickle, time, contextvars
 import numpy as np
 import pandas as pd
-from datetime import datetime, timezone
 
 # ---------------------- СОВМЕСТИМОСТЬ С v7.1 --------------------------
 for _n, _v in (("FORCED_MIN_LEAN", 0), ("FORCED_REQUIRE_SESSION", False),

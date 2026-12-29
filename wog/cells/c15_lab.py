@@ -19,7 +19,7 @@
 #   print(lab_hypothesis("R_roc3_fade_REAL_q80_3m"))   # история одной гипотезы по запускам
 #   lab_note("ID", "что проверяли", "результат", "вывод")   # записать ручное исследование в архив
 # ======================================================================
-import os, json, asyncio, importlib, threading
+import os, json, asyncio, importlib
 import pandas as pd
 import wog_ai
 from wog_ai import lab_monitor as _lab, registry as _reg
