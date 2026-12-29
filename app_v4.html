@@ -38,6 +38,12 @@
   .muted { color: var(--muted); } .small { font-size: 12px; }
   .dir { font-size: 26px; font-weight: 800; letter-spacing: .5px; }
   .dir.buy { color: var(--green); } .dir.sell { color: var(--red); } .dir.none { color: var(--text2); font-size: 20px; }
+  .cd { display: flex; align-items: center; gap: 10px; margin-top: 8px; }      /* отсчёт до экспирации: полоса и время */
+  .cd div { flex: 1; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
+  .cd i { display: block; height: 100%; border-radius: 2px; background: var(--muted); transition: width .25s linear, background .2s; }
+  .cd span { min-width: 30px; text-align: right; font-size: 13px; font-weight: 600; color: var(--text2); font-variant-numeric: tabular-nums; }
+  .cd.up i { background: var(--green); } .cd.down i { background: var(--red); }      /* сделка в плюсе / в минусе по живой цене; серый — цена равна входу или цены нет */
+  .cd.last span { color: var(--amber); }
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
   .kv { background: var(--card2); border-radius: 10px; padding: 8px 10px; }
   .kv .k { font-size: 11px; color: var(--muted); } .kv .v { font-size: 15px; font-weight: 600; margin-top: 2px; }
@@ -132,6 +138,7 @@
     <div class="card">
       <div id="sig-dir" class="dir none">Выберите пару</div>
       <div id="sig-sub" class="muted small">Сигнал считается так же, как в Telegram-боте</div>
+      <div class="cd" id="sig-cd" style="display:none"><div><i></i></div><span></span></div>
       <div class="grid" id="sig-grid" style="display:none">
         <div class="kv"><div class="k">Экспирация</div><div class="v wog" id="sig-exp">–</div>
           <div class="v"><select class="fb" id="fb-exp" aria-label="Экспирация"><option value="1">1 мин</option><option value="2">2 мин</option><option value="3">3 мин</option><option value="5">5 мин</option></select></div></div>
@@ -289,13 +296,13 @@ function resetCard(p) {                                      // карточка
 }
 
 // ---------- режим: WOG (сигнал бота) / Fable (платный запрос к модели) ----------
-let MODE = "wog", fbExp = 0, fbTimer = null, fbShown = "", fbSkew = 0, fbUntil = 0, fbLimit = "", fbSeq = 0;
+let MODE = "wog", fbExp = 0, fbTimer = null, fbShown = "", fbSkew = 0, fbUntil = 0, fbLimit = "", fbSeq = 0, fbDeal = null;
 try { MODE = localStorage.getItem("wog_mode") === "fable" ? "fable" : "wog"; fbExp = +localStorage.getItem("wog_fb_exp") || 0; } catch {}
 const FABLE = () => MODE === "fable";
 const btnText = () => FABLE() ? "Спросить Fable" : "Получить сигнал";
 
 function gridClear() {                                       // сигнала нет: в режиме Fable плитки остаются, в них выбирается срок
-  fbUntil = 0;
+  fbUntil = 0; fbDeal = null;
   $("sig-price").textContent = $("fb-limit").textContent = $("fb-prob").textContent = "–"; $("fb-limit-k").textContent = "Входить не дороже";
   $("sig-grid").style.display = FABLE() ? "grid" : "none";
 }
@@ -372,6 +379,7 @@ function showFable(pair, j) {
   $("sig-price").textContent = fmtPrice(j.price);
   $("fb-limit-k").textContent = fbLimit = buy ? "Входить не дороже" : "Входить не дешевле"; $("fb-limit").textContent = fmtPrice(j.limit_price);
   fbUntil = j.final === "TRADE" && !j.note ? +new Date(j.valid_until) : 0;
+  fbDeal = j.final === "TRADE" && !j.result ? { id: "fb" + j.id, pair, buy, price: j.price, t0: +new Date(j.price_ts), len: j.expiry * 60000 } : null;
   fbTick();
   const res = { WIN: "✅ Плюс", LOSE: "❌ Минус", DRAW: "➖ Ничья", NO_LIVE: "Итога нет: живая цена пропала" }[j.result];
   const L = [res && (j.exit != null ? `${res}: ${fmtPrice(j.price)} → ${fmtP(j.exit, j.price)}` : res), j.note,
@@ -419,6 +427,51 @@ function showWog(pair) {
   showTrack(has ? s.track : null);
   $("sig-reasons").innerHTML = (s.reasons_ru || []).slice(0, 5).map(r => `<li>${esc(r)}</li>`).join("");
 }
+let live = { id: null, price: null, t: 0, stop: null };    // живая цена пары, пока сделка открыта: одно соединение на сигнал, а не запрос в секунду
+function liveStop() { if (live.stop) live.stop.abort(); live = { id: null, price: null, t: 0, stop: null }; }
+async function liveStart(x, left) {
+  liveStop();
+  const me = live = { id: x.id, price: null, t: 0, stop: new AbortController() }, end = Date.now() + left;
+  for (let n = 0; n < 5 && live === me && end - Date.now() > 1000; n++) {
+    try {
+      const u = new URL(API + "/price_stream");
+      Object.entries({ pair: x.pair, sec: Math.ceil((end - Date.now()) / 1000), key: KEY }).forEach(([k, v]) => u.searchParams.set(k, v));
+      const r = await fetch(u, { headers: { "ngrok-skip-browser-warning": "1" }, signal: me.stop.signal });
+      if (r.status === 404) return;                          // бот со старым кодом: полоса остаётся серой
+      if (!r.ok) throw new Error(r.status);
+      const rd = r.body.getReader(), dec = new TextDecoder();
+      let buf = "";
+      for (;;) {
+        const { done, value } = await rd.read();
+        if (done) break;
+        const rows = (buf += dec.decode(value, { stream: true })).split("\n");
+        buf = rows.pop();
+        for (const s of rows) if (s) { me.price = JSON.parse(s).price; me.t = Date.now(); }
+      }
+    } catch (e) { if (live !== me) return; }
+    await new Promise(ok => setTimeout(ok, 2000));           // связь прервалась: до 5 попыток, пока сделка открыта
+  }
+}
+function cdDeal() {                                          // открытая сделка на карточке: {id, pair, buy, price — вход, t0 — время входа, len — срок, skew}
+  if (chartMark || $("sig-grid").style.display !== "grid") return null;
+  if (FABLE()) return fbDeal && { ...fbDeal, skew: fbSkew };
+  const x = wogSig($("pair").value), s = x && x.s;
+  if (!s || (s.dir !== "BUY" && s.dir !== "SELL")) return null;
+  return { id: s.pair + x.t, pair: s.pair, buy: s.dir === "BUY", price: s.entry_live ?? s.entry_price, len: s.expiry * 60000, skew: x.skew,
+           t0: s.now && s.entry_time ? +new Date(s.entry_time) : x.t };                    // старый бот времени входа не отдаёт: считаем от получения
+}
+function cdTick() {                                          // тонкая полоса: сколько осталось до экспирации сигнала (по часам бота)
+  const x = cdDeal(), el = $("sig-cd"), left = x ? Math.min(x.len, x.t0 + x.len - Date.now() - x.skew) : 0;
+  el.style.display = left > 0 ? "flex" : "none";
+  if (!(left > 0)) { liveStop(); return; }
+  if (live.id !== x.id) liveStart(x, left);
+  const sec = Math.ceil(left / 1000);
+  const d = Date.now() - live.t < 6000 && live.price != null ? (live.price - x.price) * (x.buy ? 1 : -1) : 0;   // цена старше 6 с — цвет не показываем
+  el.className = "cd" + (d > 0 ? " up" : d < 0 ? " down" : "") + (sec <= 10 ? " last" : "");
+  el.querySelector("i").style.width = left / x.len * 100 + "%";
+  el.querySelector("span").textContent = Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0");
+}
+setInterval(cdTick, 250);
 function wogLine(pair) {
   const x = wogSig(pair);
   if (x && !chartMark && pair === chartPair && (x.s.dir === "BUY" || x.s.dir === "SELL")) markEntry(x.s);
@@ -453,7 +506,7 @@ async function getSignal() {
   btn.disabled = true; btn.textContent = "Анализ…";
   try {
     const s = await api("/get_signal", { pair });
-    WOG_SIG[pair] = { s, t: Date.now() };
+    WOG_SIG[pair] = { s, t: Date.now(), skew: s.now ? new Date(s.now) - Date.now() : 0 };
     if (FABLE() || pair !== $("pair").value) return;         // пока бот считал, выбрали другой режим или пару: сигнал покажем при возврате
     dropFeedMark(); showWog(pair); wogLine(pair);            // за время расчёта могли открыть сигнал из ленты: новый важнее
   } catch (e) {

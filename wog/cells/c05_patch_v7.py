@@ -7,11 +7,11 @@
 # выполнены). Ничего из старого кода удалять не нужно: эта ячейка
 # переопределяет нужные функции, а все хендлеры/запуск подхватят новые.
 # ======================================================================
-import os, time, json, math, threading, asyncio, collections
+import os, time, json, math, threading, collections
 import numpy as np
 import pandas as pd
 import warnings
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 
 # ---------------------------- НАСТРОЙКИ -------------------------------
 SESSION_UTC        = (7, 23)     # торгуем только 07:00–23:00 UTC (Лондон + Нью-Йорк), пн–пт
@@ -390,7 +390,7 @@ def _setup_breakout_retest(d1, t5, t15):
     n = len(d1)
     if n < 90:
         return None
-    c, p = d1.iloc[-1], d1.iloc[-2]
+    c = d1.iloc[-1]
     atr, k = float(d1["atr"].iloc[-2]), _candle(c)
     base = d1.iloc[-76:-14]                               # диапазон ДО окна пробоя
     hi, lo = float(base["high"].max()), float(base["low"].min())

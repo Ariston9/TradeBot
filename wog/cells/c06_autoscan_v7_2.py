@@ -12,7 +12,7 @@
 #   • stats_forced_breakdown() — разрез точности C по сессии, тренду, волатильности, силе, парам;
 #   • исправлена оценка результатов при нескольких экспирациях у одного сигнала.
 # ======================================================================
-import asyncio, contextvars, json, time
+import asyncio, contextvars, time
 import numpy as np
 import pandas as pd
 from datetime import datetime, timezone
@@ -224,6 +224,7 @@ def stats_by_setup(min_n=1, log=None):
 
 # ------------------------- ТЕКСТЫ -------------------------------------
 REASON_TRANSLATE_RU.update({
+    "HOUR_EDGE_BUY": "Покупка у верха часа", "HOUR_EDGE_SELL": "Продажа у низа часа",   # 29.12: только для старых сигналов в ленте
     "FORCED_LEAN": "Слабый сигнал: направление по перевесу индикаторов, подтверждённого сетапа нет",
     "FORCED_FILTERED": "Слабый сигнал отсеян фильтрами",
 })
@@ -249,7 +250,7 @@ def panel_text_analysis(pair, direction, prob, expiry, updated_str, price=None, 
     else:
         text += "Ожидание ⚪\n⏳ Входа сейчас нет\n"
     text += f"📅 Обновлено: {updated_str}"
-    ru = [REASON_TRANSLATE_RU[r] for r in (reasons or []) if r in REASON_TRANSLATE_RU][:4]
+    ru = [REASON_TRANSLATE_RU[r] for r in (reasons or []) if r in REASON_TRANSLATE_RU][:5]
     if ru:
         text += "\n\n🧠 *Причины:*\n" + "\n".join(f"• {r}" for r in ru)
     return text

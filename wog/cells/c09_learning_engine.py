@@ -18,7 +18,7 @@
 # 6) VOID не считается ни WIN, ни LOSE.
 # =====================================================================
 
-import os, json, time, sqlite3, pickle, threading, ast
+import os, json, sqlite3, pickle, threading, ast
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import numpy as np

@@ -17,10 +17,9 @@
 # Запуск обучения (отдельной ячейкой, ~5–10 минут):   train_quant_model()
 # После обучения модель подхватывается автоматически, перезапуск бота не нужен.
 # ======================================================================
-import os, json, math, pickle, time, asyncio, contextvars
+import os, math, pickle, time, contextvars
 import numpy as np
 import pandas as pd
-from datetime import datetime, timezone
 
 # ---------------------- СОВМЕСТИМОСТЬ С v7.1 --------------------------
 for _n, _v in (("FORCED_MIN_LEAN", 0), ("FORCED_REQUIRE_SESSION", False),
@@ -550,10 +549,10 @@ def _digest_line(res):
             line += " • модель " + ("✅ согласна" if md == res["dir"] else "⚠️ против")
         else:
             line += f" • модель {res['model_conf'] * 100:.0f}%"
-    warns = [REASON_TRANSLATE_RU.get(r, "") for r in res["reasons"] if r in ("OUT_OF_SESSION", "LOW_VOLATILITY", "SPIKE", "HOUR_EDGE_BUY", "HOUR_EDGE_SELL")]
+    warns = [REASON_TRANSLATE_RU.get(r, "") for r in res["reasons"] if r in ("OUT_OF_SESSION", "LOW_VOLATILITY", "SPIKE")]
     if warns:
         line += "\n   ⚠️ " + ", ".join(w for w in warns if w)
-    line += "".join("\n   " + REASON_TRANSLATE_RU[r] for r in res["reasons"] if r in ("TREND_ALONG", "TREND_NOT"))   # 29.12
+    line += "".join("\n   " + REASON_TRANSLATE_RU[r] for r in res["reasons"] if r in ("TREND_ALONG", "TREND_NOT") + RUN_MARKS)   # 29.12
     return line
 
 

@@ -191,8 +191,9 @@ async def _h_signal(request):
     pair, t0 = _pair_arg(request), time.time()
     hit = _PANEL_CACHE.get(pair)
     if hit and time.time() - hit[0] < PANEL_SIGNAL_CACHE_SEC:
-        return _ok(hit[1])
+        return _ok({**hit[1], "now": datetime.now(timezone.utc)})
     res, err = await analyze_pair_for_user(0, pair)
+    ready = datetime.now(timezone.utc)
     if err or not res:
         out = {"pair": pair, "error": err or "Нет данных"}
     else:
@@ -201,6 +202,7 @@ async def _h_signal(request):
         out = {k: res.get(k) for k in keep}
         if res.get("entry_logged") is not None:                   # 27.12: цена входа — та же, что «Открытие» в ленте (сделка одна на свечу)
             out["entry_live"] = res["entry_logged"]
+        out["entry_time"] = res.get("entry_logged_utc") or ready  # 29.12: от него панель ведёт полосу отсчёта до экспирации
         out["reasons_ru"] = [_reason_ru(r) for r in res.get("reasons", [])]
         out["advisory"] = bool(res.get("advisory"))               # 19.12: направление по запросу, фильтры против входа
         if out["advisory"]:
@@ -216,7 +218,7 @@ async def _h_signal(request):
     out["updated"] = datetime.now(timezone.utc)
     _PANEL_CACHE[pair] = (time.time(), out)
     print(f"⏱ сигнал {pair}: ответ панели готов за {time.time() - t0:.1f} с")
-    return _ok(out)
+    return _ok({**out, "now": datetime.now(timezone.utc)})       # часы бота: у телефона они могут отличаться
 
 
 def _panel_reasons(raw):
@@ -415,6 +417,37 @@ async def _h_candles(request):
     return _ok({"pair": pair, "candles": c})
 
 
+_PANEL_STREAMS = globals().get("_PANEL_STREAMS", set())        # открытые потоки цены: при перезапуске ячейки закрываются сразу
+
+
+async def _h_price_stream(request):
+    """29.12: живая цена пары строками JSON, пока открыта сделка (?sec=): по ней полоса на панели зелёная (сделка в плюсе) или красная.
+    Одно соединение вместо запроса каждую секунду. Цена — та же (_po_live_price), по которой считается итог сделки."""
+    pair = _pair_arg(request)
+    try:
+        sec = min(max(float(request.query.get("sec", 60)), 1.0), 900.0)
+    except ValueError:
+        sec = 60.0
+    resp = web.StreamResponse(headers={**_CORS, "Content-Type": "application/x-ndjson", "Cache-Control": "no-cache"})
+    task = asyncio.current_task()
+    _PANEL_STREAMS.add(task)
+    try:
+        await resp.prepare(request)
+        end, sent, last = time.time() + sec, 0.0, None
+        while time.time() < end:
+            px = _po_live_price(pair)[0]
+            if px != last or time.time() - sent >= 2:          # цена изменилась или прошло 2 с: панель знает, что связь жива
+                await resp.write((json.dumps({"price": px}) + "\n").encode())
+                last, sent = px, time.time()
+            await asyncio.sleep(0.25)
+        await resp.write_eof()
+    except ConnectionError:                                    # панель закрыли или выбрали другую пару
+        pass
+    finally:
+        _PANEL_STREAMS.discard(task)
+    return resp
+
+
 # ---------------------------- запуск ----------------------------------
 def _panel_app():
     app = web.Application(middlewares=[_panel_mw])
@@ -427,6 +460,7 @@ def _panel_app():
     app.router.add_get("/feed", _h_feed)
     app.router.add_get("/stats", _h_stats)
     app.router.add_get("/candles", _h_candles)
+    app.router.add_get("/price_stream", _h_price_stream)
     return app
 
 
@@ -434,6 +468,8 @@ async def _panel_start():
     global _PANEL_RUNNER
     old = globals().get("_PANEL_RUNNER")
     if old is not None:                                        # повторный запуск ячейки: старый сервер закрываем
+        for t in list(_PANEL_STREAMS):
+            t.cancel()
         try:
             await old.cleanup()
         except Exception:
