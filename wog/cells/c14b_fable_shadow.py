@@ -9,8 +9,6 @@
 #   print(fable_status())       # сколько ответов, расход сегодня, последняя ошибка
 #   print(fable_report())       # итоги против безубытка
 #   print(fable_last(5))        # последние ответы с причинами
-#   fable_compare()             # сравнить варианты инструкции на записанных моментах: сначала только цена, запуск — run=True (платно)
-#   print(fable_compare_report())   # итоги сравнения, обычно готовы в течение часа
 # ======================================================================
 import os, threading, importlib, time, json, asyncio
 import pandas as pd
@@ -26,8 +24,6 @@ FABLE_VOTES = os.path.join(os.path.dirname(LOG_FILE), "fable_runtime.sqlite3")  
 
 import wog.fable_center as _fb
 importlib.reload(_fb)
-import wog.fable_compare as _fcmp
-importlib.reload(_fcmp)
 _fb.CFG["min_payout"] = PO_MIN_PAYOUT
 FABLE_J = _fb.FableJournal(FABLE_VOTES)
 _FB_CNT = {"asked": 0, "ok": 0, "errors": 0, "last_err": "", "since": pd.Timestamp.now(tz="UTC")}
@@ -286,27 +282,6 @@ async def _fable_cb(cb):
 if not getattr(dp, "_fable_registered", False):                     # метка на самом dp: повторный запуск ячейки 3 создаёт новый dp
     dp.callback_query(lambda c: (c.data or "").startswith("FBL|"))(_fable_cb)
     dp._fable_registered = True
-
-
-FABLE_COMPARE = os.path.join(os.path.dirname(LOG_FILE), "fable_compare.json")
-
-
-def fable_compare(run=False):
-    """Варианты инструкции на записанных моментах. Без run=True ничего не отправляет. В дневной лимит FABLE_DAILY_USD не входит."""
-    df = FABLE_J.frame(payload=True)
-    n, k = len(_fcmp.moments(df)), len(_fcmp.variants())
-    if not run:
-        return print(f"🧪 {n} моментов × {k} варианта = {n * k} ответов, около ${n * k * _fcmp.COST:.0f}. Запустить: fable_compare(run=True)")
-    cl = _fable_client()
-    if cl is None:
-        return print("⚠️", _FB_CLIENT["err"])
-    batch, m = _fcmp.start(cl.with_options(timeout=300), df, FABLE_COMPARE, FABLE_MODEL, FABLE_EFFORT)
-    print(f"🧪 Отправлено {m} запросов (пакет {batch}). Итоги: print(fable_compare_report())")
-
-
-def fable_compare_report():
-    cl = _fable_client()
-    return _FB_CLIENT["err"] if cl is None else _fcmp.report(cl.with_options(timeout=300), FABLE_J.frame(payload=True), FABLE_COMPARE)
 
 
 def fable_ping():

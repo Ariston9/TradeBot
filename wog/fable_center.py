@@ -285,20 +285,15 @@ def parse(txt):
             "reason": str(d.get("reason", ""))[:300]}
 
 
-def request(payload, model=MODEL, effort="high", max_tokens=2000, system=None):
-    """Параметры запроса: одни и те же для сигнала и для сравнения инструкций."""
-    return dict(
-        model=model, max_tokens=max_tokens,
-        system=[{"type": "text", "text": system or SYSTEM, "cache_control": {"type": "ephemeral", "ttl": "1h"}}],     # на час: между нажатиями часто больше 5 минут
-        messages=[{"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}],
-        extra_body={"output_config": {"effort": effort, "format": {"type": "json_schema", "schema": SCHEMA}}})
-
-
 def ask(client, payload, model=MODEL, effort="high", max_tokens=2000):
     """→ (ответ dict, usage, секунд). Отказ, обрыв или ответ не по правилам — FableError. Запасная модель не подключается:
     её ответы смешались бы с ответами Fable и испортили тест."""
     t0 = time.time()
-    msg = client.messages.create(**request(payload, model, effort, max_tokens))
+    msg = client.messages.create(
+        model=model, max_tokens=max_tokens,
+        system=[{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral", "ttl": "1h"}}],     # на час: между нажатиями часто больше 5 минут
+        messages=[{"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}],
+        extra_body={"output_config": {"effort": effort, "format": {"type": "json_schema", "schema": SCHEMA}}})
     lat = time.time() - t0
     if msg.stop_reason != "end_turn":
         raise FableError(f"ответ не завершён (stop_reason={msg.stop_reason})", msg.usage)
