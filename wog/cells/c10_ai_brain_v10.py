@@ -187,6 +187,10 @@ AI_TREND = "shadow"
 AI_TREND_SINCE = "2026-12-27 16:00"    # UTC; правило записано до этого момента, экзамен — только на сделках после него
 AI_TREND_EXAM_N = 300                  # экзамен один: первые N сделок по тренду
 REASON_TRANSLATE_RU["AI_DIR_AGAINST_TREND"] = "Сигнал не по тренду M5/M15 — отсеян фильтром тренда"
+# 29.12: пометка в каждом сигнале OTC (направление и отбор не меняет). Отправленные AI_DIR 22–29.12, 1 мин:
+# по тренду 55,1% побед (214), остальные 49,7% (330)
+REASON_TRANSLATE_RU["TREND_ALONG"] = "✅ По тренду M5 и M15"
+REASON_TRANSLATE_RU["TREND_NOT"] = "➖ Не по тренду M5 и M15"
 
 
 def _trend_ok(direction, t5, t15):
@@ -668,6 +672,8 @@ def analyze_pair_every_candle(pair):
     if (OVERLAY_MODE.get("HOUR_EDGE") != "off" and tag in ("FORCED", "AI_DIR")
             and _hour_edge(direction, rk if live_px is None else _rank60(raw1, live_px))):
         warns = warns + ["HOUR_EDGE_" + direction]
+    trend_mark = (["TREND_ALONG" if _trend_ok(direction, res["trend_m5"], res["trend_m15"]) else "TREND_NOT"]
+                  if mkt == "OTC" and tag in ("FORCED", "AI_DIR") and direction in ("BUY", "SELL") else [])   # 29.12
     srv = None
     if tag in ("FORCED", "AI_DIR") and direction in ("BUY", "SELL"):   # правило по журналу (центр); 19.12: и для AI_DIR
         _srf = globals().get("ai_signal_rule")
@@ -690,14 +696,14 @@ def analyze_pair_every_candle(pair):
     if passes:
         res.update(dir=direction,
                    expiry=_c_expiry("FORCED" if tag in ("AI_DIR", "HOUR_EDGE") else tag),
-                   setup=tag, reasons=[why] + warns)
+                   setup=tag, reasons=[why] + trend_mark + warns)
     else:
         res.update(dir="NONE", expiry=None, setup=None, reasons=[filt_why])
         _ac = globals().get("_PO_AUTOSCAN")
         manual = not (_ac is not None and _ac.get())
         if (ALWAYS_DIRECTION and manual and not ctr_sig and direction in ("BUY", "SELL")
                 and tag in ("FORCED", "AI_DIR", "HOUR_EDGE")):                     # 19.12: по запросу — направление всегда
-            res.update(dir=direction, expiry=_c_expiry("FORCED"), setup=tag, advisory=True, reasons=[filt_why] + warns)
+            res.update(dir=direction, expiry=_c_expiry("FORCED"), setup=tag, advisory=True, reasons=[filt_why] + trend_mark + warns)
 
     # 27.12: цена входа — на момент готового сигнала. Выше она взята до расчёта (~1,2 с), и за это время цена успевала уйти.
     # Направление и фильтры уже решены и не меняются; журнал и живой итог считаются от той же цены, что показана в сигнале.
