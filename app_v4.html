@@ -193,7 +193,7 @@
 </nav>
 
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
+<script src="lib/lightweight-charts-4.1.3.js"></script>
 <script>
 const tg = window.Telegram && window.Telegram.WebApp;
 if (tg) { tg.ready(); tg.expand && tg.expand(); }
@@ -206,19 +206,27 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;
 
 function setPill(text, cls) { const p = $("pill"); p.textContent = text; p.className = "pill " + (cls || ""); }
 
-async function api(path, params = {}, method = "GET") {
+async function api(path, params = {}, method = "GET", stop = null) {   // stop — AbortController: запрос можно оборвать
   if (!API) throw new Error("Откройте панель кнопкой «📱 Открыть панель» в Telegram");
   const u = new URL(API + path);
   Object.entries({...params, key: KEY}).forEach(([k, v]) => u.searchParams.set(k, v));
   const headers = { "ngrok-skip-browser-warning": "1" };
   if (path === "/fable" && tg && tg.initData) headers["x-tg-init"] = tg.initData;      // подпись Telegram: запрос к Fable платный
-  const r = await fetch(u, { method, headers });
+  const r = await fetch(u, { method, headers, signal: stop ? stop.signal : undefined });
   if (path === "/fable" && r.status === 404) throw new Error("В запущенном боте ещё нет Fable для панели: перезапустите Colab");
   const t = await r.text();
   let d;
   try { d = JSON.parse(t); } catch { throw new Error("Бот не отвечает (Colab выключен или ngrok не запущен)"); }
   if (!r.ok || d.error) throw new Error(d.error || ("Ошибка " + r.status));
   return d;
+}
+
+async function apiWait(path, params, sec, stop = new AbortController()) {   // запрос с пределом ожидания: зависший обрывается
+  let late = false;
+  const t = setTimeout(() => { late = true; stop.abort(); }, sec * 1000);
+  try { return await api(path, params, "GET", stop); }
+  catch (e) { throw late ? new Error(`бот не ответил за ${sec} с`) : e; }
+  finally { clearTimeout(t); }
 }
 
 // знаков после запятой по величине цены: 156.123, 1.08512, 0.63450, 0.000017215 (LBP/USD)
@@ -232,16 +240,21 @@ const hhmm = iso => { const d = new Date(iso); return isNaN(d) ? "–" :
 let PAIRS = [], MARKET = "fx";
 try { MARKET = localStorage.getItem("wog_market") === "otc" ? "otc" : "fx"; } catch {}
 
+let pairsRetry = null;
 async function loadPairs() {
+  clearTimeout(pairsRetry);
   try {
-    const d = await api("/pairs");
+    const d = await apiWait("/pairs", {}, 45);
     setPill(d.po === "ok" ? "Бот на связи" : "PO: " + d.po, d.po === "ok" ? "ok" : "bad");
     PAIRS = d.pairs;
     renderPairs();
   } catch (e) {
     setPill("Нет связи", "bad");
-    $("sig-dir").textContent = "Нет связи с ботом"; $("sig-dir").className = "dir none";
-    $("sig-sub").innerHTML = `<span class="err">${esc(e.message)}</span>`;
+    if (!PAIRS.length) {                                      // список уже есть — карточку сигнала не трогаем
+      $("sig-dir").textContent = "Нет связи с ботом"; $("sig-dir").className = "dir none";
+      $("sig-sub").innerHTML = `<span class="err">${esc(e.message)}</span>`;
+    }
+    if (API) pairsRetry = setTimeout(loadPairs, 5000);        // без списка пар нет и графика: не ждём планового обновления (2 мин)
   }
 }
 
@@ -543,8 +556,17 @@ function showTrack(t) {
 
 // ---------- график ----------
 let chart, series, entryLine;
+const CHART_LIB = ["lib/lightweight-charts-4.1.3.js", "https://cdn.jsdelivr.net/npm/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"];
+function loadChartLib(i = 1) {                               // библиотека графика не пришла: по очереди пробуем оба адреса, пока не загрузится
+  $("chart").innerHTML = '<div class="muted small">Загрузка графика…</div>';
+  const sc = document.createElement("script");
+  sc.src = CHART_LIB[i % 2] + (i > 1 ? "?r=" + i : "");
+  sc.onload = () => { if (!window.LightweightCharts) return sc.onerror(); $("chart").innerHTML = ""; initChart(); onPair(); };
+  sc.onerror = () => { sc.remove(); setTimeout(loadChartLib, i > 1 ? 3000 : 0, i + 1); };
+  document.head.appendChild(sc);
+}
 function initChart() {
-  if (!window.LightweightCharts) { $("chart").innerHTML = '<div class="muted small">График не загрузился</div>'; return; }
+  if (!window.LightweightCharts) return loadChartLib();
   chart = LightweightCharts.createChart($("chart"), {
     height: 260, layout: { background: { color: "transparent" }, textColor: "#9ca3af" },
     grid: { vertLines: { color: "#111827" }, horzLines: { color: "#111827" } },
@@ -559,7 +581,7 @@ function initChart() {
   const rk = document.createElement("div"); rk.id = "chart-res"; rk.className = "chart-res"; $("chart").appendChild(rk);
   chart.timeScale().subscribeVisibleLogicalRangeChange(() => requestAnimationFrame(placeMark));
 }
-let chartPair = "", chartRetry = null, chartBusy = false, chartData = [];
+let chartPair = "", chartRetry = null, chartReq = null, chartData = [];   // chartReq — запрос свечей, который ещё идёт
 let chartMark = null;                                        // сигнал из ленты: {pair, t — открытие свечи сигнала (UTC, с), dir, fit}
 let markLine = null;                                         // пунктир «вход» сигнала из ленты
 function placeMark() {                                       // ▲ под свечой (BUY) / ▼ над свечой (SELL), кружок — итог
@@ -621,19 +643,20 @@ async function loadCandles() {
   if (!series) return;
   const pair = $("pair").value;
   if (!pair) return;
-  const fresh = pair !== chartPair;                          // другая пара — старый график сразу убираем
-  if (fresh) {
-    chartPair = pair; series.setData([]);
+  if (pair !== chartPair) {                                  // другая пара — старый график сразу убираем
+    if (chartReq) chartReq.abort();
+    chartPair = pair; chartData = []; series.setData([]);
     if (entryLine) { series.removePriceLine(entryLine); entryLine = null; }
     $("chart-note").textContent = "Загрузка графика…";
-  } else if (chartBusy) return;                              // прошлый запрос ещё идёт
+  } else if (chartReq) return;                               // прошлый запрос ещё идёт
+  const fresh = !chartData.length;                           // свечей этой пары на графике ещё нет
   clearTimeout(chartRetry);
-  chartBusy = true;
+  const req = chartReq = new AbortController();
   try {
     const m = chartMark && chartMark.pair === pair ? chartMark : null;
     const n = m ? Math.min(300, Math.max(120, Math.ceil((Date.now() / 1000 - m.t) / 60) + 40)) : 120;
-    const d = await api("/candles", { pair, n });
-    if (pair !== $("pair").value) return;
+    const d = await apiWait("/candles", { pair, n }, 25, req);
+    if (req !== chartReq) return;
     if (!d.candles.length) throw new Error("бот не отдал свечи");
     const last = d.candles[d.candles.length - 1][4];
     const prec = pxDigits(last);
@@ -646,12 +669,12 @@ async function loadCandles() {
     requestAnimationFrame(placeMark);
     $("chart-note").textContent = m ? markNote(m) + "Время на графике — UTC." : "Время на графике — UTC. Обновляется раз в 30 с.";
   } catch (e) {
-    if (pair !== $("pair").value) return;
+    if (req !== chartReq) return;                            // этот запрос заменён новым
     // уже нарисованный график НЕ стираем: показываем причину и пробуем ещё раз через 5 с
     $("chart-note").textContent = (fresh ? "График не загрузился: " : "График не обновился: ") + e.message + ". Повтор через 5 с…";
     chartRetry = setTimeout(loadCandles, 5000);
   } finally {
-    chartBusy = false;
+    if (req === chartReq) chartReq = null;
   }
 }
 function markEntry(s) {
@@ -779,6 +802,11 @@ renderMode();
 initChart();
 loadPairs();
 setInterval(loadCandles, 30000);
+document.addEventListener("visibilitychange", () => {        // панель снова на экране: Telegram мог заморозить запросы — начинаем заново
+  if (document.hidden) return;
+  if (chartReq) { chartReq.abort(); chartReq = null; }
+  if (PAIRS.length) loadCandles(); else loadPairs();
+});
 setInterval(() => { if ($("tab-feed").classList.contains("on")) loadFeed(); }, 30000);
 setInterval(loadPairs, 120000);
 </script>
