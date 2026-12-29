@@ -553,7 +553,7 @@ def _digest_line(res):
     warns = [REASON_TRANSLATE_RU.get(r, "") for r in res["reasons"] if r in ("OUT_OF_SESSION", "LOW_VOLATILITY", "SPIKE", "HOUR_EDGE_BUY", "HOUR_EDGE_SELL")]
     if warns:
         line += "\n   ⚠️ " + ", ".join(w for w in warns if w)
-    line += "".join("\n   " + REASON_TRANSLATE_RU[r] for r in res["reasons"] if r in ("TREND_ALONG", "TREND_NOT"))   # 29.12
+    line += "".join("\n   " + REASON_TRANSLATE_RU[r] for r in res["reasons"] if r in ("TREND_ALONG", "TREND_NOT", "LONG_RUN_FLIP", "LONG_RUN_ALONG", "LONG_RUN_AGAINST"))   # 29.12
     return line
 
 
