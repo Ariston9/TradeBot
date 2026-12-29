@@ -150,65 +150,21 @@ REASON_TRANSLATE_RU["FORCED_AI_SIDEWAYS"] = "Боковик по AI Engine — F
 REASON_TRANSLATE_RU["FORCED_AI_PRICE_STEP_RECENT"] = "Недавний скачок цены в данных (AI Engine) — FORCED отсеян"
 _AI_REGIME_CACHE = {}
 
-# 18.12: разворот FORCED у края диапазона последнего часа. FORCED идёт по тренду и в боковике после движения продаёт
-# у дна и покупает у вершины. Если FORCED даёт SELL, а цена у нижнего края часа (ранг закрытия среди 60 последних
-# в нижних 10%), — сигнал BUY; если BUY у верхнего края — SELL. Сетап в журнале — FORCED_FLIP (своя статистика).
-FORCED_FLIP_EDGE = 0.4            # |ранг цены за час − 0,5| ≥ 0,4 — крайние 10% часа; None — выключить разворот
-FORCED_FLIP_MARKETS = ("OTC",)    # где разворачивать: ("OTC",), ("OTC", "REAL") или ()
-REASON_TRANSLATE_RU["FORCED_FLIP_EDGE"] = "Разворот у края диапазона часа: FORCED шёл по тренду в конец движения"
-
-# 18.12: RANGE_EDGE — отбой от границы узкого коридора (коридор ищется динамически: длина, касания границ, ER).
-RANGE_EDGE = True
-RANGE_EDGE_MARKETS = ("OTC",)
-RANGE_EDGE_MIN_N = 12             # самый короткий коридор, свечей M1
-RANGE_EDGE_MAX_N = 90             # дальше назад не искать
-RANGE_EDGE_MAX_ATR = 4.0          # ширина коридора не больше N × ATR
-RANGE_EDGE_TOUCHES = 3            # касаний каждой границы (отдельных заходов)
-RANGE_EDGE_MAX_ER = 0.35          # эффективность движения в коридоре (0 — пила, 1 — прямая)
-RANGE_EDGE_ZONE = 0.15            # «у границы» — доля ширины коридора (не меньше 0,25 ATR)
-REASON_TRANSLATE_RU["RANGE_EDGE_BUY"] = "Боковик: цена у нижней границы коридора — отбой вверх"
-REASON_TRANSLATE_RU["RANGE_EDGE_SELL"] = "Боковик: цена у верхней границы коридора — отбой вниз"
-
-# 18.12: надстройки над FORCED (FORCED_FLIP, RANGE_EDGE) идут в бой только после тени и экзамена:
-#  "exam"   — пока экзамен не сдан, в бою остаётся FORCED, а надстройка пишется тенью (<сетап>_OFF, причина SHADOW_MODE)
-#             и проверяется живой ценой; экзамен сдан — надстройка заменяет FORCED; провалила позже — снова тень;
-#  "live"   — сразу в бой (как было до 18.12); "shadow" — только тень; "off" — выключена.
-# Экзамен — по рынку (OTC / реальные): последние OVERLAY_EXAM_LAST сделок надстройки с живым итогом (тень, которая прошла
-# бы фильтры, + бой), их не меньше OVERLAY_EXAM_MIN_N и нижняя граница точности (95%, Уилсон) выше безубытка рынка (BREAKEVEN).
-# OVERLAY_EXAM_SINCE — с какого времени (UTC) считать сделки: у RANGE_EDGE с 18.12 вход только внутри коридора.
-# 19.12: FORCED_FLIP и RANGE_EDGE выключены (тень 19.12: FLIP 23,8% на 21, RANGE_EDGE — 1 сделка).
-OVERLAY_MODE = {"FORCED_FLIP": "off", "RANGE_EDGE": "off", "TREND_FORCED": "exam", "SLOPE_FORCED": "exam",
-                "STRONG_FORCED": "exam", "LEAN_FORCED": "exam"}
-OVERLAY_EXAM_MIN_N = 100
-OVERLAY_EXAM_LAST = 300
+# 18.12: надстройка HOUR_EDGE (ниже) идёт в бой только после тени и экзамена:
+#  "exam"   — пока экзамен не сдан, в бою остаётся обычный сигнал, а надстройка пишется тенью (HOUR_EDGE_OFF, причина SHADOW_MODE)
+#             и проверяется живой ценой; экзамен сдан — надстройка заменяет сигнал; провалила позже — снова тень;
+#  "live"   — сразу в бой; "shadow" — только тень; "off" — выключена.
+# Экзамен — по рынку (OTC / реальные): последние сделки надстройки с живым итогом (тень, которая прошла бы фильтры, + бой),
+# их число — OVERLAY_EXAM_SIZE, нижняя граница точности (95%, Уилсон) выше безубытка рынка (BREAKEVEN).
+# 29.12: FORCED_FLIP, RANGE_EDGE и TREND / SLOPE / STRONG / LEAN_FORCED удалены (в бой не вышла ни одна).
+OVERLAY_MODE = {"HOUR_EDGE": "exam"}
 OVERLAY_EXAM_TTL = 1800           # экзамен пересчитывается не чаще раза в N секунд
-OVERLAY_EXAM_SINCE = {"RANGE_EDGE": "2026-12-18 22:00"}
-# 19.12: правила «центр против FORCED → FORCED». Срабатывают, когда центр (AI_DIR) и FORCED дали разные направления:
-#  TREND_FORCED  — тренд M15 за FORCED, M5 и M30 не против;
-#  SLOPE_FORCED  — наклон EMA21 за FORCED больше ARB_SLOPE_MIN ATR;
-#  STRONG_FORCED — режим рынка STRONG_TREND;
-#  LEAN_FORCED   — сила перевеса FORCED ≥ ARB_LEAN_MIN.
-# Журналы 19.12 16:13–16:45 и 17:40–18:27 (расхождений 73 и 46), FORCED прав: тренды все за FORCED 71% / 100% (17 / 3),
-# наклон > 1 ATR 59% / 71% (49 / 28), STRONG_TREND 57% / 79% (30 / 19), перевес ≥ 3 56% / 65% (57 / 37).
-# Утро 19.12 (240 расхождений, старый центр) — ни одно не подтвердилось (42–50%). Поэтому каждое — тень и экзамен:
-# в бою FORCED вместо центра, когда в таких случаях FORCED прав чаще половины (нижняя граница > OVERLAY_EXAM_BAR —
-# правило выбирает сторону, а не решает, входить ли). Совпало несколько допущенных — берётся первое по списку.
-ARB_SLOPE_MIN = 1.0
-ARB_LEAN_MIN = 3
-ARB_RULES = ("TREND_FORCED", "SLOPE_FORCED", "STRONG_FORCED", "LEAN_FORCED")
-OVERLAY_EXAM_BAR = {k: 0.5 for k in ARB_RULES}
-REASON_TRANSLATE_RU.update({
-    "TREND_FORCED": "Центр против тренда M15 — направление FORCED (по тренду)",
-    "SLOPE_FORCED": "Центр против наклона EMA21 — направление FORCED",
-    "STRONG_FORCED": "Сильный тренд, центр против FORCED — направление FORCED",
-    "LEAN_FORCED": "Сильный перевес FORCED, центр против — направление FORCED"})
 # 24.12: HOUR_EDGE — вход по ходу движения у края часа: BUY, когда цена выше 85% закрытий последнего часа, или SELL ниже 15%.
 # В журнале 19–24.12 такие сделки OTC выиграли 44,4% (248), реальные 48,6% (107); на архиве свечей обратный вход — только
 # 50,3% (OTC, 47 897) и 50,8% (реальные). Поэтому сигнал получает предупреждение, а вход в обратную сторону идёт в тени и
 # попадает в бой только после экзамена: не меньше 300 сделок и нижняя граница точности выше безубытка рынка.
 HOUR_EDGE = 0.35                  # |ранг цены за час − 0,5|; None — выключить и предупреждение, и тень
-OVERLAY_MODE["HOUR_EDGE"] = "exam"
-OVERLAY_EXAM_SIZE = {"HOUR_EDGE": (300, 1000)}     # (не меньше, последних); остальные — OVERLAY_EXAM_MIN_N, OVERLAY_EXAM_LAST
+OVERLAY_EXAM_SIZE = {"HOUR_EDGE": (300, 1000)}     # (не меньше, последних)
 REASON_TRANSLATE_RU.update({
     "HOUR_EDGE": "Вход от края часа: обратный вход сдал экзамен",
     "HOUR_EDGE_BUY": "Покупка у верха часа — такие сделки чаще проигрывали",
@@ -241,7 +197,7 @@ def _trend_ok(direction, t5, t15):
 
 _OVERLAY_EXAM, _OVERLAY_LOCK = {}, threading.Lock()
 _LOGGED_PX = {}         # 27.12: пара → (свеча, направление, цена входа), с которыми сделка записана в журнал
-REASON_TRANSLATE_RU["SHADOW_MODE"] = "Надстройка в тени: экзамен ещё не сдан — в бою FORCED"
+REASON_TRANSLATE_RU["SHADOW_MODE"] = "Надстройка в тени: экзамен ещё не сдан"
 
 # 19.12: «направление всегда». На запрос пользователя (нажатие пары / «Получить сигнал», панель) бот всегда выдаёт
 # направление: если FORCED отсеян фильтрами — направление всё равно показывается с пометкой, почему фильтры против,
@@ -289,8 +245,8 @@ def overlay_exam(tag, mkt, force=False):
     """18.12: экзамен надстройки tag на рынке mkt ("OTC" / "REAL") → {"live", "mode", "n", "acc", "lo", "be"}.
     print(overlay_report()) — состояние всех надстроек."""
     mode = OVERLAY_MODE.get(tag, "live")
-    be = OVERLAY_EXAM_BAR.get(tag, BREAKEVEN[mkt])
-    min_n, last_n = OVERLAY_EXAM_SIZE.get(tag, (OVERLAY_EXAM_MIN_N, OVERLAY_EXAM_LAST))
+    be = BREAKEVEN[mkt]
+    min_n, last_n = OVERLAY_EXAM_SIZE[tag]
     if mode != "exam":
         return {"live": mode == "live", "mode": mode, "n": None, "acc": None, "lo": None, "be": be}
     exp = int(_c_expiry("FORCED"))                                   # 26.12: срок сделки сменили — экзамен считается по сделкам нового срока
@@ -309,8 +265,6 @@ def overlay_exam(tag, mkt, force=False):
                 m &= d["pair"].astype(str).str.endswith(" OTC") == (mkt == "OTC")
                 m &= pd.to_numeric(d["expiry_min"], errors="coerce") == exp
                 g = d[m].assign(_t=pd.to_datetime(d.loc[m, "timestamp_utc"], utc=True, errors="coerce"))
-                if OVERLAY_EXAM_SINCE.get(tag):
-                    g = g[g["_t"] >= pd.Timestamp(OVERLAY_EXAM_SINCE[tag], tz="UTC")]
                 g = g.sort_values("_t").tail(last_n)
                 n, w = len(g), int((g["result"] == "WIN").sum())
                 out.update(n=n, acc=w / n if n else None, lo=_wilson_lo(w, n) if n else None)
@@ -326,37 +280,16 @@ def overlay_exam(tag, mkt, force=False):
         return out
 
 
-def _trend_for(res, d):
-    """19.12: тренды за направление d: M15 за, M5 и M30 не против (для TREND_FORCED)."""
-    sg = 1 if d == "BUY" else -1
-    t5, t15, t30 = res.get("trend_m5") or 0, res.get("trend_m15") or 0, res.get("trend_m30") or 0
-    return t15 == sg and t5 != -sg and t30 != -sg
-
-
-def _arb_hit(rule, res, d, lean, air):
-    """19.12: сработало ли правило «центр против FORCED» для направления FORCED d."""
-    sg = 1 if d == "BUY" else -1
-    if rule == "TREND_FORCED":
-        return _trend_for(res, d)
-    if rule == "SLOPE_FORCED":
-        return bool(air) and air.get("sl21") is not None and air["sl21"] * sg > ARB_SLOPE_MIN
-    if rule == "STRONG_FORCED":
-        return bool(air) and air.get("mregime") == "STRONG_TREND"
-    if rule == "LEAN_FORCED":
-        return lean is not None and lean >= ARB_LEAN_MIN
-    return False
-
-
 def overlay_report():
-    """print(overlay_report()) — надстройки FORCED: режим, экзамен по рынкам."""
-    lines = ["Надстройки FORCED (бой — только после тени и экзамена):"]
+    """print(overlay_report()) — надстройка HOUR_EDGE: режим, экзамен по рынкам."""
+    lines = ["Надстройка HOUR_EDGE (бой — только после тени и экзамена):"]
     for tag, mode in OVERLAY_MODE.items():
-        if mode == "off":                                            # 19.12: выключенные не показываем
+        if mode == "off" or tag not in OVERLAY_EXAM_SIZE:                                            # 19.12: выключенные не показываем
             continue
         for mkt in ("OTC", "REAL"):
             r = overlay_exam(tag, mkt, force=True)
             st = "в бою" if r["live"] else {"exam": "в тени", "shadow": "только тень", "off": "выключена"}.get(r["mode"], r["mode"])
-            ex = (f" — {r['acc'] * 100:.1f}% на {r['n']} (нужно ≥ {OVERLAY_EXAM_SIZE.get(tag, (OVERLAY_EXAM_MIN_N,))[0]}), нижняя граница {r['lo'] * 100:.1f}%, "
+            ex = (f" — {r['acc'] * 100:.1f}% на {r['n']} (нужно ≥ {OVERLAY_EXAM_SIZE[tag][0]}), нижняя граница {r['lo'] * 100:.1f}%, "
                   f"порог {r['be'] * 100:.1f}%" if r.get("n") else " — сделок пока нет" if r["mode"] == "exam" else "")
             lines.append(f"  {tag} · {mkt}: {st} ({mode}){ex}")
     return "\n".join(lines)
@@ -436,59 +369,6 @@ def _ai_regime(pair, bc):
         _AI_REGIME_CACHE.clear()
     _AI_REGIME_CACHE[key] = out
     return out
-
-def _touch_groups(mask):
-    n, prev = 0, False
-    for m in mask:
-        if m and not prev:
-            n += 1
-        prev = bool(m)
-    return n
-
-
-def _range_edge(raw1):
-    """18.12: динамический коридор → {"dir", "lo", "hi", "pos", "w_atr", "n", "t_top", "t_bot", "er"} или None (коридора нет)."""
-    try:
-        d = raw1[["high", "low", "close"]].astype(float)
-        if len(d) < 61 + RANGE_EDGE_MIN_N:
-            return None
-        h, l, c = d["high"].to_numpy(), d["low"].to_numpy(), d["close"].to_numpy()
-        pc = np.r_[np.nan, c[:-1]]
-        tr = np.nanmax(np.c_[h - l, np.abs(h - pc), np.abs(l - pc)], axis=1)
-        atr = float(np.nanmean(tr[-60:]))
-        if not atr > 0:
-            return None
-        i = len(c) - 1
-        hi, lo, j = h[i - 1], l[i - 1], i - 1                      # от свечи перед текущей — назад, пока полоса узкая
-        while j - 1 >= 0 and i - j < RANGE_EDGE_MAX_N:
-            nh, nl = max(hi, h[j - 1]), min(lo, l[j - 1])
-            if nh - nl > RANGE_EDGE_MAX_ATR * atr:
-                break
-            hi, lo, j = nh, nl, j - 1
-        n = i - j
-        if n < RANGE_EDGE_MIN_N:
-            return None
-        H, L, C = h[j:i], l[j:i], c[j:i + 1]
-        top, bot = float(np.sort(H)[-2]), float(np.sort(L)[1])
-        w = top - bot
-        if w <= 0:
-            return None
-        tol = max(0.15 * w, 0.1 * atr)
-        tt, tb = _touch_groups(H >= top - tol), _touch_groups(L <= bot + tol)
-        path = float(np.abs(np.diff(C)).sum())
-        er = abs(C[-1] - C[0]) / path if path > 0 else 0.0
-        cur = c[i]
-        out = {"lo": bot, "hi": top, "pos": round((cur - bot) / w, 3), "w_atr": round(w / atr, 2), "n": int(n),
-               "t_top": int(tt), "t_bot": int(tb), "er": round(er, 3), "dir": None}
-        if tt < RANGE_EDGE_TOUCHES or tb < RANGE_EDGE_TOUCHES or er > RANGE_EDGE_MAX_ER:
-            return out
-        if cur < bot or cur > top:                                  # 18.12: закрытие за границей коридора — не отбой
-            return out
-        z = max(RANGE_EDGE_ZONE * w, 0.25 * atr)
-        out["dir"] = "BUY" if cur <= bot + z else "SELL" if cur >= top - z else None
-        return out
-    except Exception:
-        return None
 
 
 def _rank60(raw1, px=None):
@@ -718,42 +598,15 @@ def analyze_pair_every_candle(pair):
     if tag == "FORCED" and passes and not FORCED_REAL and not pair.endswith(" OTC"):
         passes, filt_why = False, "FORCED_REAL_OFF"
     mkt = "OTC" if pair.endswith(" OTC") else "REAL"
-    air = (_ai_regime(pair, res["bar_close"]) if tag == "FORCED" and (pair.endswith(" OTC") or mkt in FORCED_FLIP_MARKETS)
-           else None)
+    air = (_ai_regime(pair, res["bar_close"]) if tag == "FORCED" and mkt == "OTC" else None)
     flip_from = None
-    rng = (_range_edge(raw1) if tag == "FORCED" and RANGE_EDGE and mkt in RANGE_EDGE_MARKETS
-           and OVERLAY_MODE.get("RANGE_EDGE", "live") != "off" else None)
     forced_dir = direction if tag == "FORCED" else None
     rk = _rank60(raw1)                                                # 18.12: ранг закрытия за час — из тех же 150 свечей M1
-    ov = None                                                         # надстройка: (сетап, направление, причина, отсев, flip_from)
-    if rng and rng["dir"]:                                            # 18.12: отбой от границы узкого коридора — свой сетап
-        ov = ("RANGE_EDGE", rng["dir"], "RANGE_EDGE_" + rng["dir"], "RANGE_EDGE_FILTERED", None)
-    elif (passes and tag == "FORCED" and FORCED_FLIP_EDGE is not None and mkt in FORCED_FLIP_MARKETS and rk is not None
-          and OVERLAY_MODE.get("FORCED_FLIP", "live") != "off"):     # 18.12: разворот у края диапазона часа
-        if (direction == "SELL" and rk <= -FORCED_FLIP_EDGE) or (direction == "BUY" and rk >= FORCED_FLIP_EDGE):
-            ov = ("FORCED_FLIP", "BUY" if direction == "SELL" else "SELL", "FORCED_FLIP_EDGE", "FORCED_FLIP_FILTERED", direction)
-    shadow = None                                                     # 18.12: надстройка без сданного экзамена — тень
-    if ov:
-        ov_live = overlay_exam(ov[0], mkt)["live"]
-        if ov_live:
-            tag, direction, why, filt_why, flip_from = ov
-            passes = True
-        else:
-            shadow = ov
-        lbl = "" if ov_live else " (тень, в бою FORCED)"
-        if ov[0] == "RANGE_EDGE":
-            print(f"↔️ RANGE_EDGE{lbl} [{pair}] {ov[1]}: коридор {rng['lo']:.6g}–{rng['hi']:.6g} — {rng['n']} свечей, "
-                  f"{rng['w_atr']} ATR, касаний {rng['t_bot']}/{rng['t_top']}, "
-                  f"цена на {rng['pos']:.0%} коридора" + (f"; FORCED был {forced_dir}" if forced_dir != ov[1] else ""))
-        else:
-            print(f"🔄 FORCED_FLIP{lbl} [{pair}] {ov[4]} → {ov[1]}: цена у {'дна' if ov[1] == 'BUY' else 'вершины'} часа "
-                  f"(ранг {rk + 0.5:.0%})")
     hard = [r for r in warns if r in C_BLOCK_WARNS]                  # 18.12: всплеск / низкая волатильность — как у A/B
     if passes and hard:
         passes, filt_why = False, hard[0]
     if passes and FORCED_AI_FILTER and air:
-        blk = FORCED_AI_BLOCK if tag == "FORCED" else [b for b in FORCED_AI_BLOCK if b == "PRICE_STEP_RECENT"]   # FLIP / RANGE_EDGE
-        hit = [b for b in blk if b == air["mregime"] or (b == "PRICE_STEP_RECENT" and air["step"])]
+        hit = [b for b in FORCED_AI_BLOCK if b == air["mregime"] or (b == "PRICE_STEP_RECENT" and air["step"])]
         if hit:
             passes, filt_why = False, "FORCED_AI_" + hit[0]
         elif FORCED_AI_MIN_ER is not None and air["er60"] < FORCED_AI_MIN_ER:
@@ -793,27 +646,8 @@ def analyze_pair_every_candle(pair):
                 filt_why = "AI_DIR_FILTERED"
         if aw and aw["dir"] != direction:                             # уровень — только для выданного направления
             aw = None
-    tshadow, c_dir = [], direction                                  # 19.12: центр против FORCED → FORCED (тень + экзамен)
-    hits = ([r for r in ARB_RULES if OVERLAY_MODE.get(r, "live") != "off" and _arb_hit(r, res, forced_dir, lean, air)]
-            if tag == "AI_DIR" and forced_dir in ("BUY", "SELL") and direction != forced_dir else [])
-    if hits:
-        t_drift = _entry_drift_atr(res, forced_dir, live_px)
-        t_late = LATE_ENTRY_MAX_ATR is not None and t_drift is not None and t_drift > LATE_ENTRY_MAX_ATR
-        t_ok = passes and not t_late and not ctr_sig
-        t_why = "SHADOW_MODE" if t_ok else ("LATE_ENTRY" if t_late else "CENTER_PRIORITY" if ctr_sig else filt_why)
-        live_r = next((r for r in hits if overlay_exam(r, mkt)["live"]), None)
-        for r in hits:
-            if r != live_r:
-                tshadow.append((r, t_ok, t_why, forced_dir, c_dir))
-        if live_r:
-            if passes and t_late:
-                passes, filt_why = False, "LATE_ENTRY"
-            elif not passes and filt_why == "LATE_ENTRY" and not t_late:
-                passes = True
-            tag, direction, why, drift, aw = live_r, forced_dir, live_r, t_drift, None
-            if not passes and filt_why == "AI_DIR_FILTERED":
-                filt_why = "FORCED_FILTERED"
-    edge = tag in ("FORCED", "AI_DIR") + ARB_RULES and _hour_edge(direction, rk)   # 24.12: покупка у верха / продажа у низа часа
+    tshadow = []                                                      # тень HOUR_EDGE
+    edge = tag in ("FORCED", "AI_DIR") and _hour_edge(direction, rk)   # 24.12: покупка у верха / продажа у низа часа
     if edge and OVERLAY_MODE.get("HOUR_EDGE") != "off":
         e_dir = "SELL" if direction == "BUY" else "BUY"
         e_drift = _entry_drift_atr(res, e_dir, live_px)
@@ -831,7 +665,7 @@ def analyze_pair_every_candle(pair):
             and not _trend_ok(direction, res["trend_m5"], res["trend_m15"])):      # 27.12
         passes, filt_why = False, "AI_DIR_AGAINST_TREND"
     # 26.12: предупреждение — по цене входа (к ней цена могла уйти от края), а тень и экзамен выше — по-прежнему по закрытию свечи
-    if (OVERLAY_MODE.get("HOUR_EDGE") != "off" and tag in ("FORCED", "AI_DIR") + ARB_RULES
+    if (OVERLAY_MODE.get("HOUR_EDGE") != "off" and tag in ("FORCED", "AI_DIR")
             and _hour_edge(direction, rk if live_px is None else _rank60(raw1, live_px))):
         warns = warns + ["HOUR_EDGE_" + direction]
     srv = None
@@ -852,32 +686,17 @@ def analyze_pair_every_candle(pair):
             passes, filt_why = False, "SIGNAL_RULE_SKIP"
     if passes and ctr_sig:
         passes, filt_why = False, "CENTER_PRIORITY"
-    sh_pass, sh_why = False, None
-    if shadow:                                                        # 18.12: прошла бы тень фильтры, будь она в бою
-        sh_pass, sh_why = True, "SHADOW_MODE"
-        s_drift = _entry_drift_atr(res, shadow[1], live_px)
-        if hard:
-            sh_pass, sh_why = False, hard[0]
-        elif FORCED_AI_FILTER and air and "PRICE_STEP_RECENT" in FORCED_AI_BLOCK and air["step"]:
-            sh_pass, sh_why = False, "FORCED_AI_PRICE_STEP_RECENT"
-        elif FORCED_AI_FILTER and air and FORCED_AI_MIN_ER is not None and air["er60"] < FORCED_AI_MIN_ER:
-            sh_pass, sh_why = False, "FORCED_AI_LOW_ER"
-        elif LATE_ENTRY_MAX_ATR is not None and s_drift is not None and s_drift > LATE_ENTRY_MAX_ATR:
-            sh_pass, sh_why = False, "LATE_ENTRY"
-        elif ctr_sig:
-            sh_pass, sh_why = False, "CENTER_PRIORITY"
-
     res.update(prob=50.0, points=0, agree=0, grade="C", lean=lean, ai_grade=aw)
     if passes:
         res.update(dir=direction,
-                   expiry=_c_expiry("FORCED" if tag in ("FORCED_FLIP", "RANGE_EDGE", "AI_DIR", "HOUR_EDGE") + ARB_RULES else tag),
+                   expiry=_c_expiry("FORCED" if tag in ("AI_DIR", "HOUR_EDGE") else tag),
                    setup=tag, reasons=[why] + warns)
     else:
         res.update(dir="NONE", expiry=None, setup=None, reasons=[filt_why])
         _ac = globals().get("_PO_AUTOSCAN")
         manual = not (_ac is not None and _ac.get())
         if (ALWAYS_DIRECTION and manual and not ctr_sig and direction in ("BUY", "SELL")
-                and tag in ("FORCED", "AI_DIR", "HOUR_EDGE") + ARB_RULES):                     # 19.12: по запросу — направление всегда
+                and tag in ("FORCED", "AI_DIR", "HOUR_EDGE")):                     # 19.12: по запросу — направление всегда
             res.update(dir=direction, expiry=_c_expiry("FORCED"), setup=tag, advisory=True, reasons=[filt_why] + warns)
 
     # 27.12: цена входа — на момент готового сигнала. Выше она взята до расчёта (~1,2 с), и за это время цена успевала уйти.
@@ -908,20 +727,16 @@ def analyze_pair_every_candle(pair):
                     "ctr_p2": (cdec.get("p") or {}).get(2),
                     "ctr_verdict": fv.get("verdict") if fv else None, "ctr_pwin": fv.get("p_win") if fv else None,
                     "sr_verdict": srv,                                    # 18.12: правило по журналу сигналов
-                    "flip_from": flip_from,                               # 18.12: каким было направление FORCED до разворота
+                    "flip_from": flip_from,                               # 18.12: каким было направление до разворота
                     "rank60": round(rk + 0.5, 3) if rk is not None else None,   # 18.12: место цены в диапазоне часа: 0 — дно, 1 — вершина
                     "forced_dir": forced_dir,                             # 18.12: направление FORCED на этой свече
-                    "rng_lo": rng["lo"] if rng else None, "rng_hi": rng["hi"] if rng else None,
-                    "rng_pos": rng["pos"] if rng else None, "rng_w_atr": rng["w_atr"] if rng else None,
-                    "rng_er": rng["er"] if rng else None, "rng_n": rng["n"] if rng else None,
-                    "rng_touch": min(rng["t_top"], rng["t_bot"]) if rng else None,
                     **_ctr_side(pair, res["bar_close"]),                  # 18.12: куда смотрит центр (тень)
                     # 19.12: направление по запросу: кто дал (CENTER / FORCED), уровень уверенности, P центра за направление
                     "aw_src": aw["source"] if aw else None, "aw_grade": aw["grade"] if aw else None,
                     "aw_p": aw["p_dir"] if aw else None,
                     "args": _args_js(pair, res["bar_close"]),             # 24.12: доводы с весами и новые сочетания (тень)
                 }
-                exp = _c_expiry("FORCED" if tag in ("FORCED_FLIP", "RANGE_EDGE", "AI_DIR", "HOUR_EDGE") + ARB_RULES else tag)
+                exp = _c_expiry("FORCED" if tag in ("AI_DIR", "HOUR_EDGE") else tag)
                 if passes:
                     log_signal(pair, direction, 50.0, exp, res["entry_price"],
                                dict(extra, setup=tag), ts=ts)
@@ -937,15 +752,7 @@ def analyze_pair_every_candle(pair):
                                dict(extra, setup=tag + "_OFF"), ts=ts)
                     if LIVE_TRACK_OFF:                            # отсеянные — тоже по живой цене (в Telegram не идут)
                         _track(pair, direction, exp, tag + "_OFF", ts, live_px, live_ts)
-                if shadow:                                        # 18.12: тень надстройки — всегда по живой цене (экзамен)
-                    s_tag, s_dir = shadow[0], shadow[1]
-                    s_exp = _c_expiry("FORCED")
-                    log_signal(pair, s_dir, 50.0, s_exp, res["entry_price"], dict(
-                        extra, setup=s_tag + "_OFF", flip_from=shadow[4],
-                        reasons=json.dumps([sh_why] + ([shadow[2]] if sh_pass else []) + warns, ensure_ascii=False),
-                        entry_drift_atr=_entry_drift_atr(res, s_dir, live_px)), ts=ts)
-                    _track(pair, s_dir, s_exp, s_tag + "_OFF", ts, live_px, live_ts)
-                for r, t_ok, t_why, t_dir, t_from in tshadow:     # 19.12: тени правил «центр против FORCED», 24.12: HOUR_EDGE
+                for r, t_ok, t_why, t_dir, t_from in tshadow:     # 24.12: тень HOUR_EDGE
                     s_exp = _c_expiry("FORCED")
                     log_signal(pair, t_dir, 50.0, s_exp, res["entry_price"], dict(
                         extra, setup=r + "_OFF", flip_from=t_from, entry_drift_atr=_entry_drift_atr(res, t_dir, live_px),
@@ -1017,13 +824,8 @@ def late_entry_report():
 print("✅ PATCH v10 AI Decision Brain загружен (+ фильтр позднего входа "
       f"{LATE_ENTRY_MAX_ATR} ATR).")
 print("   A/B управление:", "ВКЛ" if AI_BRAIN_ENABLED else "ВЫКЛ")
-print("   RANGE_EDGE (отбой от границ боковика, коридор — динамически):",
-      f"{RANGE_EDGE_MIN_N}–{RANGE_EDGE_MAX_N} свечей, ≤ {RANGE_EDGE_MAX_ATR:g} ATR, касаний ≥ {RANGE_EDGE_TOUCHES}, край {RANGE_EDGE_ZONE:.0%}, "
-      f"рынки {', '.join(RANGE_EDGE_MARKETS) or '—'}" if RANGE_EDGE and RANGE_EDGE_MARKETS else "ВЫКЛ")
-print("   FORCED_FLIP (разворот у края часа):", f"крайние {(0.5 - FORCED_FLIP_EDGE) * 100:.0f}% диапазона часа, рынки {', '.join(FORCED_FLIP_MARKETS) or '—'}"
-      if FORCED_FLIP_EDGE is not None and FORCED_FLIP_MARKETS else "ВЫКЛ")
-print("   Надстройки FORCED:", ", ".join(f"{k} — {v}" for k, v in OVERLAY_MODE.items()),
-      f"(exam: в бой после ≥ {OVERLAY_EXAM_MIN_N} сделок в тени, HOUR_EDGE — ≥ {OVERLAY_EXAM_SIZE['HOUR_EDGE'][0]}, с нижней границей выше безубытка; print(overlay_report()))")
+print("   Надстройка HOUR_EDGE:", OVERLAY_MODE["HOUR_EDGE"],
+      f"(exam: в бой после ≥ {OVERLAY_EXAM_SIZE['HOUR_EDGE'][0]} сделок в тени с нижней границей выше безубытка; print(overlay_report()))")
 print("   Блокеры C-сигналов:", ", ".join(C_BLOCK_WARNS) or "нет", "| при COOLDOWN (недавний A/B по паре) C не выдаётся")
 print("   Экспирация: НЕ ИЗМЕНЯЕТСЯ — берётся из существующих настроек _decide().")
 print("   Quant-модель:", "загружена" if globals().get("_QUANT", {}).get("obj") else "не загружена — A/B остаются на старой логике")
