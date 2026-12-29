@@ -372,16 +372,25 @@ class FableJournal:
 
     def __init__(self, path):
         self.path, self.lock = path, threading.Lock()
-        with self._con() as c:
-            c.execute(f"CREATE TABLE IF NOT EXISTS votes ({', '.join(self.COLS)})")
-            have = {r[1] for r in c.execute("PRAGMA table_info(votes)")}
-            for k in self.ADDED:
-                if k not in have:
-                    c.execute(f"ALTER TABLE votes ADD COLUMN {k}")
-            c.execute("CREATE TABLE IF NOT EXISTS errors (ts, pair, error, cost_usd)")
+        self._con().close()
 
     def _con(self):
-        return sqlite3.connect(self.path, timeout=30)
+        """Соединение с журналом. Таблицы создаются и здесь: файл могли убрать в архив, пока бот работает."""
+        con = sqlite3.connect(self.path, timeout=30)
+        try:
+            have = {r[1] for r in con.execute("PRAGMA table_info(votes)")}
+            if not have.issuperset(self.COLS):
+                with con:
+                    con.execute(f"CREATE TABLE IF NOT EXISTS votes ({', '.join(self.COLS)})")
+                    have = {r[1] for r in con.execute("PRAGMA table_info(votes)")}
+                    for k in self.ADDED:
+                        if k not in have:
+                            con.execute(f"ALTER TABLE votes ADD COLUMN {k}")
+                    con.execute("CREATE TABLE IF NOT EXISTS errors (ts, pair, error, cost_usd)")
+        except Exception:
+            con.close()
+            raise
+        return con
 
     def _run(self, sql, args):
         with self.lock:
