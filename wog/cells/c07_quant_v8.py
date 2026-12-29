@@ -550,7 +550,7 @@ def _digest_line(res):
             line += " • модель " + ("✅ согласна" if md == res["dir"] else "⚠️ против")
         else:
             line += f" • модель {res['model_conf'] * 100:.0f}%"
-    warns = [REASON_TRANSLATE_RU.get(r, "") for r in res["reasons"] if r in ("OUT_OF_SESSION", "LOW_VOLATILITY", "SPIKE")]
+    warns = [REASON_TRANSLATE_RU.get(r, "") for r in res["reasons"] if r in ("OUT_OF_SESSION", "LOW_VOLATILITY", "SPIKE", "HOUR_EDGE_BUY", "HOUR_EDGE_SELL")]
     if warns:
         line += "\n   ⚠️ " + ", ".join(w for w in warns if w)
     return line
