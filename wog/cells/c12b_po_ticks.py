@@ -8,7 +8,7 @@
 # print(po_ticks_status()) — сколько тиков записано. Запись идёт только пока бот работает.
 import os, time, threading, collections, gzip, shutil
 
-PO_TICK_PAIRS = ["EUR/USD", "EUR/USD OTC", "AUD/CAD OTC"]   # [] — запись выключена; 22.12: включена для проверки микродвижений
+PO_TICK_PAIRS = []   # [] — запись выключена; "EUR/USD", "EUR/USD OTC", "AUD/CAD OTC"
 PO_FROZEN_SEC = 300                # 26.12: цена реальной пары стоит дольше — рынок закрыт: ни тики, ни свечи в архив не пишутся
 PO_TICK_DIR   = os.path.join(os.path.dirname(LOG_FILE), "ticks_po")
 

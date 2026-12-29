@@ -182,6 +182,8 @@ def _read_log_all():
     arch = _ARCH_CACHE["df"]
     if arch is None or arch.empty:
         return cur
+    if cur.empty:                                              # 29.12: журнал только что перенесён в архив — новых строк ещё нет
+        return arch.copy()
     d = pd.concat([arch, cur], ignore_index=True)
     k = [c for c in _LOG_KEY if c in d.columns]
     return d.drop_duplicates(subset=k, keep="last").reset_index(drop=True) if k else d
@@ -305,10 +307,10 @@ async def _h_feed(request):
     n = min(int(request.query.get("n", PANEL_FEED_ROWS)), 200)
     if request.query.get("src") == "fable":
         return _ok({"rows": await asyncio.to_thread(_fable_feed, n)})
-    df = await asyncio.to_thread(_read_log)
+    df = await asyncio.to_thread(_read_log_all)                # 29.12: вместе с архивом — после переноса журнала лента не пустеет
     if df.empty:
         return _ok({"rows": []})
-    df = df[df["direction"].isin(["BUY", "SELL"])]
+    df = df[df["direction"].isin(["BUY", "SELL"])].sort_values("timestamp_utc", kind="stable")
     if "setup" in df.columns:
         df = df[~_shadow_or_off(df["setup"])]
     df = df.tail(n).iloc[::-1]
