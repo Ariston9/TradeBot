@@ -201,28 +201,38 @@ def _long_run(raw5):
     return "BUY" if up >= 2 else "SELL" if dn >= 2 else None
 
 
-# 29.12: ход свечей M1 — три фазы. Ход: за 5 закрытых свечей цена прошла от 2 обычных ходов (среднее тело за час × √5).
+# 29.12: ход свечей M1 — четыре фазы. Ход: за 5 закрытых свечей цена прошла от 2 обычных ходов (среднее тело за час × √5).
 # Ход помнится ещё 2 свечи, и последняя закрытая свеча говорит, что с ним стало:
 #   RUN — свеча идёт дальше (тело от 0,5 среднего) → вход по ходу; PULLBACK — такая же свеча против хода → вход по откату;
+#   FADE — после свечи от 1 среднего тело вдвое меньше прошлого или ещё короче → ход затухает, вход против хода;
 #   STOP — тело меньше 0,5 среднего → ход остановился, остаётся направление центра.
+# С 15-й секунды минуты «последней» считается свеча, которая идёт сейчас (по живой цене): 29.12 AUD/NZD OTC 22:21 вошёл
+# на 59-й секунде по ходу закрытой свечи, а текущая уже затухала. Границы тела для неё меньше: × √(секунд / 60).
+# Затухание: Exness, 6 мес., 18 пар — против хода 50,8% из 50 тыс. на 30-й секунде; OTC, свечи — 50,5% из 6 тыс.
 # Журнал голосов 19–29.12, 1 мин, OTC: 56,7% → 57,6% WIN из 231 (70 LOSE стали WIN, 68 WIN стали LOSE) — в пределах случайности.
 # REAL: 52,1% → 51,1% из 188, а в архиве вход по ходу на REAL 48,2–48,5% из 171 тыс.: там хуже, вернуть пометку — "mark".
 # Режимы как у LONG_RUN. Если M1 развернул или подтвердил сигнал, правило M5 его уже не трогает.
 M1_PHASE = {"REAL": "flip", "OTC": "flip"}   # REAL — тоже вход по ходу, решение 29.12
 M1_PHASE_MOVE, M1_PHASE_BODY = 2.0, 0.5
+M1_PHASE_LIVE_SEC = 15                 # с какой секунды смотреть на текущую свечу; None — только закрытые
 REASON_TRANSLATE_RU["M1_RUN_FLIP"] = "Развёрнут по ходу свечей M1 (центр был против хода)"
 REASON_TRANSLATE_RU["M1_RUN_ALONG"] = "🕯 По ходу свечей M1"
 REASON_TRANSLATE_RU["M1_RUN_AGAINST"] = "⚠️ Против хода свечей M1"
 REASON_TRANSLATE_RU["M1_PULLBACK_FLIP"] = "Развёрнут по откату на M1 (центр был за прежний ход)"
 REASON_TRANSLATE_RU["M1_PULLBACK_ALONG"] = "↩️ По откату на M1"
 REASON_TRANSLATE_RU["M1_PULLBACK_AGAINST"] = "⚠️ Против отката на M1"
+REASON_TRANSLATE_RU["M1_FADE_FLIP"] = "Развёрнут: ход свечей M1 затухает (центр был за ход)"
+REASON_TRANSLATE_RU["M1_FADE_ALONG"] = "🔻 Ход свечей M1 затухает, вход против него"
+REASON_TRANSLATE_RU["M1_FADE_AGAINST"] = "⚠️ Ход свечей M1 затухает, а сигнал по ходу"
 REASON_TRANSLATE_RU["M1_STOP"] = "⏸ Ход свечей M1 остановился"
 RUN_MARKS = ("LONG_RUN_FLIP", "LONG_RUN_ALONG", "LONG_RUN_AGAINST", "M1_RUN_FLIP", "M1_RUN_ALONG", "M1_RUN_AGAINST",
-             "M1_PULLBACK_FLIP", "M1_PULLBACK_ALONG", "M1_PULLBACK_AGAINST", "M1_STOP")   # строки под сигналом (c07)
+             "M1_PULLBACK_FLIP", "M1_PULLBACK_ALONG", "M1_PULLBACK_AGAINST",
+             "M1_FADE_FLIP", "M1_FADE_ALONG", "M1_FADE_AGAINST", "M1_STOP")   # строки под сигналом (c07)
 
 
-def _m1_phase(raw1):
-    """Фаза хода по закрытым M1: (фаза, сторона входа). ("STOP", None) — ход остановился, (None, None) — хода нет или мало свечей."""
+def _m1_phase(raw1, px=None, sec=None):
+    """Фаза хода по закрытым M1 и текущей свече (px — живая цена, sec — секунд с закрытия последней):
+    (фаза, сторона входа). ("STOP", None) — ход остановился, (None, None) — хода нет или мало свечей."""
     try:
         o, c = (raw1[k].astype(float).to_numpy()[-67:] for k in ("open", "close"))
     except Exception:
@@ -239,10 +249,21 @@ def _m1_phase(raw1):
             break
     if not run:
         return None, None
-    k, lim = run * float(c[66] - o[66]), M1_PHASE_BODY * float(a[6:66].mean())
-    if abs(k) < lim or lim <= 0:
+    unit = float(a[6:66].mean())
+    if unit <= 0:
+        return None, None
+    prev, k = (run * float(c[i] - o[i]) / unit for i in (65, 66))
+    f = 1.0
+    if px is not None and sec is not None and M1_PHASE_LIVE_SEC is not None and M1_PHASE_LIVE_SEC <= sec <= 75:
+        prev, k, f = k, run * float(px - c[66]) / unit, (min(sec, 60.0) / 60) ** 0.5
+    if k <= -M1_PHASE_BODY * f:
+        phase, side = "PULLBACK", -run
+    elif prev >= 1 and k < 0.5 * prev * f:
+        phase, side = "FADE", -run
+    elif k < M1_PHASE_BODY * f:
         return "STOP", None
-    phase, side = ("RUN", run) if k > 0 else ("PULLBACK", -run)
+    else:
+        phase, side = "RUN", run
     return phase, "BUY" if side > 0 else "SELL"
 
 
@@ -297,7 +318,7 @@ def ai_trend_report():
     d = d.assign(_t=pd.to_datetime(d["timestamp_utc"], utc=True, errors="coerce"))
     st = d["setup"].astype(str)
     d = d[((st == "AI_DIR") | ((st == "AI_DIR_OFF") & why.str.contains("AI_DIR_AGAINST_TREND")))
-          & ~why.str.contains("LONG_RUN_FLIP|M1_RUN_FLIP|M1_PULLBACK_FLIP")   # 29.12: развёрнутые по ходу — не направление центра
+          & ~why.str.contains("LONG_RUN_FLIP|M1_RUN_FLIP|M1_PULLBACK_FLIP|M1_FADE_FLIP")   # 29.12: развёрнутые по ходу — не направление центра
           & d["pair"].astype(str).str.endswith(" OTC") & d["result"].isin(["WIN", "LOSE"])
           & (d["_t"] >= pd.Timestamp(AI_TREND_SINCE, tz="UTC"))].sort_values("_t", kind="stable")
     ok = pd.Series([_trend_ok(a, b, c) for a, b, c in zip(d["direction"], d["trend_m5"], d["trend_m15"])], index=d.index, dtype=bool)
@@ -337,7 +358,9 @@ def long_run_report():
                            ("LONG_RUN_AGAINST", "M5, против хода"), ("M1_RUN_FLIP", "M1, развёрнуты по ходу"),
                            ("M1_RUN_ALONG", "M1, по ходу"), ("M1_RUN_AGAINST", "M1, против хода"),
                            ("M1_PULLBACK_FLIP", "M1, развёрнуты по откату"), ("M1_PULLBACK_ALONG", "M1, по откату"),
-                           ("M1_PULLBACK_AGAINST", "M1, против отката"), ("M1_STOP", "M1, ход остановился")):
+                           ("M1_PULLBACK_AGAINST", "M1, против отката"), ("M1_FADE_FLIP", "M1, развёрнуты на затухании"),
+                           ("M1_FADE_ALONG", "M1, на затухании против хода"), ("M1_FADE_AGAINST", "M1, на затухании по ходу"),
+                           ("M1_STOP", "M1, ход остановился")):
             g = d[m & why.str.contains(code)]
             w, n = int((g["result"] == "WIN").sum()), len(g)
             if n:
@@ -661,7 +684,8 @@ def analyze_pair_every_candle(pair):
             aw = None
     lr_ok = tag in ("FORCED", "AI_DIR") and direction in ("BUY", "SELL")
     m1_mode = M1_PHASE.get(mkt, "off") if lr_ok else "off"            # 29.12: фаза хода M1 — ход, откат, остановка
-    phase, run_side = _m1_phase(raw1) if m1_mode != "off" else (None, None)
+    phase, run_side = (_m1_phase(raw1, live_px, (live_ts - res["bar_close"]).total_seconds() if live_ts is not None else None)
+                       if m1_mode != "off" else (None, None))
     run_mark = ["M1_STOP"] if phase == "STOP" else []
     run_code, run_mode = f"M1_{phase}", m1_mode
     if not run_side or m1_mode != "flip":                             # M1 направление не решает — слово за длинными свечами M5
