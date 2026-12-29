@@ -1,7 +1,7 @@
 # ======================================================================
 # FABLE RUNTIME (24.12): сигнал Claude Fable 5.2 по кнопке в Telegram. Расчёт — wog/fable_center.py.
 # Под списком пар — раздел «🧠 FABLE»: частые пары (FABLE_PAIRS), «📋 Все пары» — весь список WOG, и срок сделки 1, 2, 3 или 5 мин. Нажатие на пару = один платный запрос:
-# снимок рынка → ответ модели (покупать / продавать) → предел цены входа и срок сигнала, пометка слабых сигналов кодом → сообщение → исход по живой цене в журнал
+# снимок рынка → ответ модели (покупать / продавать) → предел цены входа и срок сигнала → сообщение → исход по живой цене в журнал
 # fable_runtime.sqlite3. Сама модель ничего не запускает: без нажатия запросов нет. На сигналы WOG и автосканер не влияет.
 #
 # Ключ: Colab → слева «🔑 Секреты» → ANTHROPIC_API_KEY (доступ для ноутбука — включить).
@@ -9,6 +9,8 @@
 #   print(fable_status())       # сколько ответов, расход сегодня, последняя ошибка
 #   print(fable_report())       # итоги против безубытка
 #   print(fable_last(5))        # последние ответы с причинами
+#   fable_compare()             # сравнить варианты инструкции на записанных моментах: сначала только цена, запуск — run=True (платно)
+#   print(fable_compare_report())   # итоги сравнения, обычно готовы в течение часа
 # ======================================================================
 import os, threading, importlib, time, json, asyncio
 import pandas as pd
@@ -24,6 +26,8 @@ FABLE_VOTES = os.path.join(os.path.dirname(LOG_FILE), "fable_runtime.sqlite3")  
 
 import wog.fable_center as _fb
 importlib.reload(_fb)
+import wog.fable_compare as _fcmp
+importlib.reload(_fcmp)
 _fb.CFG["min_payout"] = PO_MIN_PAYOUT
 FABLE_J = _fb.FableJournal(FABLE_VOTES)
 _FB_CNT = {"asked": 0, "ok": 0, "errors": 0, "last_err": "", "since": pd.Timestamp.now(tz="UTC")}
@@ -103,7 +107,7 @@ def _fable_title(pair, expiry):
 
 
 def _fable_text(row):
-    """Сообщение по ответу модели: всегда сторона; слабый сигнал — с пометкой."""
+    """Сообщение по ответу модели: всегда сторона."""
     p = max(row["p_up"], 1 - row["p_up"]) * 100
     be = _fb._mk.breakeven(row["pair"], row["payout"]) * 100
     buy = row["side"] == "BUY"
@@ -117,8 +121,6 @@ def _fable_text(row):
     L = [_FB_SIDE[row["side"]], f"💵 Цена: {_fmt_px(row['price'])} (цена анализа {_fmt_px(row['reference_price'])})",
          f"🚧 Входить не {'дороже' if buy else 'дешевле'} {_fmt_px(limit)} и до {until}",
          f"📊 Оценка модели: {'рост' if row['side'] == 'BUY' else 'падение'} {round(p, 1):g}%, для безубытка нужно больше {be:.1f}%"]
-    if row["blocks"]:
-        L.append("⚠️ Слабый сигнал: " + ", ".join(_fb.BLOCK_RU[b] for b in row["blocks"].split(",")))
     L.append(f"💬 {row['reason']}")
     return _fable_title(row["pair"], row["expiry"]) + "\n\n" + "\n".join(L)
 
@@ -163,13 +165,12 @@ def _fable_cycle(pair, expiry, say, free=lambda: None):
     shown = lambda v: float(_fmt_px(v))                             # сверяем цены такими, какими их видит человек
     lim = {k: v if k == "valid_until" else shown(v) for k, v in _fb.entry_limits(d, px_ask, atr, t_ask).items()}
     bad = "NO_LIVE" if px is None else _fb.rejected(d["side"], lim, shown(px), now)       # модель повторно не спрашиваем
-    blocks = ([bad] if bad else []) + _fb.check(d, pair, pay)
     final = "BLOCKED" if px is None else "REJECTED" if bad else "TRADE"
     iso = pd.Timestamp(now, unit="s", tz="UTC").isoformat()
     row = {"ts": iso, "pair": pair, "otc": int(pair.endswith(" OTC")), "bar_close": bar_close.isoformat(), "expiry": expiry, "model": FABLE_MODEL,
            "version": _fb.version(FABLE_EFFORT, FABLE_MODEL), "p_up": d["p_up"], "action": d["action"], "side": d["side"], "reason": d["reason"], **lim,
            "valid_until": pd.Timestamp(lim["valid_until"], unit="s", tz="UTC").isoformat(), "payout": pay, "atr": atr, "ask_price": px_ask, "delay_sec": round(delay, 1),
-           "latency_sec": round(lat, 2), "price": px, "price_ts": iso, "final": final, "blocks": ",".join(blocks) or None,
+           "latency_sec": round(lat, 2), "price": px, "price_ts": iso, "final": final, "blocks": bad or None,
            "in_tok": u.input_tokens, "out_tok": u.output_tokens, "cache_r": u.cache_read_input_tokens or 0,
            "cache_w": u.cache_creation_input_tokens or 0, "cost_usd": round(_fb.cost_usd(u), 5), "payload": json.dumps(payload, ensure_ascii=False)}
     text = _fable_text(row) if px is not None else f"{_fable_title(pair, expiry)}\n\n⚠️ Пока модель отвечала, живая цена пропала. Попробуйте ещё раз"
@@ -177,7 +178,7 @@ def _fable_cycle(pair, expiry, say, free=lambda: None):
     rowid = FABLE_J.log(row)
     _FB_CNT["ok"] += 1
     print(f"🧠 FABLE [{pair}] {d['action']} {expiry} мин, рост {d['p_up'] * 100:.0f}% · {final}"
-          + (f" ⚠️ {', '.join(_fb.BLOCK_RU[b] for b in blocks)}" if blocks else "") + f" · от нажатия {now - t0:.0f} с")
+          + (f" ⚠️ {_fb.BLOCK_RU[bad]}" if bad else "") + f" · от нажатия {now - t0:.0f} с")
     free()
 
     end = now + expiry * 60
@@ -285,6 +286,27 @@ async def _fable_cb(cb):
 if not getattr(dp, "_fable_registered", False):                     # метка на самом dp: повторный запуск ячейки 3 создаёт новый dp
     dp.callback_query(lambda c: (c.data or "").startswith("FBL|"))(_fable_cb)
     dp._fable_registered = True
+
+
+FABLE_COMPARE = os.path.join(os.path.dirname(LOG_FILE), "fable_compare.json")
+
+
+def fable_compare(run=False):
+    """Варианты инструкции на записанных моментах. Без run=True ничего не отправляет. В дневной лимит FABLE_DAILY_USD не входит."""
+    df = FABLE_J.frame(payload=True)
+    n, k = len(_fcmp.moments(df)), len(_fcmp.variants())
+    if not run:
+        return print(f"🧪 {n} моментов × {k} варианта = {n * k} ответов, около ${n * k * _fcmp.COST:.0f}. Запустить: fable_compare(run=True)")
+    cl = _fable_client()
+    if cl is None:
+        return print("⚠️", _FB_CLIENT["err"])
+    batch, m = _fcmp.start(cl.with_options(timeout=300), df, FABLE_COMPARE, FABLE_MODEL, FABLE_EFFORT)
+    print(f"🧪 Отправлено {m} запросов (пакет {batch}). Итоги: print(fable_compare_report())")
+
+
+def fable_compare_report():
+    cl = _fable_client()
+    return _FB_CLIENT["err"] if cl is None else _fcmp.report(cl.with_options(timeout=300), FABLE_J.frame(payload=True), FABLE_COMPARE)
 
 
 def fable_ping():
