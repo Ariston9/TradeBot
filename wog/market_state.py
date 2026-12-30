@@ -7,7 +7,9 @@
   agree — ALIGNED (M5 и M15 в одну сторону, M1 не против), PULLBACK (M1 против общего хода M5 и M15), CONFLICT (M5 против M15),
           PARTIAL (ход виден только на одном из M5 и M15), NONE (на M5 и M15 хода нет);
   phase — START / RUN / FADE: ход последних 30 минут начался, продолжается или затухает; NONE — хода нет;
-  flat  — CORRIDOR (узкий ровный диапазон за час) / SAW (рваная пила); None — не боковик;
+  accel — ACCEL (ход последних 10 минут в 1,5 раза быстрее прошлых 10) / PARABOLIC (разгон трёх десяток подряд и рывок в конце) / NONE;
+  flat  — боковик: CORRIDOR (узкий диапазон за час) / SAW (цена часто меняет направление, ход не меньше обычного) / DRIFT (широкий, без частых смен);
+  level, change — волатильность: LOW / NORMAL / HIGH к обычной для пары и UP / FLAT / DOWN к предыдущим 30 минутам;
   brk   — BREAK (вышла за границы прошлых 30 минут и держится) / FALSE_BREAK (вышла и вернулась); None — пробоя нет;
   dead  — волатильность ниже 0,65 обычной для пары, цена почти стоит.
 state — главное из них для подписи, side — его сторона (+1 вверх, −1 вниз, 0 — нет). Сторону сделки модуль не выбирает.
@@ -21,15 +23,23 @@ import pandas as pd
 PARAMS = {"z1": 0.8, "z5": 0.9, "z15": 0.9,      # порог хода M1 / M5 / M15
           "dead": 0.65,                           # волатильность ниже этой доли обычной — мёртвый рынок
           "corr": 1.6,                            # ширина часа (в обычных ходах × √60): уже — коридор, шире — пила
+          "box": 1.8,                             # пробой — только если прошлые 30 минут уже этого
           "brk": 1.5,                             # на сколько средних ходов цена должна выйти за границу
-          "fade": 0.35, "start": 0.35}            # доля хода: последние 10 мин против первых 20
+          "fade": 0.35, "start": 0.35,            # доля хода: последние 10 мин против первых 20
+          "acc": 1.5, "par": 2.0, "par_mid": 1.2,  # ускорение: во сколько раз быстрее; парабола: ход последних 10 мин и разгон до них
+          "v_saw": 1.15,                          # узкий диапазон — тоже пила, если минутный ход заметно больше обычного
+          "flip": 0.55,                           # пила: доля минут за полчаса, когда направление сменилось (у случайной цены 0,5)
+          "v_hi": 1.4, "v_up": 1.25, "v_dn": 0.8}  # волатильность: высокая; растёт / падает к предыдущим 30 минутам
 MIN_ROWS = 300                                    # свечей M1 до первого ответа (окно M15 — 240)
-STATES = ["DEAD", "FALSE_BREAK", "BREAK", "CONFLICT", "PULLBACK", "TREND_START", "TREND_FADE", "TREND", "PARTIAL",
-          "CORRIDOR", "SAW"]
+STATES = ["DEAD", "PARABOLIC", "FALSE_BREAK", "BREAK", "CONFLICT", "PULLBACK", "TREND_START", "TREND_ACCEL", "TREND_FADE", "TREND",
+          "PARTIAL", "CORRIDOR", "SAW", "DRIFT"]
 STATES_RU = {"DEAD": "тихий рынок, цена почти стоит", "FALSE_BREAK": "ложный пробой", "BREAK": "пробой", "CONFLICT": "спор M5 и M15",
              "PULLBACK": "откат внутри тренда", "TREND_START": "начало тренда", "TREND_FADE": "тренд затухает",
              "TREND": "общий тренд M1, M5, M15", "PARTIAL": "тренд не на всех таймфреймах", "CORRIDOR": "ровный коридор",
-             "SAW": "рваная пила"}
+             "SAW": "рваная пила, цена часто меняет направление", "DRIFT": "без тренда, широкий диапазон",
+             "PARABOLIC": "параболическое движение", "TREND_ACCEL": "тренд ускоряется"}
+LEVEL_RU = {"LOW": "низкая", "NORMAL": "обычная", "HIGH": "высокая"}
+CHANGE_RU = {"UP": "растёт", "FLAT": "", "DOWN": "падает"}
 
 
 def parts(m1):
@@ -43,11 +53,18 @@ def parts(m1):
         out[name] = (c - c.shift(step * n)) / (size * n ** 0.5)
     k20, k10 = base * 20 ** 0.5, base * 10 ** 0.5
     out["old"], out["new"] = (c.shift(10) - c.shift(30)) / k20, (c - c.shift(10)) / k10
+    out["m1"], out["m2"] = (c.shift(20) - c.shift(30)) / k10, (c.shift(10) - c.shift(20)) / k10    # ход по десяткам минут; третья — new
+    out["m5"] = (c - c.shift(5)) / k10
+    sg = np.sign(c.diff())
+    out["flips"] = ((sg * sg.shift() < 0) * 1.0).rolling(30).mean()
+    v15 = u.rolling(15).mean()
+    out["vch"] = v15 / u.rolling(30).mean().shift(15).replace(0, np.nan)
     usual = u.rolling(1000, min_periods=240).mean().replace(0, np.nan)
-    out["vol"] = u.rolling(15).mean() / usual
+    out["vol"] = v15 / usual
     out["width"] = (h.rolling(60).max() - l.rolling(60).min()) / (base * 60 ** 0.5)
     top, bot = h.rolling(30).max().shift(3), l.rolling(30).min().shift(3)       # границы без последних трёх свечей
     out["up"], out["dn"] = (h.rolling(3).max() - top) / base, (bot - l.rolling(3).min()) / base
+    out["box"] = (top - bot) / (base * 30 ** 0.5)                 # ширина этих 30 минут: пробой бывает из узкого диапазона, а не в разгар тренда
     out["c_up"], out["c_dn"] = (c - top) / base, (bot - c) / base
     return pd.DataFrame(out, index=m1.index)
 
@@ -64,23 +81,34 @@ def classify(P, params=None):
     a, b = s * old, s * new
     strong = np.maximum(a, b) >= p["z1"]
     phase = np.select([strong & (a < p["start"] * b), strong & (b < p["fade"] * a), strong], ["START", "FADE", "RUN"], default="NONE")
+    q1, q2, q5 = (s * P[k].to_numpy() for k in ("m1", "m2", "m5"))    # десятки минут вдоль хода s; b — последняя
+    acc = strong & (s == np.sign(new)) & (q2 > 0) & (b >= p["acc"] * q2)
+    par = acc & (b >= p["par"]) & (q1 > 0) & (q2 >= p["par_mid"] * q1) & (q5 >= 0.5 * b)
+    accel = np.select([par, acc], ["PARABOLIC", "ACCEL"], default="NONE")
     up, dn, cu, cd = (P[k].to_numpy() for k in ("up", "dn", "c_up", "c_dn"))
-    out_up, out_dn = up >= p["brk"], dn >= p["brk"]
-    held = np.select([cu >= p["brk"], cd >= p["brk"]], [1.0, -1.0], default=0.0)
+    box = P["box"].to_numpy() <= p["box"]
+    out_up, out_dn = box & (up >= p["brk"]), box & (dn >= p["brk"])
+    held = np.select([box & (cu >= p["brk"]), box & (cd >= p["brk"])], [1.0, -1.0], default=0.0)
     false = np.where((held == 0) & (out_up != out_dn), np.where(out_up & (cu < 0), -1.0, np.where(out_dn & (cd < 0), 1.0, 0.0)), 0.0)
     brk = np.where(held != 0, "BREAK", np.where(false != 0, "FALSE_BREAK", ""))
     dead = P["vol"].to_numpy() < p["dead"]
-    flat = np.where(agree == "NONE", np.where(P["width"].to_numpy() <= p["corr"], "CORRIDOR", "SAW"), "")
+    vol, vch = P["vol"].to_numpy(), P["vch"].to_numpy()
+    wide = P["width"].to_numpy() > p["corr"]
+    saw = (P["flips"].to_numpy() >= p["flip"]) & (wide | (vol >= p["v_saw"]))
+    flat = np.where(agree != "NONE", "", np.where(saw, "SAW", np.where(wide, "DRIFT", "CORRIDOR")))
+    level = np.select([vol < p["dead"], vol >= p["v_hi"]], ["LOW", "HIGH"], default="NORMAL")
+    change = np.select([vch >= p["v_up"], vch <= p["v_dn"]], ["UP", "DOWN"], default="FLAT")
     fs = phase == "START"
     ff = phase == "FADE"
     al = agree == "ALIGNED"
-    state = np.select([dead, brk == "FALSE_BREAK", brk == "BREAK", agree == "CONFLICT", agree == "PULLBACK", al & fs & (s == big),
-                       al & ff & (s == big), al, agree == "PARTIAL", flat == "CORRIDOR"], STATES[:-1], default="SAW")
-    side = np.select([dead, brk == "FALSE_BREAK", brk == "BREAK", agree == "CONFLICT", big != 0, agree == "PARTIAL"],
-                     [0.0, false, held, d15, big, np.where(d5 != 0, d5, d15)], default=0.0)
+    state = np.select([dead, par, brk == "FALSE_BREAK", brk == "BREAK", agree == "CONFLICT", agree == "PULLBACK", al & fs & (s == big),
+                       al & acc & (s == big), al & ff & (s == big), al, agree == "PARTIAL", flat == "CORRIDOR", flat == "SAW"],
+                      STATES[:-1], default="DRIFT")
+    side = np.select([dead, par, brk == "FALSE_BREAK", brk == "BREAK", agree == "CONFLICT", big != 0, agree == "PARTIAL"],
+                     [0.0, s, false, held, d15, big, np.where(d5 != 0, d5, d15)], default=0.0)
     ok = P[["z1", "z5", "z15", "vol", "width", "c_up"]].notna().all(axis=1).to_numpy()
-    D = pd.DataFrame({"state": state, "side": side, "agree": agree, "phase": phase, "run": s, "flat": flat, "brk": brk,
-                      "dead": dead, "d1": d1, "d5": d5, "d15": d15, "vol": P["vol"].to_numpy()}, index=P.index)
+    D = pd.DataFrame({"state": state, "side": side, "agree": agree, "phase": phase, "accel": accel, "run": s, "flat": flat, "brk": brk,
+                      "dead": dead, "d1": d1, "d5": d5, "d15": d15, "vol": vol, "level": level, "change": change}, index=P.index)
     D.loc[~ok, "state"] = None
     return D
 
@@ -95,20 +123,32 @@ def last(m1):
     if not isinstance(r["state"], str):
         return None
     return {"state": r["state"], "side": int(r["side"]), "agree": r["agree"], "phase": r["phase"], "flat": r["flat"], "brk": r["brk"],
-            "d1": int(r["d1"]), "d5": int(r["d5"]), "d15": int(r["d15"]), "vol": round(float(r["vol"]), 2)}
+            "d1": int(r["d1"]), "d5": int(r["d5"]), "d15": int(r["d15"]), "accel": r["accel"], "vol": round(float(r["vol"]), 2), "level": r["level"],
+            "change": r["change"]}
 
 
 def code(ms):
-    """Код пометки для сигнала: MS_PULLBACK_UP, MS_SAW…"""
-    return "MS_" + ms["state"] + {1: "_UP", -1: "_DOWN"}.get(ms["side"], "")
+    """Код пометки для сигнала: MS_PULLBACK_UP, MS_SAW, с волатильностью — MS_TREND_UP__HIGH_UP. Обычная ровная волатильность не пишется."""
+    out = "MS_" + ms["state"] + {1: "_UP", -1: "_DOWN"}.get(ms["side"], "")
+    lv, ch = ms.get("level", "NORMAL"), ms.get("change", "FLAT")
+    return out if (lv, ch) == ("NORMAL", "FLAT") else f"{out}__{lv}_{ch}"
+
+
+def _vol_text(state, lv, ch):
+    ru = ([] if state == "DEAD" and lv == "LOW" else [LEVEL_RU[lv]]) + ([CHANGE_RU[ch]] if CHANGE_RU[ch] else [])
+    return " • волатильность " + ", ".join(ru) if ru else ""
 
 
 def translations():
     """Тексты всех кодов для REASON_TRANSLATE_RU."""
     out = {}
     for k, ru in STATES_RU.items():
-        out["MS_" + k] = "🧭 Рынок: " + ru
         hint = {"CONFLICT": "старший тренд M15 ", "PULLBACK": "сам тренд ", "FALSE_BREAK": "цена вернулась "}.get(k, "")
-        for sfx, w in (("_UP", "вверх"), ("_DOWN", "вниз")):
-            out["MS_" + k + sfx] = f"🧭 Рынок: {ru}, {hint}{w}"
+        for sfx, w in (("", ""), ("_UP", "вверх"), ("_DOWN", "вниз")):
+            base = f"🧭 Рынок: {ru}" + (f", {hint}{w}" if w else "")
+            out["MS_" + k + sfx] = base
+            for lv in LEVEL_RU:
+                for ch in CHANGE_RU:
+                    if (lv, ch) != ("NORMAL", "FLAT"):
+                        out[f"MS_{k}{sfx}__{lv}_{ch}"] = base + _vol_text(k, lv, ch)
     return out

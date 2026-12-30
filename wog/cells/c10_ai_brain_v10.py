@@ -317,6 +317,11 @@ def market_state_report(min_n=1):
                 h = g[k.reindex(g.index)]
                 if len(h):
                     lines.append(line(f"      {nm}", h))
+        if "ms_level" in d.columns:
+            for lv, nm in _mst.LEVEL_RU.items():
+                g = d[m & (d["ms_level"] == lv)]
+                if len(g) >= max(min_n, 1):
+                    lines.append(line(f"   волатильность {nm}", g))
     lines.append(" Вывод по состоянию — не раньше 200 сделок в нём: до этого разница в 10 п. бывает случайной.")
     return "\n".join(lines)
 
@@ -347,7 +352,7 @@ def long_run_report():
 
 
 # 30.12: состояние рынка по M1, M5 и M15 вместе (wog/market_state.py): общий тренд, откат, спор таймфреймов, начало / затухание,
-# пробой, коридор или пила, тихий рынок. Пометка в сигнале и колонки в журнале; сторону и отбор сигналов не меняет.
+# ускорение и парабола, пробой, коридор или пила, тихий рынок, волатильность. Пометка в сигнале и колонки в журнале; сторону и отбор сигналов не меняет.
 MARKET_STATE = True
 import importlib as _il
 import wog.market_state as _mst
@@ -763,7 +768,8 @@ def analyze_pair_every_candle(pair):
                     # 30.12: состояние рынка: главное, его сторона, согласие M1/M5/M15, фаза, волатильность к обычной
                     "ms_state": mst["state"] if mst else None, "ms_side": mst["side"] if mst else None,
                     "ms_agree": mst["agree"] if mst else None, "ms_phase": mst["phase"] if mst else None,
-                    "ms_vol": mst["vol"] if mst else None,
+                    "ms_vol": mst["vol"] if mst else None, "ms_level": mst["level"] if mst else None,
+                    "ms_change": mst["change"] if mst else None, "ms_accel": mst["accel"] if mst else None,
                     "ai_sl21": round(air["sl21"], 3) if air else None,      # 16.12: наклон EMA21 в ATR — проверка входов на откате
                     # 17.12: центр решений на этой свече: решение, P(BUY) на 2 мин, вердикт по FORCED и P(выигрыш)
                     "ctr_dec": cdec.get("decision"), "ctr_reason": cdec.get("reason"),
