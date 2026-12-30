@@ -153,15 +153,6 @@ _AI_REGIME_CACHE = {}
 OVERLAY_MODE = {}
 
 
-# 27.12: AI_DIR на OTC только по тренду: M5 и M15 не против направления самого сигнала и хотя бы один за него
-# (FORCED_REQUIRE_TREND_ALIGN проверяет направление FORCED, а сторону потом выбирает центр). Журнал голосов 19–27.12, 1 мин:
-# по тренду 54,0% побед (569), остальные 50,3% (1455); на архиве свечей вход по тренду — только 50,3%. Поэтому сначала тень:
-#  "shadow" — сигналы не меняются, print(ai_trend_report()) сравнивает две группы; "live" — против тренда не отправляется
-#  (в журнале AI_DIR_OFF, на ручной запрос направление показывается с пометкой); "off" — выключено. Сам в бой не переходит.
-AI_TREND = "shadow"
-AI_TREND_SINCE = "2026-12-27 16:00"    # UTC; правило записано до этого момента, экзамен — только на сделках после него
-AI_TREND_EXAM_N = 300                  # экзамен один: первые N сделок по тренду
-REASON_TRANSLATE_RU["AI_DIR_AGAINST_TREND"] = "Сигнал не по тренду M5/M15 — отсеян фильтром тренда"
 # 29.12: пометка в каждом сигнале OTC (направление и отбор не меняет). Отправленные AI_DIR 22–29.12, 1 мин:
 # по тренду 55,1% побед (214), остальные 49,7% (330)
 REASON_TRANSLATE_RU["TREND_ALONG"] = "✅ По тренду M5 и M15"
@@ -306,42 +297,6 @@ REASON_TRANSLATE_RU.update({                                      # 26.12: па�
 REASON_TRANSLATE_RU["CENTER_SKIP"] = "AI-центр против этого FORCED (фильтр центра)"
 REASON_TRANSLATE_RU["CENTER_PRIORITY"] = "На этой свече сигнал AI-центра — FORCED не отправлен"
 REASON_TRANSLATE_RU["SIGNAL_RULE_SKIP"] = "AI-центр: правило по журналу сигналов против этого сигнала"
-
-
-def ai_trend_report():
-    """print(ai_trend_report()) — AI_DIR на OTC по тренду M5/M15 и остальные, только живая цена, сделки после AI_TREND_SINCE."""
-    head = f"AI_DIR на OTC по тренду M5/M15 (режим {AI_TREND}, с {AI_TREND_SINCE} UTC):"
-    d = _with_outcome(_stats_log())
-    if d.empty:
-        return head + "\n  сделок пока нет"
-    why = d["reasons"].astype(str) if "reasons" in d.columns else pd.Series("", index=d.index)
-    d = d.assign(_t=pd.to_datetime(d["timestamp_utc"], utc=True, errors="coerce"))
-    st = d["setup"].astype(str)
-    d = d[((st == "AI_DIR") | ((st == "AI_DIR_OFF") & why.str.contains("AI_DIR_AGAINST_TREND")))
-          & ~why.str.contains("LONG_RUN_FLIP|M1_RUN_FLIP|M1_PULLBACK_FLIP|M1_FADE_FLIP")   # 29.12: развёрнутые по ходу — не направление центра
-          & d["pair"].astype(str).str.endswith(" OTC") & d["result"].isin(["WIN", "LOSE"])
-          & (d["_t"] >= pd.Timestamp(AI_TREND_SINCE, tz="UTC"))].sort_values("_t", kind="stable")
-    ok = pd.Series([_trend_ok(a, b, c) for a, b, c in zip(d["direction"], d["trend_m5"], d["trend_m15"])], index=d.index, dtype=bool)
-
-    def line(name, g):
-        w, n = int((g["result"] == "WIN").sum()), len(g)
-        if not n:
-            return f"  {name}: сделок пока нет"
-        lo, hi = _ci(w, n)
-        return f"  {name}: {w / n * 100:.1f}% побед на {n} (95%: {lo:.1f}–{hi:.1f})"
-
-    a, b = d[ok], d[~ok]
-    lines = [head, line("все", d), line("по тренду", a), line("остальные", b)]
-    if len(b):
-        lines.append(f"  фильтр убрал бы: LOSE {int((b['result'] == 'LOSE').sum())}, WIN {int((b['result'] == 'WIN').sum())}")
-    x = a.head(AI_TREND_EXAM_N)
-    if len(x) < AI_TREND_EXAM_N:
-        lines.append(f"  экзамен: {len(x)} из {AI_TREND_EXAM_N} сделок по тренду")
-    else:
-        w = int((x["result"] == "WIN").sum())
-        lo = _ci(w, len(x))[0]
-        lines.append(f"  экзамен {'сдан' if lo > 50 else 'не сдан'}: {w / len(x) * 100:.1f}% на первых {len(x)}, нижняя граница {lo:.1f}% (нужно выше 50%)")
-    return "\n".join(lines)
 
 
 def market_state_report(min_n=1):
@@ -760,9 +715,6 @@ def analyze_pair_every_candle(pair):
             passes = True
     elif run_side:
         run_mark = [f"{run_code}_ALONG" if run_side == direction else f"{run_code}_AGAINST"] + run_mark
-    if (AI_TREND == "live" and passes and tag == "AI_DIR" and mkt == "OTC"
-            and not _trend_ok(direction, res["trend_m5"], res["trend_m15"])):      # 27.12
-        passes, filt_why = False, "AI_DIR_AGAINST_TREND"
     trend_mark = (["TREND_ALONG" if _trend_ok(direction, res["trend_m5"], res["trend_m15"]) else "TREND_NOT"]
                   if mkt == "OTC" and tag in ("FORCED", "AI_DIR") and direction in ("BUY", "SELL") else [])   # 29.12
     mst = (air or {}).get("ms")                                       # 30.12: состояние рынка — из уже готового расчёта центра, без ожидания
