@@ -120,11 +120,31 @@ def last(m1):
     if len(m1) < MIN_ROWS or (t[-1] - t[-MIN_ROWS]).total_seconds() > 60 * (MIN_ROWS + 15):
         return None
     r = classify(parts(m1).tail(1)).iloc[-1]
+    top, bot = float(m1["high"].iloc[-60:].max()), float(m1["low"].iloc[-60:].min())       # границы последнего часа
     if not isinstance(r["state"], str):
         return None
     return {"state": r["state"], "side": int(r["side"]), "agree": r["agree"], "phase": r["phase"], "flat": r["flat"], "brk": r["brk"],
             "d1": int(r["d1"]), "d5": int(r["d5"]), "d15": int(r["d15"]), "accel": r["accel"], "vol": round(float(r["vol"]), 2), "level": r["level"],
-            "change": r["change"]}
+            "change": r["change"], "top": top, "bot": bot, "pos": round((float(m1["close"].iloc[-1]) - bot) / (top - bot), 3) if top > bot else None}
+
+
+EDGE = 0.1                                        # у границы — в крайних 10% высоты коридора
+
+
+def edge(ms, px=None):
+    """Коридор или тихий рынок: +1 — цена у нижней границы часа или ниже, −1 — у верхней или выше, 0 — внутри; None — не тот рынок.
+    px — живая цена; без неё — цена закрытия последней свечи."""
+    if not ms or ms["state"] not in ("CORRIDOR", "DEAD") or ms.get("pos") is None:
+        return None
+    pos = ms["pos"] if px is None else (float(px) - ms["bot"]) / (ms["top"] - ms["bot"])
+    return -1 if pos >= 1 - EDGE else 1 if pos <= EDGE else 0
+
+
+def box_text(ms, px, fmt):
+    """Строка с границами для сигнала (только коридор и тихий рынок) или None."""
+    e = edge(ms, px)
+    return None if e is None else (f"📏 Границы за час: низ {fmt(ms['bot'])}, верх {fmt(ms['top'])} • цена "
+                                   + {1: "у нижней", -1: "у верхней", 0: "внутри"}[e])
 
 
 def code(ms):
