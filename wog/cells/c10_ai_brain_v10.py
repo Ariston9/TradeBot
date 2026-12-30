@@ -288,8 +288,8 @@ REASON_TRANSLATE_RU["SIGNAL_RULE_SKIP"] = "AI-центр: правило по ж
 
 
 def market_state_report(min_n=1):
-    """print(market_state_report()) — WIN / LOSE отправленных сигналов по состояниям рынка, живая цена, OTC и REAL отдельно."""
-    head = "Состояния рынка по M1, M5 и M15 (отправленные сигналы):"
+    """print(market_state_report()) — таблицы WIN / LOSE отправленных сигналов по состояниям рынка, живая цена, REAL и OTC отдельно."""
+    head = "Состояния рынка по M1, M5 и M15 (отправленные сигналы)"
     d = _with_outcome(_stats_log())
     if d.empty or "ms_state" not in d.columns:
         return head + "\n  сделок пока нет"
@@ -297,33 +297,41 @@ def market_state_report(min_n=1):
     if d.empty:
         return head + "\n  сделок пока нет"
     side = pd.to_numeric(d["ms_side"], errors="coerce").fillna(0) * np.where(d["direction"] == "BUY", 1, -1)
-    otc, lines = d["pair"].astype(str).str.endswith(" OTC"), [head]
+    otc, out = d["pair"].astype(str).str.endswith(" OTC"), [head]
 
-    def line(name, g):
+    def row(name, g):
         w, n = int((g["result"] == "WIN").sum()), len(g)
         lo, hi = _ci(w, n)
-        return f"{name}: WIN {w}, LOSE {n - w}, {w / n * 100:.1f}% (95%: {lo:.0f}–{hi:.0f})"
+        cells = [name, str(n), str(w), str(n - w), f"{w / n * 100:.1f}%", f"{lo:.0f}–{hi:.0f}%"]
+        for k in (side > 0, side < 0):                             # вход по стороне рынка и против неё: WIN / LOSE
+            r = g["result"][k.reindex(g.index)]
+            cells.append(f"{int((r == 'WIN').sum())} / {int((r == 'LOSE').sum())}" if len(r) else "—")
+        return cells
+
+    def table(first, blocks):
+        rows = [[first, "Сделок", "WIN", "LOSE", "% WIN", "95%", "По рынку", "Против"]]
+        size = [max(len(r[i]) for r in rows + [r for b in blocks for r in b]) for i in range(len(rows[0]))]
+        rule = lambda l, m, r: l + m.join("─" * (k + 2) for k in size) + r
+        text = lambda r: "│" + "│".join(f" {c:<{k}} " if i == 0 else f" {c:>{k}} " for i, (c, k) in enumerate(zip(r, size))) + "│"
+        res = [rule("┌", "┬", "┐"), text(rows[0])]
+        for b in blocks:
+            if b:
+                res += [rule("├", "┼", "┤")] + [text(r) for r in b]
+        return res + [rule("└", "┴", "┘")]
 
     for mkt, m in (("REAL", ~otc), ("OTC", otc)):
         if not m.any():
             continue
-        lines.append(line(f" {mkt}, все", d[m]))
-        for st in _mst.STATES:
-            g = d[m & (d["ms_state"] == st)]
-            if len(g) < max(min_n, 1):
-                continue
-            lines.append(line(f"   {_mst.STATES_RU[st]}", g))
-            for nm, k in (("по стороне рынка", side > 0), ("против", side < 0)):
-                h = g[k.reindex(g.index)]
-                if len(h):
-                    lines.append(line(f"      {nm}", h))
+        groups = [({"TREND": "общий тренд"}.get(st) or _mst.STATES_RU[st].split(",")[0], d[m & (d["ms_state"] == st)]) for st in _mst.STATES]
+        states = [row(nm, g) for nm, g in sorted(groups, key=lambda x: -len(x[1])) if len(g) >= max(min_n, 1)]
+        vol = []
         if "ms_level" in d.columns:
-            for lv, nm in _mst.LEVEL_RU.items():
-                g = d[m & (d["ms_level"] == lv)]
-                if len(g) >= max(min_n, 1):
-                    lines.append(line(f"   волатильность {nm}", g))
-    lines.append(" Вывод по состоянию — не раньше 200 сделок в нём: до этого разница в 10 п. бывает случайной.")
-    return "\n".join(lines)
+            groups = [(f"волатильность {nm}", d[m & (d["ms_level"] == lv)]) for lv, nm in _mst.LEVEL_RU.items()]
+            vol = [row(nm, g) for nm, g in groups if len(g) >= max(min_n, 1)]
+        out += ["", mkt] + table("Состояние", [states, vol, [row("Всего", d[m])]])
+    out += ["", "По рынку и Против — WIN / LOSE, когда вход совпал со стороной рынка или был против неё.",
+            "Вывод по состоянию — не раньше 200 сделок в нём: до этого разница в 10 п. бывает случайной."]
+    return "\n".join(out)
 
 
 def long_run_report():
