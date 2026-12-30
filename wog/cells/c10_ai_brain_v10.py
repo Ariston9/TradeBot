@@ -344,6 +344,40 @@ def ai_trend_report():
     return "\n".join(lines)
 
 
+def market_state_report(min_n=1):
+    """print(market_state_report()) — WIN / LOSE отправленных сигналов по состояниям рынка, живая цена, OTC и REAL отдельно."""
+    head = "Состояния рынка по M1, M5 и M15 (отправленные сигналы):"
+    d = _with_outcome(_stats_log())
+    if d.empty or "ms_state" not in d.columns:
+        return head + "\n  сделок пока нет"
+    d = d[d["setup"].astype(str).isin(["AI_DIR", "FORCED"]) & d["result"].isin(["WIN", "LOSE"]) & d["ms_state"].notna()]
+    if d.empty:
+        return head + "\n  сделок пока нет"
+    side = pd.to_numeric(d["ms_side"], errors="coerce").fillna(0) * np.where(d["direction"] == "BUY", 1, -1)
+    otc, lines = d["pair"].astype(str).str.endswith(" OTC"), [head]
+
+    def line(name, g):
+        w, n = int((g["result"] == "WIN").sum()), len(g)
+        lo, hi = _ci(w, n)
+        return f"{name}: WIN {w}, LOSE {n - w}, {w / n * 100:.1f}% (95%: {lo:.0f}–{hi:.0f})"
+
+    for mkt, m in (("REAL", ~otc), ("OTC", otc)):
+        if not m.any():
+            continue
+        lines.append(line(f" {mkt}, все", d[m]))
+        for st in _mst.STATES:
+            g = d[m & (d["ms_state"] == st)]
+            if len(g) < max(min_n, 1):
+                continue
+            lines.append(line(f"   {_mst.STATES_RU[st]}", g))
+            for nm, k in (("по стороне рынка", side > 0), ("против", side < 0)):
+                h = g[k.reindex(g.index)]
+                if len(h):
+                    lines.append(line(f"      {nm}", h))
+    lines.append(" Вывод по состоянию — не раньше 200 сделок в нём: до этого разница в 10 п. бывает случайной.")
+    return "\n".join(lines)
+
+
 def long_run_report():
     """print(long_run_report()) — сигналы на ходе свечей M5 и M1: доля WIN по живой цене."""
     head = (f"Ход свечей (режим M5: REAL {LONG_RUN.get('REAL')}, OTC {LONG_RUN.get('OTC')}; "
@@ -369,13 +403,32 @@ def long_run_report():
     return "\n".join(lines if len(lines) > 1 else lines + ["  сделок пока нет"])
 
 
+# 30.12: состояние рынка по M1, M5 и M15 вместе (wog/market_state.py): общий тренд, откат, спор таймфреймов, начало / затухание,
+# пробой, коридор или пила, тихий рынок. Пометка в сигнале и колонки в журнале; сторону и отбор сигналов не меняет.
+MARKET_STATE = True
+import importlib as _il
+import wog.market_state as _mst
+_il.reload(_mst)
+REASON_TRANSLATE_RU.update(_mst.translations())
+
+
+def _market_state(m1s):
+    if not MARKET_STATE:
+        return None
+    try:
+        return _mst.last(m1s)
+    except Exception as e:
+        print("⚠️ состояние рынка:", type(e).__name__, e)
+        return None
+
+
 def _regime_from(x, m1s, step):
     """Режим рынка из готовых признаков x последней свечи и сшитых свечей m1s."""
     c = m1s["close"].values[-61:]
     path = float(np.abs(np.diff(c)).sum())
     return {"mregime": x.get("mregime"), "mr_dir": float(x.get("mr_dir") or 0.0), "sl21": float(x.get("sl21") or 0.0),
             "rank60": float(x.get("pct_rank60")) if x.get("pct_rank60") == x.get("pct_rank60") else None,   # 18.12
-            "step": step,
+            "step": step, "ms": _market_state(m1s),
             "er60": abs(c[-1] - c[0]) / path if path > 0 else 0.0}   # эффективность движения за 60 мин (0 — на месте, 1 — по прямой)
 
 
@@ -712,6 +765,10 @@ def analyze_pair_every_candle(pair):
         passes, filt_why = False, "AI_DIR_AGAINST_TREND"
     trend_mark = (["TREND_ALONG" if _trend_ok(direction, res["trend_m5"], res["trend_m15"]) else "TREND_NOT"]
                   if mkt == "OTC" and tag in ("FORCED", "AI_DIR") and direction in ("BUY", "SELL") else [])   # 29.12
+    mst = (air or {}).get("ms")                                       # 30.12: состояние рынка — из уже готового расчёта центра, без ожидания
+    if mst is None and callable(globals().get("ai_center_now")):
+        mst = ((ai_center_now(pair, res["bar_close"], wait=False) or {}).get("regime") or {}).get("ms")
+    ms_mark = [_mst.code(mst)] if mst else []
     srv = None
     if tag in ("FORCED", "AI_DIR") and direction in ("BUY", "SELL"):   # правило по журналу (центр); 19.12: и для AI_DIR
         _srf = globals().get("ai_signal_rule")
@@ -734,14 +791,14 @@ def analyze_pair_every_candle(pair):
     if passes:
         res.update(dir=direction,
                    expiry=_c_expiry("FORCED" if tag == "AI_DIR" else tag),
-                   setup=tag, reasons=[why] + trend_mark + run_mark + warns)
+                   setup=tag, reasons=[why] + trend_mark + run_mark + ms_mark + warns)
     else:
         res.update(dir="NONE", expiry=None, setup=None, reasons=[filt_why])
         _ac = globals().get("_PO_AUTOSCAN")
         manual = not (_ac is not None and _ac.get())
         if (ALWAYS_DIRECTION and manual and not ctr_sig and direction in ("BUY", "SELL")
                 and tag in ("FORCED", "AI_DIR")):                     # 19.12: по запросу — направление всегда
-            res.update(dir=direction, expiry=_c_expiry("FORCED"), setup=tag, advisory=True, reasons=[filt_why] + ([run_flip] if run_flip else []) + trend_mark + run_mark + warns)
+            res.update(dir=direction, expiry=_c_expiry("FORCED"), setup=tag, advisory=True, reasons=[filt_why] + ([run_flip] if run_flip else []) + trend_mark + run_mark + ms_mark + warns)
 
     # 27.12: цена входа — на момент готового сигнала. Выше она взята до расчёта (~1,2 с), и за это время цена успевала уйти.
     # Направление и фильтры уже решены и не меняются; журнал и живой итог считаются от той же цены, что показана в сигнале.
@@ -765,6 +822,10 @@ def analyze_pair_every_candle(pair):
                     "entry_drift_atr": drift,
                     "ai_mregime": air["mregime"] if air else None, "ai_step": air["step"] if air else None,
                     "ai_er60": round(air["er60"], 4) if air else None,
+                    # 30.12: состояние рынка: главное, его сторона, согласие M1/M5/M15, фаза, волатильность к обычной
+                    "ms_state": mst["state"] if mst else None, "ms_side": mst["side"] if mst else None,
+                    "ms_agree": mst["agree"] if mst else None, "ms_phase": mst["phase"] if mst else None,
+                    "ms_vol": mst["vol"] if mst else None,
                     "ai_sl21": round(air["sl21"], 3) if air else None,      # 16.12: наклон EMA21 в ATR — проверка входов на откате
                     # 17.12: центр решений на этой свече: решение, P(BUY) на 2 мин, вердикт по FORCED и P(выигрыш)
                     "ctr_dec": cdec.get("decision"), "ctr_reason": cdec.get("reason"),

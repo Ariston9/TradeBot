@@ -250,7 +250,7 @@ def panel_text_analysis(pair, direction, prob, expiry, updated_str, price=None, 
     else:
         text += "Ожидание ⚪\n⏳ Входа сейчас нет\n"
     text += f"📅 Обновлено: {updated_str}"
-    ru = [REASON_TRANSLATE_RU[r] for r in (reasons or []) if r in REASON_TRANSLATE_RU][:5]
+    ru = [REASON_TRANSLATE_RU[r] for r in (reasons or []) if r in REASON_TRANSLATE_RU][:6]
     if ru:
         text += "\n\n🧠 *Причины:*\n" + "\n".join(f"• {r}" for r in ru)
     return text
