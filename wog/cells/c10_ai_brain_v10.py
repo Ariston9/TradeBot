@@ -153,18 +153,6 @@ _AI_REGIME_CACHE = {}
 OVERLAY_MODE = {}
 
 
-# 29.12: пометка в каждом сигнале OTC (направление и отбор не меняет). Отправленные AI_DIR 22–29.12, 1 мин:
-# по тренду 55,1% побед (214), остальные 49,7% (330)
-REASON_TRANSLATE_RU["TREND_ALONG"] = "✅ По тренду M5 и M15"
-REASON_TRANSLATE_RU["TREND_NOT"] = "➖ Не по тренду M5 и M15"
-
-
-def _trend_ok(direction, t5, t15):
-    """True — M5 и M15 не против направления и хотя бы один за него."""
-    sgn = 1 if direction == "BUY" else -1
-    return t15 != -sgn and t5 != -sgn and (t15 == sgn or t5 == sgn)
-
-
 # 29.12: ход длинных свечей M5. Из трёх последних закрытых M5 не меньше двух длинные (тело от 1,5 среднего за 30 свечей) и в одну
 # сторону. Центр в такие минуты чаще ставит против хода (откат), в сигнале этого не было видно. Журнал голосов 19–29.12, 1 мин:
 # REAL против хода 36 WIN и 59 LOSE (37,9%), но 73 из 95 — за один день 21.12; OTC против хода 52,3% из 88.
@@ -715,8 +703,6 @@ def analyze_pair_every_candle(pair):
             passes = True
     elif run_side:
         run_mark = [f"{run_code}_ALONG" if run_side == direction else f"{run_code}_AGAINST"] + run_mark
-    trend_mark = (["TREND_ALONG" if _trend_ok(direction, res["trend_m5"], res["trend_m15"]) else "TREND_NOT"]
-                  if mkt == "OTC" and tag in ("FORCED", "AI_DIR") and direction in ("BUY", "SELL") else [])   # 29.12
     mst = (air or {}).get("ms")                                       # 30.12: состояние рынка — из уже готового расчёта центра, без ожидания
     if mst is None and callable(globals().get("ai_center_now")):
         mst = ((ai_center_now(pair, res["bar_close"], wait=False) or {}).get("regime") or {}).get("ms")
@@ -743,14 +729,14 @@ def analyze_pair_every_candle(pair):
     if passes:
         res.update(dir=direction,
                    expiry=_c_expiry("FORCED" if tag == "AI_DIR" else tag),
-                   setup=tag, reasons=[why] + trend_mark + run_mark + ms_mark + warns)
+                   setup=tag, reasons=[why] + run_mark + ms_mark + warns)
     else:
         res.update(dir="NONE", expiry=None, setup=None, reasons=[filt_why])
         _ac = globals().get("_PO_AUTOSCAN")
         manual = not (_ac is not None and _ac.get())
         if (ALWAYS_DIRECTION and manual and not ctr_sig and direction in ("BUY", "SELL")
                 and tag in ("FORCED", "AI_DIR")):                     # 19.12: по запросу — направление всегда
-            res.update(dir=direction, expiry=_c_expiry("FORCED"), setup=tag, advisory=True, reasons=[filt_why] + ([run_flip] if run_flip else []) + trend_mark + run_mark + ms_mark + warns)
+            res.update(dir=direction, expiry=_c_expiry("FORCED"), setup=tag, advisory=True, reasons=[filt_why] + ([run_flip] if run_flip else []) + run_mark + ms_mark + warns)
 
     # 27.12: цена входа — на момент готового сигнала. Выше она взята до расчёта (~1,2 с), и за это время цена успевала уйти.
     # Направление и фильтры уже решены и не меняются; журнал и живой итог считаются от той же цены, что показана в сигнале.
