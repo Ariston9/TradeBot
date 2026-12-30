@@ -158,7 +158,8 @@ OVERLAY_MODE = {}
 # REAL против хода 36 WIN и 59 LOSE (37,9%), но 73 из 95 — за один день 21.12; OTC против хода 52,3% из 88.
 # Архив: вход по ходу 49,9% REAL (157 тыс.) и 49,6% OTC (12 тыс.) — перевеса нет ни у одной стороны.
 #  "flip" — сигнал против хода разворачивается по ходу; "mark" — направление прежнее, только пометка; "off" — выключено.
-LONG_RUN = {"REAL": "flip", "OTC": "flip"}   # OTC — тоже разворот, решение 29.12
+# 30.12: на REAL разворот отключён (вживую 1 WIN и 8 LOSE, без разворота было бы 8 и 1) — пометки тоже нет.
+LONG_RUN = {"REAL": "off", "OTC": "flip"}   # OTC — тоже разворот, решение 29.12
 LONG_RUN_BODY = 1.5                    # тело длинной свечи, в средних телах M5
 REASON_TRANSLATE_RU["LONG_RUN_FLIP"] = "Развёрнут по ходу длинных свечей M5 (центр был против хода)"
 REASON_TRANSLATE_RU["LONG_RUN_ALONG"] = "🕯 По ходу длинных свечей M5"
@@ -192,6 +193,9 @@ def _long_run(raw5):
 # REAL: 52,1% → 51,1% из 188, а в архиве вход по ходу на REAL 48,2–48,5% из 171 тыс.: там хуже, вернуть пометку — "mark".
 # Режимы как у LONG_RUN. Если M1 развернул или подтвердил сигнал, правило M5 его уже не трогает.
 M1_PHASE = {"REAL": "flip", "OTC": "flip"}   # REAL — тоже вход по ходу, решение 29.12
+# 30.12: разворот именно по ходу (фаза RUN) на REAL отключён: вживую 13 WIN и 19 LOSE, без разворота было бы 19 и 13. Пометки тоже нет;
+# развороты по откату и на затухании работают как раньше. Вернуть — M1_RUN["REAL"] = "flip".
+M1_RUN = {"REAL": "off", "OTC": "flip"}
 M1_PHASE_MOVE, M1_PHASE_BODY = 2.0, 0.5
 M1_PHASE_LIVE_SEC = 15                 # с какой секунды смотреть на текущую свечу; None — только закрытые
 REASON_TRANSLATE_RU["M1_RUN_FLIP"] = "Развёрнут по ходу свечей M1 (центр был против хода)"
@@ -340,8 +344,14 @@ def market_state_report(min_n=1):
 
 def long_run_report():
     """print(long_run_report()) — таблицы WIN / LOSE сигналов на ходе свечей M5 и M1, живая цена, REAL и OTC отдельно."""
-    head = (f"Ход свечей (режим M5: REAL {LONG_RUN.get('REAL')}, OTC {LONG_RUN.get('OTC')}; "
-            f"M1: REAL {M1_PHASE.get('REAL')}, OTC {M1_PHASE.get('OTC')})")
+    def off(code, mkt):                                               # 30.12: правило сейчас отключено — старые сделки в таблице остаются
+        if code.startswith(("LONG_RUN", "M1_RUN")):
+            mode = LONG_RUN.get(mkt) if code.startswith("LONG_RUN") else M1_RUN.get(mkt) if M1_PHASE.get(mkt) == "flip" else M1_PHASE.get(mkt)
+            return mode != "flip" if code.endswith("_FLIP") else mode not in ("flip", "mark")
+        return code.startswith("M1_") and code.endswith("_FLIP") and M1_PHASE.get(mkt) != "flip"
+
+    st = lambda code: ", ".join(f"{k} {'отключён' if off(code, k) else 'включён'}" for k in ("REAL", "OTC"))
+    head = f"Ход свечей. Разворот по ходу M5: {st('LONG_RUN_FLIP')}; по ходу M1: {st('M1_RUN_FLIP')}"
     d = _with_outcome(_stats_log())
     if d.empty or "reasons" not in d.columns:
         return head + "\n  сделок пока нет"
@@ -366,13 +376,16 @@ def long_run_report():
     for mkt, m in (("REAL", ~otc), ("OTC", otc)):
         if not (m & known).any():
             continue
-        rows = [(c, row(nm, d[m & why.str.contains(c)])) for c, nm in names if (m & why.str.contains(c)).any()]
+        rows = [(c, row(nm + (" (ОТКЛЮЧЁН)" if off(c, mkt) else ""), d[m & why.str.contains(c)])) for c, nm in names if (m & why.str.contains(c)).any()]
         out += ["", mkt] + _text_table(["Ход свечей", "Сделок", "WIN", "LOSE", "% WIN", "95%", "Без разворота"],
                                        [[r for c, r in rows if c.startswith("EDGE")], [r for c, r in rows if c.startswith("LONG_RUN")], [r for c, r in rows if c.startswith("M1_")],
                                         [row("Всего", d[m & known])]])
     if len(out) == 1:
         return head + "\n  сделок пока нет"
-    return "\n".join(out + ["", "Без разворота — WIN / LOSE, если бы бот оставил сторону AI-центра."])
+    out += ["", "Без разворота — WIN / LOSE, если бы бот оставил сторону AI-центра."]
+    if any("(ОТКЛЮЧЁН)" in x for x in out):
+        out.append("(ОТКЛЮЧЁН) — на этом рынке правило больше не работает, в строке только прежние сделки.")
+    return "\n".join(out)
 
 
 # 30.12: состояние рынка по M1, M5 и M15 вместе (wog/market_state.py): общий тренд, откат, спор таймфреймов, начало / затухание,
@@ -732,6 +745,10 @@ def analyze_pair_every_candle(pair):
     m1_mode = M1_PHASE.get(mkt, "off") if lr_ok and not edge else "off"            # 29.12: фаза хода M1 — ход, откат, остановка
     phase, run_side = (_m1_phase(raw1, live_px, (live_ts - res["bar_close"]).total_seconds() if live_ts is not None else None)
                        if m1_mode != "off" else (None, None))
+    if phase == "RUN" and m1_mode == "flip":                          # 30.12: разворот по ходу M1 включается отдельно
+        m1_mode = M1_RUN.get(mkt, "off")
+        if m1_mode == "off":
+            phase, run_side = None, None
     run_mark = ["M1_STOP"] if phase == "STOP" else []
     run_code, run_mode = f"M1_{phase}", m1_mode
     if edge:
