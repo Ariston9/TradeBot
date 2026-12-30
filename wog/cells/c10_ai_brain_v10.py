@@ -287,6 +287,18 @@ REASON_TRANSLATE_RU["CENTER_PRIORITY"] = "На этой свече сигнал 
 REASON_TRANSLATE_RU["SIGNAL_RULE_SKIP"] = "AI-центр: правило по журналу сигналов против этого сигнала"
 
 
+def _text_table(head, blocks):
+    """Таблица для print: заголовок и блоки строк через черту, первая колонка влево, остальные вправо. → список строк."""
+    size = [max(len(r[i]) for r in [head] + [r for b in blocks for r in b]) for i in range(len(head))]
+    rule = lambda l, m, r: l + m.join("─" * (k + 2) for k in size) + r
+    text = lambda r: "│" + "│".join(f" {c:<{k}} " if i == 0 else f" {c:>{k}} " for i, (c, k) in enumerate(zip(r, size))) + "│"
+    out = [rule("┌", "┬", "┐"), text(head)]
+    for b in blocks:
+        if b:
+            out += [rule("├", "┼", "┤")] + [text(r) for r in b]
+    return out + [rule("└", "┴", "┘")]
+
+
 def market_state_report(min_n=1):
     """print(market_state_report()) — таблицы WIN / LOSE отправленных сигналов по состояниям рынка, живая цена, REAL и OTC отдельно."""
     head = "Состояния рынка по M1, M5 и M15 (отправленные сигналы)"
@@ -308,17 +320,6 @@ def market_state_report(min_n=1):
             cells.append(f"{int((r == 'WIN').sum())} / {int((r == 'LOSE').sum())}" if len(r) else "—")
         return cells
 
-    def table(first, blocks):
-        rows = [[first, "Сделок", "WIN", "LOSE", "% WIN", "95%", "По рынку", "Против"]]
-        size = [max(len(r[i]) for r in rows + [r for b in blocks for r in b]) for i in range(len(rows[0]))]
-        rule = lambda l, m, r: l + m.join("─" * (k + 2) for k in size) + r
-        text = lambda r: "│" + "│".join(f" {c:<{k}} " if i == 0 else f" {c:>{k}} " for i, (c, k) in enumerate(zip(r, size))) + "│"
-        res = [rule("┌", "┬", "┐"), text(rows[0])]
-        for b in blocks:
-            if b:
-                res += [rule("├", "┼", "┤")] + [text(r) for r in b]
-        return res + [rule("└", "┴", "┘")]
-
     for mkt, m in (("REAL", ~otc), ("OTC", otc)):
         if not m.any():
             continue
@@ -328,35 +329,48 @@ def market_state_report(min_n=1):
         if "ms_level" in d.columns:
             groups = [(f"волатильность {nm}", d[m & (d["ms_level"] == lv)]) for lv, nm in _mst.LEVEL_RU.items()]
             vol = [row(nm, g) for nm, g in groups if len(g) >= max(min_n, 1)]
-        out += ["", mkt] + table("Состояние", [states, vol, [row("Всего", d[m])]])
+        out += ["", mkt] + _text_table(
+            ["Состояние", "Сделок", "WIN", "LOSE", "% WIN", "95%", "По рынку", "Против"], [states, vol, [row("Всего", d[m])]])
     out += ["", "По рынку и Против — WIN / LOSE, когда вход совпал со стороной рынка или был против неё.",
             "Вывод по состоянию — не раньше 200 сделок в нём: до этого разница в 10 п. бывает случайной."]
     return "\n".join(out)
 
 
 def long_run_report():
-    """print(long_run_report()) — сигналы на ходе свечей M5 и M1: доля WIN по живой цене."""
+    """print(long_run_report()) — таблицы WIN / LOSE сигналов на ходе свечей M5 и M1, живая цена, REAL и OTC отдельно."""
     head = (f"Ход свечей (режим M5: REAL {LONG_RUN.get('REAL')}, OTC {LONG_RUN.get('OTC')}; "
-            f"M1: REAL {M1_PHASE.get('REAL')}, OTC {M1_PHASE.get('OTC')}):")
+            f"M1: REAL {M1_PHASE.get('REAL')}, OTC {M1_PHASE.get('OTC')})")
     d = _with_outcome(_stats_log())
     if d.empty or "reasons" not in d.columns:
         return head + "\n  сделок пока нет"
     d = d[d["setup"].astype(str).isin(["AI_DIR", "FORCED"]) & d["result"].isin(["WIN", "LOSE"])]
-    why, otc, lines = d["reasons"].astype(str), d["pair"].astype(str).str.endswith(" OTC"), [head]
+    why, otc, out = d["reasons"].astype(str), d["pair"].astype(str).str.endswith(" OTC"), [head]
+    names = (("LONG_RUN_FLIP", "M5, развёрнуты по ходу"), ("LONG_RUN_ALONG", "M5, по ходу"),
+             ("LONG_RUN_AGAINST", "M5, против хода"), ("M1_RUN_FLIP", "M1, развёрнуты по ходу"),
+             ("M1_RUN_ALONG", "M1, по ходу"), ("M1_RUN_AGAINST", "M1, против хода"),
+             ("M1_PULLBACK_FLIP", "M1, развёрнуты по откату"), ("M1_PULLBACK_ALONG", "M1, по откату"),
+             ("M1_PULLBACK_AGAINST", "M1, против отката"), ("M1_FADE_FLIP", "M1, развёрнуты на затухании"),
+             ("M1_FADE_ALONG", "M1, на затухании против хода"), ("M1_FADE_AGAINST", "M1, на затухании по ходу"),
+             ("M1_STOP", "M1, ход остановился"))
+    known = why.str.contains("|".join(c for c, _ in names))
+    flip = why.str.contains("|".join(c for c, _ in names if c.endswith("_FLIP")))
+
+    def row(name, g):
+        won, f = g["result"] == "WIN", flip[g.index]
+        w, n, was = int(won.sum()), len(g), int((won != f).sum())   # was — WIN, если бы развёрнутые остались на стороне центра
+        lo, hi = _ci(w, n)
+        return [name, str(n), str(w), str(n - w), f"{w / n * 100:.1f}%", f"{lo:.0f}–{hi:.0f}%", f"{was} / {n - was}" if f.any() else "—"]
+
     for mkt, m in (("REAL", ~otc), ("OTC", otc)):
-        for code, name in (("LONG_RUN_FLIP", "M5, развёрнуты по ходу"), ("LONG_RUN_ALONG", "M5, по ходу"),
-                           ("LONG_RUN_AGAINST", "M5, против хода"), ("M1_RUN_FLIP", "M1, развёрнуты по ходу"),
-                           ("M1_RUN_ALONG", "M1, по ходу"), ("M1_RUN_AGAINST", "M1, против хода"),
-                           ("M1_PULLBACK_FLIP", "M1, развёрнуты по откату"), ("M1_PULLBACK_ALONG", "M1, по откату"),
-                           ("M1_PULLBACK_AGAINST", "M1, против отката"), ("M1_FADE_FLIP", "M1, развёрнуты на затухании"),
-                           ("M1_FADE_ALONG", "M1, на затухании против хода"), ("M1_FADE_AGAINST", "M1, на затухании по ходу"),
-                           ("M1_STOP", "M1, ход остановился")):
-            g = d[m & why.str.contains(code)]
-            w, n = int((g["result"] == "WIN").sum()), len(g)
-            if n:
-                lines.append(f"  {mkt}, {name}: {w} WIN, {n - w} LOSE, {w / n * 100:.1f}%"
-                             + (f" (без разворота было бы {n - w} WIN)" if code.endswith("_FLIP") else ""))
-    return "\n".join(lines if len(lines) > 1 else lines + ["  сделок пока нет"])
+        if not (m & known).any():
+            continue
+        rows = [(c, row(nm, d[m & why.str.contains(c)])) for c, nm in names if (m & why.str.contains(c)).any()]
+        out += ["", mkt] + _text_table(["Ход свечей", "Сделок", "WIN", "LOSE", "% WIN", "95%", "Без разворота"],
+                                       [[r for c, r in rows if c.startswith("LONG_RUN")], [r for c, r in rows if c.startswith("M1_")],
+                                        [row("Всего", d[m & known])]])
+    if len(out) == 1:
+        return head + "\n  сделок пока нет"
+    return "\n".join(out + ["", "Без разворота — WIN / LOSE, если бы бот оставил сторону AI-центра."])
 
 
 # 30.12: состояние рынка по M1, M5 и M15 вместе (wog/market_state.py): общий тренд, откат, спор таймфреймов, начало / затухание,
