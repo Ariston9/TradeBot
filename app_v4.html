@@ -10,7 +10,7 @@
     --green: #22c55e; --green-soft: rgba(34,197,94,.15); --red: #ef4444; --red-soft: rgba(239,68,68,.15);
     --text: #e5e7eb; --text2: #9ca3af; --muted: #6b7280; --amber: #f59e0b;
   }
-  * { box-sizing: border-box; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }   /* без прямоугольника при касании — на всей панели, лента и кнопки тоже */
   body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--text);
          background: radial-gradient(circle at top, #0b1224 0, #000 60%); min-height: 100vh; }
   header { position: sticky; top: 0; z-index: 5; padding: 10px 14px; background: rgba(15,23,42,.96);
@@ -63,7 +63,8 @@
   .feed-row:last-child { border-bottom: 0; }
   .feed-item { border-bottom: 1px solid var(--line); }
   .feed-item:last-child { border-bottom: 0; }
-  .feed-item .feed-row { border-bottom: 0; cursor: pointer; }
+  .feed-item .feed-row { border-bottom: 0; cursor: pointer;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }   /* долгое касание не выделяет текст строки */
   .feed-det { display: none; margin: 0 0 10px; padding: 10px 12px; border-radius: 12px; background: var(--card2); font-size: 13px; }
   .feed-item.open .feed-det { display: block; }
   .det-whys { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
