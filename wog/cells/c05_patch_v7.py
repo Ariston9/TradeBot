@@ -27,7 +27,7 @@ MIN_POINTS         = 6           # минимум очков по умолчан
 # Включение/выключение сетапов. Начните со всех включённых, через 1–2 недели посмотрите
 # stats_by_setup() и отключите те, что показывают результат хуже остальных.
 ENABLED_SETUPS = {"PULLBACK": False, "REJECTION": False, "RANGE": False, "BREAKOUT": False,
-                  "BREAKOUT_RETEST": False, "REVERSAL": True, "LIQUIDITY_SWEEP": False,   # RETEST выкл.: 3 из 26 побед
+                  "BREAKOUT_RETEST": True, "REVERSAL": True, "LIQUIDITY_SWEEP": False,   # RETEST выкл.: 3 из 26 побед
                   "BREAKOUT_FADE": False, "IMPULSE_FADE": True}   # против пробоя: выключен до проверки на архиве Pocket Option
 # Свой порог очков для каждого сетапа (пробой и разворот против тренда — самые «шумные», порог выше)
 MIN_POINTS_BY_SETUP = {"PULLBACK": 5, "REJECTION": 4, "RANGE": 5, "BREAKOUT": 7,
