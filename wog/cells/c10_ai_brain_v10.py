@@ -3,7 +3,7 @@
 
 # =====================================================================
 # PATCH v10 — AI DECISION BRAIN for основного потока A/B
-# 31.12: Learning Engine (c09) и метамодель (c11) убраны: на сигнал не влияли, WIN от LOSE не отличали.
+# 31.12: Learning Engine (c09) убран: на сигнал не влиял. Метамодель — только тень (c11).
 #
 # ВАЖНО: PATCH НЕ меняет expiry/экспирацию. Она остаётся такой, какую
 # задаёт существующий _decide() через EXPIRY_MIN[setup]. Пользователь
@@ -708,6 +708,7 @@ def analyze_pair_every_candle(pair):
                     "atr_pct": res["atr_pct"], "trend_m1": res.get("trend_m1"), "trend_m5": res["trend_m5"],
                     "trend_m15": res["trend_m15"], "trend_m30": res.get("trend_m30"), "agree": res["agree"],
                     "model_p": p_up,
+                    "meta_p": _meta_p(pair, res["dir"], res["expiry"], res["setup"], raw1, raw5, raw15, p_up),   # 31.12: тень, c11
                     "ai_brain_action": brain["action"],
                     "ai_brain_reason": brain["reason"],
                     "ai_brain_score": brain["score"],
@@ -925,6 +926,7 @@ def analyze_pair_every_candle(pair):
                     "args": _args_js(pair, res["bar_close"]),             # 24.12: доводы с весами и новые сочетания (тень)
                 }
                 exp = _c_expiry("FORCED" if tag == "AI_DIR" else tag)
+                extra["meta_p"] = _meta_p(pair, direction, exp, tag if passes else tag + "_OFF", raw1, raw5, raw15, p_up)   # 31.12: тень, c11
                 if passes:
                     log_signal(pair, direction, 50.0, exp, res["entry_price"],
                                dict(extra, setup=tag), ts=ts)
