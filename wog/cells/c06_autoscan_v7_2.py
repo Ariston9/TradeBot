@@ -239,7 +239,8 @@ def panel_text_analysis(pair, direction, prob, expiry, updated_str, price=None, 
         if advisory:                                            # 19.12: направление по запросу, фильтры против входа
             text += "⚠️ Фильтры против входа — направление показано по запросу, для справки\n"
         if g == "C":
-            text += "⚠️ Качество: *C — слабый сигнал* (без подтверждённого сетапа)\n"
+            su = any(str(r).startswith("SETUP_") for r in reasons or [])   # 31.12: сетап найден и совпал со стороной центра
+            text += "⚠️ Качество: *C — слабый сигнал*" + ("\n" if su else " (без подтверждённого сетапа)\n")
         else:
             text += f"⭐ Качество сетапа: *{g}* (рейтинг {prob:.0f}/100)\n"
         text += f"⏱ Экспирация: {expiry} мин\n"
