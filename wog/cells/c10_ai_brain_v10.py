@@ -343,15 +343,46 @@ def market_state_report(min_n=1):
     return "\n".join(out)
 
 
+def _run_off(code, mkt):
+    """30.12: правило сейчас отключено на этом рынке — старые сделки в таблицах остаются."""
+    if code.startswith("EDGE"):
+        return EDGE_ENTRY.get(mkt) != "flip"
+    if code.startswith(("LONG_RUN", "M1_RUN")):
+        mode = LONG_RUN.get(mkt) if code.startswith("LONG_RUN") else M1_RUN.get(mkt) if M1_PHASE.get(mkt) == "flip" else M1_PHASE.get(mkt)
+        return mode != "flip" if code.endswith("_FLIP") else mode not in (("flip", "mark", "along") if code.endswith("_ALONG") else ("flip", "mark"))
+    return code.startswith("M1_") and code.endswith("_FLIP") and M1_PHASE.get(mkt) != "flip"
+
+
+SIDE_RULES = (("M1_PULLBACK_FLIP", "Откат M1"), ("M1_FADE_FLIP", "Затухание хода M1"), ("M1_RUN_FLIP", "По ходу M1"),
+              ("LONG_RUN_FLIP", "По ходу M5"), ("EDGE_FLIP", "Граница тихого рынка"))   # все правила, которые меняют сторону центра
+
+
+def side_rules_report():
+    """31.12: print(side_rules_report()) — все правила, которые разворачивают сторону центра: итог с правилом и без него, живая цена."""
+    head = "Правила, которые меняют сторону центра (только развёрнутые сделки)"
+    d = _with_outcome(_stats_log())
+    if not d.empty and "reasons" in d.columns:
+        d = d[d["setup"].astype(str).isin(["AI_DIR", "FORCED"]) & d["result"].isin(["WIN", "LOSE"])]
+    out = [head]
+    for mkt in ("REAL", "OTC"):
+        g = d[d["pair"].astype(str).str.endswith(" OTC") == (mkt == "OTC")] if not d.empty and "reasons" in d.columns else d
+        rows, tw, tn = [], 0, 0
+        for code, name in SIDE_RULES:
+            r = g.loc[g["reasons"].astype(str).str.contains(code), "result"] if len(g) else []
+            w, n = int((r == "WIN").sum()) if len(r) else 0, len(r)
+            tw, tn = tw + w, tn + n
+            lo, hi = _ci(w, n) if n else (0, 100)
+            say = "сделок нет" if not n else "портит" if hi < 50 else "помогает" if lo > 50 else "пока неясно"
+            rows.append([name, "отключено" if _run_off(code, mkt) else "включено", str(n), f"{w} / {n - w}", f"{n - w} / {w}", f"{2 * w - n:+d}", say])
+        out += ["", mkt] + _text_table(["Правило", "Сейчас", "Развернуло", "С правилом", "Без правила", "Разница WIN", "Вывод"],
+                                       [rows, [["Всего", "", str(tn), f"{tw} / {tn - tw}", f"{tn - tw} / {tw}", f"{2 * tw - tn:+d}", ""]]])
+    return "\n".join(out + ["", "С правилом и Без правила — WIN / LOSE. Без правила — если бы бот оставил сторону AI-центра.",
+                            "Вывод «портит» или «помогает» — только когда результат не объяснить случаем (95%). Остальные сигналы идут по стороне центра."])
+
+
 def long_run_report():
     """print(long_run_report()) — таблицы WIN / LOSE сигналов на ходе свечей M5 и M1, живая цена, REAL и OTC отдельно."""
-    def off(code, mkt):                                               # 30.12: правило сейчас отключено — старые сделки в таблице остаются
-        if code.startswith(("LONG_RUN", "M1_RUN")):
-            mode = LONG_RUN.get(mkt) if code.startswith("LONG_RUN") else M1_RUN.get(mkt) if M1_PHASE.get(mkt) == "flip" else M1_PHASE.get(mkt)
-            return mode != "flip" if code.endswith("_FLIP") else mode not in (("flip", "mark", "along") if code.endswith("_ALONG") else ("flip", "mark"))
-        return code.startswith("M1_") and code.endswith("_FLIP") and M1_PHASE.get(mkt) != "flip"
-
-    st = lambda code: ", ".join(f"{k} {'отключён' if off(code, k) else 'включён'}" for k in ("REAL", "OTC"))
+    st = lambda code: ", ".join(f"{k} {'отключён' if _run_off(code, k) else 'включён'}" for k in ("REAL", "OTC"))
     head = f"Ход свечей. Разворот по ходу M5: {st('LONG_RUN_FLIP')}; по ходу M1: {st('M1_RUN_FLIP')}"
     d = _with_outcome(_stats_log())
     if d.empty or "reasons" not in d.columns:
@@ -377,7 +408,7 @@ def long_run_report():
     for mkt, m in (("REAL", ~otc), ("OTC", otc)):
         if not (m & known).any():
             continue
-        rows = [(c, row(nm + (" (ОТКЛЮЧЁН)" if off(c, mkt) else ""), d[m & why.str.contains(c)])) for c, nm in names if (m & why.str.contains(c)).any()]
+        rows = [(c, row(nm + (" (ОТКЛЮЧЁН)" if _run_off(c, mkt) else ""), d[m & why.str.contains(c)])) for c, nm in names if (m & why.str.contains(c)).any()]
         out += ["", mkt] + _text_table(["Ход свечей", "Сделок", "WIN", "LOSE", "% WIN", "95%", "Без разворота"],
                                        [[r for c, r in rows if c.startswith("EDGE")], [r for c, r in rows if c.startswith("LONG_RUN")], [r for c, r in rows if c.startswith("M1_")],
                                         [row("Всего", d[m & known])]])
