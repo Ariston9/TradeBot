@@ -168,7 +168,7 @@ def _ai_shadow(pair):
 class _VoteJournal:
     COLS = ["ts", "pair", "otc", "bar_close", "direction", "net", "n_for", "n_against", "modes", "mregime",
             "entry_price", "payout", "delay_sec", "mods", "mod_p", "p1", "p2", "p3", "decision", "c_expiry", "reason",
-            "sl21", "adx", "bodies", "f_dir", "f_ok", "f_lean", "f_pwin", "f_verdict", "inv"]
+            "sl21", "adx", "bodies", "f_dir", "f_ok", "f_lean", "f_pwin", "f_verdict", "inv", "pull"]
 
     def __init__(self, path):
         import sqlite3
@@ -454,6 +454,7 @@ def _ai_center_step(pair, m1, res, px, ts, pay):
            "mregime": x.get("mregime"), "entry_price": px, "payout": pay,
            "delay_sec": round((pd.Timestamp(ts) - bc_utc).total_seconds(), 1),
            "mods": json.dumps(dec["scores"]), "mod_p": json.dumps(dec["mod_p"]),
+           "pull": json.dumps(dec["pull"]) if dec.get("pull") else None,     # 31.12: куда каждый модуль тянул P(BUY) на 1 мин
            "p1": dec["p"].get(1), "p2": dec["p"].get(2), "p3": dec["p"].get(3),
            "decision": dec["decision"], "c_expiry": dec["expiry"], "reason": dec["reason"],
            "inv": json.dumps(_aic.invert_signature(), ensure_ascii=False),   # 18.12: с какими перевёрнутыми методами считались mods
@@ -566,7 +567,7 @@ def _sig_center_join(days=None):
     V = _votes_frame()
     if log.empty or V.empty:
         return log.iloc[0:0], 0
-    V = V[["pair", "t", "modes", "mods", "mregime", "p1", "p2", "p3", "decision", "inv"]]
+    V = V[["pair", "t", "modes", "mods", "mregime", "p1", "p2", "p3", "decision", "inv"] + [c for c in ("pull",) if c in V]]
     J = log.merge(V.rename(columns={"mregime": "c_mregime", "p1": "c_p1", "p2": "c_p2", "p3": "c_p3", "decision": "c_decision"}),
                   on=["pair", "t"], how="inner")
     J["d"] = np.where(J["direction"] == "BUY", 1, -1)
@@ -676,6 +677,70 @@ def ai_signal_explain(n=10, setup=None):
         ms = ", ".join(f"{_aic.MODULES[k][0][:12]} {float(m.get(k, 0)) * r.d:+.2f}" for k in _aic.MOD_KEYS if k in m)
         out.append(f"{r.t:%d.%m %H:%M} {r.pair} {r.direction} {r.fam} → {r.result} | режим {r.c_mregime} | "
                    f"ЗА {len(fo)}, ПРОТИВ {len(ag)}\n   модули (по ходу сделки): {ms}\n   против: {', '.join(ag[:8]) or '—'}")
+    return "\n".join(out)
+
+
+MODULE_SHORT = {"state": "Состояние", "structure": "Структура", "momentum": "Импульс", "liquidity": "Ликвидность", "candles": "Свечи", "stats": "Статистика"}
+
+
+def modules_report(n=20, setup="AI_DIR"):
+    """31.12: print(modules_report()) — как модули центра выбирали направление: последние n сигналов и итоги по каждому модулю.
+    Влияние — куда модуль сдвинул P(BUY) центра, в процентных пунктах. Старые строки без записи влияния считаются по нынешней
+    модели, и только если она даёт ту же P(BUY), что была в журнале (то есть решал тот же центр)."""
+    J, _ = _sig_center_join()
+    J = J[J.fam == setup].sort_values("t") if len(J) else J
+    if J.empty:
+        return "Модули центра: сигналов с журналом центра пока нет."
+    keys, model, rows = _aic.MOD_KEYS, _center_model(), []
+    for r in J.itertuples():
+        s = json.loads(r.mods) if isinstance(r.mods, str) else {}
+        q = json.loads(r.pull) if isinstance(getattr(r, "pull", None), str) else None
+        if q is None and s and r.c_p1 is not None and r.inv == json.dumps(_aic.invert_signature(), ensure_ascii=False):
+            q = _aic.pulls(model, s, r.c_mregime, r.pair)
+            if q and abs(_aic._sig(sum(q.values())) - float(r.c_p1)) > 0.0002:
+                q = None
+        if q:
+            rows.append((r, s, q))
+    head = f"Как модули центра выбирали направление: {len(rows)} из {len(J)} сигналов {setup} с итогом"
+    if not rows:
+        return head + "\n  центр недавно переобучен, записи влияния появятся с новыми сигналами"
+    side = lambda v: "BUY" if v > 0 else "SELL"
+
+    def cell(v, s):                                                   # * — методы модуля голосовали за другую сторону
+        return "—" if abs(v) < 0.0002 else f"{side(v)} {abs(v) * 25:.2f}{'*' if v * s < 0 else ' '}"
+
+    last = []
+    for r, s, q in rows[-n:]:
+        p, flip = float(r.c_p1), getattr(r, "flip_from", None)
+        last.append([f"{r.t:%d.%m %H:%M} {r.pair}", *[cell(q[k], float(s.get(k, 0) or 0)) for k in keys],
+                     f"{side(p - 0.5)} {max(p, 1 - p) * 100:.1f}%", r.direction + (" (разв.)" if flip in ("BUY", "SELL") and flip != r.direction else ""), r.result])
+    out = [head, "", f"Последние {len(last)} (время UTC)"] + _text_table(
+        ["Сигнал", *[MODULE_SHORT.get(k, k) for k in keys], "Центр", "Отправлен", "Итог"], [last])
+    wl = lambda g: f"{sum(g)} / {len(g) - sum(g)}" if g else "—"
+    for mkt in ("REAL", "OTC"):
+        R = [x for x in rows if x[0].pair.endswith(" OTC") == (mkt == "OTC")]
+        if not R:
+            continue
+        # итог для стороны центра: у развёрнутых сигналов он обратный
+        won = [(r.result == "WIN") == ((float(r.c_p1) > 0.5) == (r.direction == "BUY")) for r, _, _ in R]
+        body = []
+        for k in keys:
+            fo, ag, top, rev, act = [], [], 0, 0, 0
+            for (r, s, q), w in zip(R, won):
+                v, sg = q[k], float(s.get(k, 0) or 0)
+                if abs(v) < 0.0002:
+                    continue
+                act, rev = act + 1, rev + (v * sg < 0)
+                (fo if (v > 0) == (float(r.c_p1) > 0.5) else ag).append(int(w))
+                top += abs(v) >= max(abs(q[m]) for m in keys)
+            ok, m = sum(fo) + len(ag) - sum(ag), len(fo) + len(ag)
+            body.append([MODULE_SHORT.get(k, k), str(act), wl(fo), wl(ag), f"{ok / m * 100:.1f}%" if m else "—",
+                         "{:.0f}–{:.0f}%".format(*_ci(ok, m)) if m else "—", str(top), f"{rev / act * 100:.0f}%" if act else "—"])
+        out += ["", mkt] + _text_table(["Модуль", "Голосовал", "За центр", "Против центра", "Был прав", "95%", "Сильнее всех", "Наоборот"],
+                                       [body, [["Центр", str(len(R)), wl([int(w) for w in won]), "", f"{sum(won) / len(won) * 100:.1f}%", "{:.0f}–{:.0f}%".format(*_ci(sum(won), len(won))), "", ""]]])
+    out += ["", "BUY 0.50 — модуль сдвинул центр на 0,5 п. к BUY. * и «Наоборот» — методы модуля голосовали за другую сторону: по истории центр читает их наоборот.",
+            "За центр и Против центра — WIN / LOSE стороны центра, развороты правил не учтены.",
+            "Сильнее всех — сколько раз модуль сдвинул центр больше остальных."]
     return "\n".join(out)
 
 

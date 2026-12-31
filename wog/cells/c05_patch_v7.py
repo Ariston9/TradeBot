@@ -27,7 +27,7 @@ MIN_POINTS         = 6           # минимум очков по умолчан
 # Включение/выключение сетапов. Начните со всех включённых, через 1–2 недели посмотрите
 # stats_by_setup() и отключите те, что показывают результат хуже остальных.
 ENABLED_SETUPS = {"PULLBACK": False, "REJECTION": False, "RANGE": False, "BREAKOUT": False,
-                  "BREAKOUT_RETEST": False, "REVERSAL": True, "LIQUIDITY_SWEEP": False,   # RETEST выкл.: 3 из 26 побед
+                  "BREAKOUT_RETEST": True, "REVERSAL": True, "LIQUIDITY_SWEEP": False,   # RETEST выкл.: 3 из 26 побед
                   "BREAKOUT_FADE": False, "IMPULSE_FADE": True}   # против пробоя: выключен до проверки на архиве Pocket Option
 # Свой порог очков для каждого сетапа (пробой и разворот против тренда — самые «шумные», порог выше)
 MIN_POINTS_BY_SETUP = {"PULLBACK": 5, "REJECTION": 4, "RANGE": 5, "BREAKOUT": 7,
@@ -441,7 +441,7 @@ REV_RSI_HI    = 70     # RSI M1 за 5 свечей для продажи (бы�
 REV_RSI5_HI   = 60     # RSI M5 для продажи (было 65); для покупки = 100 − это значение
 REV_WICK      = 0.5    # доля тени пин-бара (было 0.6)
 REV_BODY      = 0.4    # доля тела поглощения (было 0.5)
-REV_M15_BLOCK = 0.7    # не против тренда M15 с наклоном сильнее этого (больше = мягче)
+REV_M15_BLOCK = 0.6    # не против тренда M15 с наклоном сильнее этого (больше = мягче)
 
 
 def _setup_reversal(d1, d5, t15, s15):

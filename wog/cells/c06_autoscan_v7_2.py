@@ -224,7 +224,8 @@ def stats_by_setup(min_n=1, log=None):
 
 # ------------------------- ТЕКСТЫ -------------------------------------
 REASON_TRANSLATE_RU.update({
-    "HOUR_EDGE_BUY": "Покупка у верха часа", "HOUR_EDGE_SELL": "Продажа у низа часа",   # 29.12: только для старых сигналов в ленте
+    "HOUR_EDGE_BUY": "Покупка у верха часа", "HOUR_EDGE_SELL": "Продажа у низа часа",
+    "TREND_ALONG": "✅ По тренду M5 и M15", "TREND_NOT": "➖ Не по тренду M5 и M15",   # только для старых сигналов в ленте
     "FORCED_LEAN": "Слабый сигнал: направление по перевесу индикаторов, подтверждённого сетапа нет",
     "FORCED_FILTERED": "Слабый сигнал отсеян фильтрами",
 })
@@ -238,7 +239,8 @@ def panel_text_analysis(pair, direction, prob, expiry, updated_str, price=None, 
         if advisory:                                            # 19.12: направление по запросу, фильтры против входа
             text += "⚠️ Фильтры против входа — направление показано по запросу, для справки\n"
         if g == "C":
-            text += "⚠️ Качество: *C — слабый сигнал* (без подтверждённого сетапа)\n"
+            su = any(str(r).startswith("SETUP_") for r in reasons or [])   # 31.12: сетап найден и совпал со стороной центра
+            text += "⚠️ Качество: *C — слабый сигнал*" + ("\n" if su else " (без подтверждённого сетапа)\n")
         else:
             text += f"⭐ Качество сетапа: *{g}* (рейтинг {prob:.0f}/100)\n"
         text += f"⏱ Экспирация: {expiry} мин\n"
@@ -250,7 +252,7 @@ def panel_text_analysis(pair, direction, prob, expiry, updated_str, price=None, 
     else:
         text += "Ожидание ⚪\n⏳ Входа сейчас нет\n"
     text += f"📅 Обновлено: {updated_str}"
-    ru = [REASON_TRANSLATE_RU[r] for r in (reasons or []) if r in REASON_TRANSLATE_RU][:5]
+    ru = [REASON_TRANSLATE_RU.get(r, r) for r in (reasons or []) if r in REASON_TRANSLATE_RU or str(r).startswith("📏")][:7]   # 📏 — готовая строка с границами
     if ru:
         text += "\n\n🧠 *Причины:*\n" + "\n".join(f"• {r}" for r in ru)
     return text

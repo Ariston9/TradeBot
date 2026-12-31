@@ -979,6 +979,21 @@ def load_model(out_dir):
     return m
 
 
+def pulls(model, scores, regime, pair, h=1):
+    """31.12: куда и насколько каждый модуль тянет P(BUY) центра на h мин, в логитах: «+» — к BUY, «−» — к SELL.
+    Вес модуля зависит от режима и рынка и бывает отрицательным: тогда центр читает голос модуля наоборот.
+    "base" — постоянная часть (рынок, поправка пары). Сумма всех = логит P(BUY). → dict или None."""
+    if not model or h not in model.get("w", {}):
+        return None
+    otc, k = 1 if str(pair).endswith(" OTC") else 0, len(MOD_KEYS)
+    w, b0, _ = model["w"][h]
+    a, b = model["pair"][h]["cal"].get(asset_key(pair), (1.0, 0.0))
+    S = np.array([[float(scores.get(m, 0) or 0) for m in MOD_KEYS]])
+    part = (design(S, [regime], [otc], model["regimes"])[0] * np.asarray(w, float))
+    each = part[:-1].reshape(-1, k).sum(0) * a                    # модуль + модуль × режим + модуль × OTC; последний признак — флаг OTC
+    return {**{m: round(float(v), 4) for m, v in zip(MOD_KEYS, each)}, "base": round(float(b + a * (b0 + part[-1])), 4)}
+
+
 def decide(model, x, pair, payout_pct=None, votes=None):
     """Живое решение по признакам последней закрытой свечи x (Series). → оценки и вероятности модулей,
     P(BUY) на 1/2/3 мин, решение BUY / SELL / NO_TRADE, экспирация и причина."""
@@ -992,6 +1007,7 @@ def decide(model, x, pair, payout_pct=None, votes=None):
         return out
     reg = out["mregime"]
     Xr = design(S.reshape(1, -1), [reg], [otc], model["regimes"])
+    out["pull"] = pulls(model, out["scores"], reg, pair)              # 31.12: только для журнала и отчёта, на решение не влияет
     pay = _mk.payout(otc, payout_pct)
     key = asset_key(pair)
     best, reasons = None, []

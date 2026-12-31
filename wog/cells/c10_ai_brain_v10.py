@@ -153,33 +153,14 @@ _AI_REGIME_CACHE = {}
 OVERLAY_MODE = {}
 
 
-# 27.12: AI_DIR на OTC только по тренду: M5 и M15 не против направления самого сигнала и хотя бы один за него
-# (FORCED_REQUIRE_TREND_ALIGN проверяет направление FORCED, а сторону потом выбирает центр). Журнал голосов 19–27.12, 1 мин:
-# по тренду 54,0% побед (569), остальные 50,3% (1455); на архиве свечей вход по тренду — только 50,3%. Поэтому сначала тень:
-#  "shadow" — сигналы не меняются, print(ai_trend_report()) сравнивает две группы; "live" — против тренда не отправляется
-#  (в журнале AI_DIR_OFF, на ручной запрос направление показывается с пометкой); "off" — выключено. Сам в бой не переходит.
-AI_TREND = "shadow"
-AI_TREND_SINCE = "2026-12-27 16:00"    # UTC; правило записано до этого момента, экзамен — только на сделках после него
-AI_TREND_EXAM_N = 300                  # экзамен один: первые N сделок по тренду
-REASON_TRANSLATE_RU["AI_DIR_AGAINST_TREND"] = "Сигнал не по тренду M5/M15 — отсеян фильтром тренда"
-# 29.12: пометка в каждом сигнале OTC (направление и отбор не меняет). Отправленные AI_DIR 22–29.12, 1 мин:
-# по тренду 55,1% побед (214), остальные 49,7% (330)
-REASON_TRANSLATE_RU["TREND_ALONG"] = "✅ По тренду M5 и M15"
-REASON_TRANSLATE_RU["TREND_NOT"] = "➖ Не по тренду M5 и M15"
-
-
-def _trend_ok(direction, t5, t15):
-    """True — M5 и M15 не против направления и хотя бы один за него."""
-    sgn = 1 if direction == "BUY" else -1
-    return t15 != -sgn and t5 != -sgn and (t15 == sgn or t5 == sgn)
-
-
 # 29.12: ход длинных свечей M5. Из трёх последних закрытых M5 не меньше двух длинные (тело от 1,5 среднего за 30 свечей) и в одну
 # сторону. Центр в такие минуты чаще ставит против хода (откат), в сигнале этого не было видно. Журнал голосов 19–29.12, 1 мин:
 # REAL против хода 36 WIN и 59 LOSE (37,9%), но 73 из 95 — за один день 21.12; OTC против хода 52,3% из 88.
 # Архив: вход по ходу 49,9% REAL (157 тыс.) и 49,6% OTC (12 тыс.) — перевеса нет ни у одной стороны.
-#  "flip" — сигнал против хода разворачивается по ходу; "mark" — направление прежнее, только пометка; "off" — выключено.
-LONG_RUN = {"REAL": "flip", "OTC": "flip"}   # OTC — тоже разворот, решение 29.12
+#  "flip" — сигнал против хода разворачивается по ходу; "mark" — направление прежнее, только пометка;
+#  "along" — направление прежнее, пометка только у сигналов, которые и так по ходу; "off" — выключено.
+# 30.12: на REAL разворот отключён (вживую 1 WIN и 8 LOSE, без разворота было бы 8 и 1); сигналы по ходу помечаются, против хода — нет.
+LONG_RUN = {"REAL": "along", "OTC": "flip"}   # OTC — тоже разворот, решение 29.12
 LONG_RUN_BODY = 1.5                    # тело длинной свечи, в средних телах M5
 REASON_TRANSLATE_RU["LONG_RUN_FLIP"] = "Развёрнут по ходу длинных свечей M5 (центр был против хода)"
 REASON_TRANSLATE_RU["LONG_RUN_ALONG"] = "🕯 По ходу длинных свечей M5"
@@ -213,6 +194,9 @@ def _long_run(raw5):
 # REAL: 52,1% → 51,1% из 188, а в архиве вход по ходу на REAL 48,2–48,5% из 171 тыс.: там хуже, вернуть пометку — "mark".
 # Режимы как у LONG_RUN. Если M1 развернул или подтвердил сигнал, правило M5 его уже не трогает.
 M1_PHASE = {"REAL": "flip", "OTC": "flip"}   # REAL — тоже вход по ходу, решение 29.12
+# 30.12: разворот именно по ходу (фаза RUN) на REAL отключён: вживую 13 WIN и 19 LOSE, без разворота было бы 19 и 13. Сигналы по ходу помечаются;
+# развороты по откату и на затухании работают как раньше. Вернуть — M1_RUN["REAL"] = "flip".
+M1_RUN = {"REAL": "along", "OTC": "flip"}
 M1_PHASE_MOVE, M1_PHASE_BODY = 2.0, 0.5
 M1_PHASE_LIVE_SEC = 15                 # с какой секунды смотреть на текущую свечу; None — только закрытые
 REASON_TRANSLATE_RU["M1_RUN_FLIP"] = "Развёрнут по ходу свечей M1 (центр был против хода)"
@@ -225,7 +209,9 @@ REASON_TRANSLATE_RU["M1_FADE_FLIP"] = "Развёрнут: ход свечей M
 REASON_TRANSLATE_RU["M1_FADE_ALONG"] = "🔻 Ход свечей M1 затухает, вход против него"
 REASON_TRANSLATE_RU["M1_FADE_AGAINST"] = "⚠️ Ход свечей M1 затухает, а сигнал по ходу"
 REASON_TRANSLATE_RU["M1_STOP"] = "⏸ Ход свечей M1 остановился"
-RUN_MARKS = ("LONG_RUN_FLIP", "LONG_RUN_ALONG", "LONG_RUN_AGAINST", "M1_RUN_FLIP", "M1_RUN_ALONG", "M1_RUN_AGAINST",
+REASON_TRANSLATE_RU["EDGE_FLIP"] = "Развёрнут от границы тихого рынка внутрь (центр был наружу)"
+REASON_TRANSLATE_RU["EDGE_ALONG"] = "📐 От границы тихого рынка внутрь"
+RUN_MARKS = ("EDGE_FLIP", "EDGE_ALONG", "LONG_RUN_FLIP", "LONG_RUN_ALONG", "LONG_RUN_AGAINST", "M1_RUN_FLIP", "M1_RUN_ALONG", "M1_RUN_AGAINST",
              "M1_PULLBACK_FLIP", "M1_PULLBACK_ALONG", "M1_PULLBACK_AGAINST",
              "M1_FADE_FLIP", "M1_FADE_ALONG", "M1_FADE_AGAINST", "M1_STOP")   # строки под сигналом (c07)
 
@@ -288,7 +274,7 @@ REASON_TRANSLATE_RU["AI_DIRECTION_NOEXAM"] = "Направление AI-цент
 C_BLOCK_WARNS = ()
 
 # 17.12: центр решений в момент анализа (c14: ai_center_now / ai_center_forced). Один сигнал на пару за свечу, приоритет:
-# 1) подтверждённые A/B; 2) сигнал центра (CENTER) — только при AI_CENTER_MODE = "LIVE" и только по рынку × экспирации,
+# 1) подтверждённые A/B (только при SETUPS_VIA_CENTER = False); 2) сигнал центра (CENTER) — только при AI_CENTER_MODE = "LIVE" и только по рынку × экспирации,
 # прошедшим экзамен в сейфе; 3) FORCED — если для рынка допущен фильтр FORCED центра, идёт только с его согласия.
 # Всё, что не ушло, пишется в журнал (FORCED_OFF с причиной CENTER_SKIP / CENTER_PRIORITY) и проверяется живой ценой.
 CENTER_COOLDOWN_MIN = 3          # сигналы центра по паре в ту же сторону — не чаще раза в 3 мин (как при обучении)
@@ -308,65 +294,243 @@ REASON_TRANSLATE_RU["CENTER_PRIORITY"] = "На этой свече сигнал 
 REASON_TRANSLATE_RU["SIGNAL_RULE_SKIP"] = "AI-центр: правило по журналу сигналов против этого сигнала"
 
 
-def ai_trend_report():
-    """print(ai_trend_report()) — AI_DIR на OTC по тренду M5/M15 и остальные, только живая цена, сделки после AI_TREND_SINCE."""
-    head = f"AI_DIR на OTC по тренду M5/M15 (режим {AI_TREND}, с {AI_TREND_SINCE} UTC):"
+# 31.12: сетапы из ENABLED_SETUPS больше не отправляют сигнал сами. Сетап найден → сторону всё равно выбирает AI-центр (и правила после него),
+# экспирация и фильтры тоже как у обычного сигнала. Совпал с итоговой стороной — строка в сигнале; сетап и его сторона пишутся в журнал
+# (su_name, su_dir), итог — в print(side_rules_report()). False — как раньше: сетап отправляет свою сторону в обход центра.
+SETUPS_VIA_CENTER = True
+SETUP_RU = {"PULLBACK": "Откат", "REJECTION": "Отбой", "RANGE": "Диапазон", "BREAKOUT": "Пробой", "BREAKOUT_RETEST": "Ретест пробоя",
+            "REVERSAL": "Разворот", "LIQUIDITY_SWEEP": "Снятие ликвидности", "BREAKOUT_FADE": "Против пробоя", "IMPULSE_FADE": "Против импульса"}
+REASON_TRANSLATE_RU.update({f"SETUP_{k}": f"✅ Сетап «{v}» подтверждает сторону" for k, v in SETUP_RU.items()})
+
+
+def _text_table(head, blocks):
+    """Таблица для print: заголовок и блоки строк через черту, первая колонка влево, остальные вправо. → список строк."""
+    size = [max(len(r[i]) for r in [head] + [r for b in blocks for r in b]) for i in range(len(head))]
+    rule = lambda l, m, r: l + m.join("─" * (k + 2) for k in size) + r
+    text = lambda r: "│" + "│".join(f" {c:<{k}} " if i == 0 else f" {c:>{k}} " for i, (c, k) in enumerate(zip(r, size))) + "│"
+    out = [rule("┌", "┬", "┐"), text(head)]
+    for b in blocks:
+        if b:
+            out += [rule("├", "┼", "┤")] + [text(r) for r in b]
+    return out + [rule("└", "┴", "┘")]
+
+
+def market_state_report(min_n=1):
+    """print(market_state_report()) — таблицы WIN / LOSE отправленных сигналов по состояниям рынка, живая цена, REAL и OTC отдельно."""
+    head = "Состояния рынка по M1, M5 и M15 (отправленные сигналы)"
     d = _with_outcome(_stats_log())
+    if d.empty or "ms_state" not in d.columns:
+        return head + "\n  сделок пока нет"
+    d = d[d["setup"].astype(str).isin(["AI_DIR", "FORCED"]) & d["result"].isin(["WIN", "LOSE"]) & d["ms_state"].notna()]
     if d.empty:
         return head + "\n  сделок пока нет"
-    why = d["reasons"].astype(str) if "reasons" in d.columns else pd.Series("", index=d.index)
-    d = d.assign(_t=pd.to_datetime(d["timestamp_utc"], utc=True, errors="coerce"))
-    st = d["setup"].astype(str)
-    d = d[((st == "AI_DIR") | ((st == "AI_DIR_OFF") & why.str.contains("AI_DIR_AGAINST_TREND")))
-          & ~why.str.contains("LONG_RUN_FLIP|M1_RUN_FLIP|M1_PULLBACK_FLIP|M1_FADE_FLIP")   # 29.12: развёрнутые по ходу — не направление центра
-          & d["pair"].astype(str).str.endswith(" OTC") & d["result"].isin(["WIN", "LOSE"])
-          & (d["_t"] >= pd.Timestamp(AI_TREND_SINCE, tz="UTC"))].sort_values("_t", kind="stable")
-    ok = pd.Series([_trend_ok(a, b, c) for a, b, c in zip(d["direction"], d["trend_m5"], d["trend_m15"])], index=d.index, dtype=bool)
+    side = pd.to_numeric(d["ms_side"], errors="coerce").fillna(0) * np.where(d["direction"] == "BUY", 1, -1)
+    otc, out = d["pair"].astype(str).str.endswith(" OTC"), [head]
 
-    def line(name, g):
+    def row(name, g):
         w, n = int((g["result"] == "WIN").sum()), len(g)
-        if not n:
-            return f"  {name}: сделок пока нет"
         lo, hi = _ci(w, n)
-        return f"  {name}: {w / n * 100:.1f}% побед на {n} (95%: {lo:.1f}–{hi:.1f})"
+        cells = [name, str(n), str(w), str(n - w), f"{w / n * 100:.1f}%", f"{lo:.0f}–{hi:.0f}%"]
+        for k in (side > 0, side < 0):                             # вход по стороне рынка и против неё: WIN / LOSE
+            r = g["result"][k.reindex(g.index)]
+            cells.append(f"{int((r == 'WIN').sum())} / {int((r == 'LOSE').sum())}" if len(r) else "—")
+        return cells
 
-    a, b = d[ok], d[~ok]
-    lines = [head, line("все", d), line("по тренду", a), line("остальные", b)]
-    if len(b):
-        lines.append(f"  фильтр убрал бы: LOSE {int((b['result'] == 'LOSE').sum())}, WIN {int((b['result'] == 'WIN').sum())}")
-    x = a.head(AI_TREND_EXAM_N)
-    if len(x) < AI_TREND_EXAM_N:
-        lines.append(f"  экзамен: {len(x)} из {AI_TREND_EXAM_N} сделок по тренду")
-    else:
-        w = int((x["result"] == "WIN").sum())
-        lo = _ci(w, len(x))[0]
-        lines.append(f"  экзамен {'сдан' if lo > 50 else 'не сдан'}: {w / len(x) * 100:.1f}% на первых {len(x)}, нижняя граница {lo:.1f}% (нужно выше 50%)")
-    return "\n".join(lines)
+    for mkt, m in (("REAL", ~otc), ("OTC", otc)):
+        if not m.any():
+            continue
+        groups = [({"TREND": "общий тренд"}.get(st) or _mst.STATES_RU[st].split(",")[0], d[m & (d["ms_state"] == st)]) for st in _mst.STATES]
+        states = [row(nm, g) for nm, g in sorted(groups, key=lambda x: -len(x[1])) if len(g) >= max(min_n, 1)]
+        vol = []
+        if "ms_level" in d.columns:
+            groups = [(f"волатильность {nm}", d[m & (d["ms_level"] == lv)]) for lv, nm in _mst.LEVEL_RU.items()]
+            vol = [row(nm, g) for nm, g in groups if len(g) >= max(min_n, 1)]
+        out += ["", mkt] + _text_table(
+            ["Состояние", "Сделок", "WIN", "LOSE", "% WIN", "95%", "По рынку", "Против"], [states, vol, [row("Всего", d[m])]])
+    out += ["", "По рынку и Против — WIN / LOSE, когда вход совпал со стороной рынка или был против неё.",
+            "Вывод по состоянию — не раньше 200 сделок в нём: до этого разница в 10 п. бывает случайной."]
+    return "\n".join(out)
+
+
+def _run_off(code, mkt, auto=True):
+    """30.12: правило сейчас отключено на этом рынке — старые сделки в таблицах остаются. auto — учитывать и автоконтроль (31.12)."""
+    if auto and code.endswith("_FLIP") and _rule_auto_off(code, mkt):
+        return True
+    if code.startswith("EDGE"):
+        return EDGE_ENTRY.get(mkt) != "flip"
+    if code.startswith(("LONG_RUN", "M1_RUN")):
+        mode = LONG_RUN.get(mkt) if code.startswith("LONG_RUN") else M1_RUN.get(mkt) if M1_PHASE.get(mkt) == "flip" else M1_PHASE.get(mkt)
+        return mode != "flip" if code.endswith("_FLIP") else mode not in (("flip", "mark", "along") if code.endswith("_ALONG") else ("flip", "mark"))
+    return code.startswith("M1_") and code.endswith("_FLIP") and M1_PHASE.get(mkt) != "flip"
+
+
+SIDE_RULES = (("M1_PULLBACK_FLIP", "Откат M1"), ("M1_FADE_FLIP", "Затухание хода M1"), ("M1_RUN_FLIP", "По ходу M1"),
+              ("LONG_RUN_FLIP", "По ходу M5"), ("EDGE_FLIP", "Граница тихого рынка"))   # все правила, которые меняют сторону центра
+
+
+# 31.12: автоконтроль правил. Раз в 5 минут бот считает по журналу развёрнутые сделки каждого правила; правило, которое доказанно портит
+# сторону центра (от RULE_AUTO_MIN сделок и весь 95% диапазон WIN ниже 50%), перестаёт разворачивать сигналы на этом рынке. REAL и OTC отдельно.
+# Состояние берётся из журнала, поэтому сохраняется после перезапуска; обратно само не включается.
+RULE_AUTO_OFF = True
+RULE_AUTO_MIN = 20
+RULE_AUTO_KEEP = set()       # не отключать, что бы ни показал журнал: {("OTC", "M1_FADE_FLIP")}
+RULE_AUTO_SEC = 300
+_RULE_AUTO = {"bad": frozenset(), "at": 0.0, "busy": False, "ready": threading.Event(), "lock": threading.Lock()}
+
+
+def _rule_counts(d):
+    """{(рынок, правило): (WIN, сделок)} по развёрнутым отправленным сигналам, живая цена."""
+    out = {(m, c): (0, 0) for m in ("REAL", "OTC") for c, _ in SIDE_RULES}
+    if d is None or d.empty or "reasons" not in d.columns:
+        return out
+    d = d[d["setup"].astype(str).isin(["AI_DIR", "FORCED"]) & d["result"].isin(["WIN", "LOSE"])]
+    why, otc, won = d["reasons"].astype(str), d["pair"].astype(str).str.endswith(" OTC"), d["result"] == "WIN"
+    for m, c in out:
+        k = why.str.contains(c, regex=False) & (otc == (m == "OTC"))
+        out[m, c] = (int((won & k).sum()), int(k.sum()))
+    return out
+
+
+def _rules_bad(counts):
+    return frozenset(k for k, (w, n) in counts.items() if n >= RULE_AUTO_MIN and _ci(w, n)[1] < 50)
+
+
+def _rule_auto_refresh():
+    try:
+        bad = _rules_bad(_rule_counts(_with_outcome(_stats_log())))
+        for m, c in sorted(bad - _RULE_AUTO["bad"] - RULE_AUTO_KEEP):
+            print(f"🛑 Автоконтроль: правило «{dict(SIDE_RULES)[c]}» на {m} портит сторону центра и больше не разворачивает сигналы")
+        _RULE_AUTO["bad"] = bad
+    except Exception as e:
+        print("⚠️ автоконтроль правил:", type(e).__name__, e)      # остаётся прошлый список
+    finally:
+        _RULE_AUTO.update(at=time.time(), busy=False)
+        _RULE_AUTO["ready"].set()
+
+
+def _rule_auto_off(code, mkt):
+    """Отключил ли автоконтроль это правило. Журнал читает фоновый поток; ждём его (до 3 с) только в самый первый раз."""
+    if not RULE_AUTO_OFF or (mkt, code) in RULE_AUTO_KEEP:
+        return False
+    with _RULE_AUTO["lock"]:
+        start = not _RULE_AUTO["busy"] and time.time() - _RULE_AUTO["at"] > RULE_AUTO_SEC
+        if start:
+            _RULE_AUTO["busy"] = True
+    if start:
+        threading.Thread(target=_rule_auto_refresh, daemon=True).start()
+    _RULE_AUTO["ready"].wait(3)
+    return (mkt, code) in _RULE_AUTO["bad"]
+
+
+def _setups_table(d, mkt):
+    """Сделки, где на свече был сетап: итог стороны центра (она и отправлена) и стороны сетапа."""
+    if d.empty or "su_name" not in d.columns:
+        return []
+    d = d[d["su_name"].notna() & d["setup"].astype(str).isin(["AI_DIR", "FORCED"]) & d["result"].isin(["WIN", "LOSE"])
+          & (d["pair"].astype(str).str.endswith(" OTC") == (mkt == "OTC"))]
+    rows = []
+    for nm, g in d.groupby("su_name"):
+        won, same = g["result"] == "WIN", g["su_dir"] == g["direction"]
+        w, n, su = int(won.sum()), len(g), int((won == same).sum())
+        rows.append([SETUP_RU.get(nm, nm), str(n), f"{w} / {n - w}", f"{su} / {n - su}", f"{int((won & same).sum())} / {int((~won & same).sum())}"])
+    return _text_table(["Сетап на свече", "Сделок", "Сигнал", "Сторона сетапа", "Когда совпали"], [rows]) if rows else []
+
+
+def side_rules_report():
+    """31.12: print(side_rules_report()) — все правила, которые разворачивают сторону центра: итог с правилом и без него, живая цена."""
+    d = _with_outcome(_stats_log())
+    counts = _rule_counts(d)
+    bad = _rules_bad(counts) - RULE_AUTO_KEEP if RULE_AUTO_OFF else ()
+    out = ["Правила, которые меняют сторону центра (только развёрнутые сделки)"]
+    for mkt in ("REAL", "OTC"):
+        rows, tw, tn = [], 0, 0
+        for code, name in SIDE_RULES:
+            w, n = counts[mkt, code]
+            tw, tn = tw + w, tn + n
+            lo, hi = _ci(w, n) if n else (0, 100)
+            say = "сделок нет" if not n else "портит" if hi < 50 else "помогает" if lo > 50 else "пока неясно"
+            now = "отключено" if _run_off(code, mkt, auto=False) else "отключил бот" if (mkt, code) in bad else "включено"
+            rows.append([name, now, str(n), f"{w} / {n - w}", f"{n - w} / {w}", f"{2 * w - n:+d}", say])
+        out += ["", mkt] + _text_table(["Правило", "Сейчас", "Развернуло", "С правилом", "Без правила", "Разница WIN", "Вывод"],
+                                       [rows, [["Всего", "", str(tn), f"{tw} / {tn - tw}", f"{tn - tw} / {tw}", f"{2 * tw - tn:+d}", ""]]])
+        out += _setups_table(d, mkt)
+    return "\n".join(out + ["", "С правилом и Без правила — WIN / LOSE. Без правила — если бы бот оставил сторону AI-центра.",
+                            "Вывод «портит» или «помогает» — только когда результат не объяснить случаем (95%). Остальные сигналы идут по стороне центра.",
+                            f"Автоконтроль {'включён' if RULE_AUTO_OFF else 'выключен'}: правило с выводом «портит» от {RULE_AUTO_MIN} сделок бот отключает сам."])
 
 
 def long_run_report():
-    """print(long_run_report()) — сигналы на ходе свечей M5 и M1: доля WIN по живой цене."""
-    head = (f"Ход свечей (режим M5: REAL {LONG_RUN.get('REAL')}, OTC {LONG_RUN.get('OTC')}; "
-            f"M1: REAL {M1_PHASE.get('REAL')}, OTC {M1_PHASE.get('OTC')}):")
+    """print(long_run_report()) — таблицы WIN / LOSE сигналов на ходе свечей M5 и M1, живая цена, REAL и OTC отдельно."""
+    st = lambda code: ", ".join(f"{k} {'отключён' if _run_off(code, k) else 'включён'}" for k in ("REAL", "OTC"))
+    head = f"Ход свечей. Разворот по ходу M5: {st('LONG_RUN_FLIP')}; по ходу M1: {st('M1_RUN_FLIP')}"
     d = _with_outcome(_stats_log())
     if d.empty or "reasons" not in d.columns:
         return head + "\n  сделок пока нет"
     d = d[d["setup"].astype(str).isin(["AI_DIR", "FORCED"]) & d["result"].isin(["WIN", "LOSE"])]
-    why, otc, lines = d["reasons"].astype(str), d["pair"].astype(str).str.endswith(" OTC"), [head]
+    why, otc, out = d["reasons"].astype(str), d["pair"].astype(str).str.endswith(" OTC"), [head]
+    names = (("EDGE_FLIP", "граница, развёрнуты внутрь"), ("EDGE_ALONG", "граница, внутрь"), ("LONG_RUN_FLIP", "M5, развёрнуты по ходу"), ("LONG_RUN_ALONG", "M5, по ходу"),
+             ("LONG_RUN_AGAINST", "M5, против хода"), ("M1_RUN_FLIP", "M1, развёрнуты по ходу"),
+             ("M1_RUN_ALONG", "M1, по ходу"), ("M1_RUN_AGAINST", "M1, против хода"),
+             ("M1_PULLBACK_FLIP", "M1, развёрнуты по откату"), ("M1_PULLBACK_ALONG", "M1, по откату"),
+             ("M1_PULLBACK_AGAINST", "M1, против отката"), ("M1_FADE_FLIP", "M1, развёрнуты на затухании"),
+             ("M1_FADE_ALONG", "M1, на затухании против хода"), ("M1_FADE_AGAINST", "M1, на затухании по ходу"),
+             ("M1_STOP", "M1, ход остановился"))
+    known = why.str.contains("|".join(c for c, _ in names))
+    flip = why.str.contains("|".join(c for c, _ in names if c.endswith("_FLIP")))
+
+    def row(name, g):
+        won, f = g["result"] == "WIN", flip[g.index]
+        w, n, was = int(won.sum()), len(g), int((won != f).sum())   # was — WIN, если бы развёрнутые остались на стороне центра
+        lo, hi = _ci(w, n)
+        return [name, str(n), str(w), str(n - w), f"{w / n * 100:.1f}%", f"{lo:.0f}–{hi:.0f}%", f"{was} / {n - was}" if f.any() else "—"]
+
     for mkt, m in (("REAL", ~otc), ("OTC", otc)):
-        for code, name in (("LONG_RUN_FLIP", "M5, развёрнуты по ходу"), ("LONG_RUN_ALONG", "M5, по ходу"),
-                           ("LONG_RUN_AGAINST", "M5, против хода"), ("M1_RUN_FLIP", "M1, развёрнуты по ходу"),
-                           ("M1_RUN_ALONG", "M1, по ходу"), ("M1_RUN_AGAINST", "M1, против хода"),
-                           ("M1_PULLBACK_FLIP", "M1, развёрнуты по откату"), ("M1_PULLBACK_ALONG", "M1, по откату"),
-                           ("M1_PULLBACK_AGAINST", "M1, против отката"), ("M1_FADE_FLIP", "M1, развёрнуты на затухании"),
-                           ("M1_FADE_ALONG", "M1, на затухании против хода"), ("M1_FADE_AGAINST", "M1, на затухании по ходу"),
-                           ("M1_STOP", "M1, ход остановился")):
-            g = d[m & why.str.contains(code)]
-            w, n = int((g["result"] == "WIN").sum()), len(g)
-            if n:
-                lines.append(f"  {mkt}, {name}: {w} WIN, {n - w} LOSE, {w / n * 100:.1f}%"
-                             + (f" (без разворота было бы {n - w} WIN)" if code.endswith("_FLIP") else ""))
-    return "\n".join(lines if len(lines) > 1 else lines + ["  сделок пока нет"])
+        if not (m & known).any():
+            continue
+        rows = [(c, row(nm + (" (ОТКЛЮЧЁН)" if _run_off(c, mkt) else ""), d[m & why.str.contains(c)])) for c, nm in names if (m & why.str.contains(c)).any()]
+        out += ["", mkt] + _text_table(["Ход свечей", "Сделок", "WIN", "LOSE", "% WIN", "95%", "Без разворота"],
+                                       [[r for c, r in rows if c.startswith("EDGE")], [r for c, r in rows if c.startswith("LONG_RUN")], [r for c, r in rows if c.startswith("M1_")],
+                                        [row("Всего", d[m & known])]])
+    if len(out) == 1:
+        return head + "\n  сделок пока нет"
+    out += ["", "Без разворота — WIN / LOSE, если бы бот оставил сторону AI-центра."]
+    if any("(ОТКЛЮЧЁН)" in x for x in out):
+        out.append("(ОТКЛЮЧЁН) — на этом рынке правило больше не работает, в строке только прежние сделки.")
+    return "\n".join(out)
+
+
+# 30.12: состояние рынка по M1, M5 и M15 вместе (wog/market_state.py): общий тренд, откат, спор таймфреймов, начало / затухание,
+# ускорение и парабола, пробой, коридор или пила, тихий рынок, волатильность. Пометка в сигнале и колонки в журнале; сторону и отбор сигналов не меняет.
+MARKET_STATE = True
+import importlib as _il
+import wog.market_state as _mst
+_il.reload(_mst)
+REASON_TRANSLATE_RU.update(_mst.translations())
+
+
+def _market_state(m1s):
+    if not MARKET_STATE:
+        return None
+    try:
+        return _mst.last(m1s)
+    except Exception as e:
+        print("⚠️ состояние рынка:", type(e).__name__, e)
+        return None
+
+
+# 30.12: тихий рынок на REAL, цена у границы последнего часа (крайние 10% или за границей) → вход внутрь. Архив, 10 пар, 11.09–30.12,
+# 1 мин: 51,6% WIN (10434 / 9788), на последних 40% времени — 52,4% (3695 / 3355); 3 мин: 52,0%. Вход на минуту позже — 50,5%, поэтому
+# место цены проверяется по живой цене. На OTC и в ровном коридоре перевеса нет: там только строка с границами.
+EDGE_ENTRY = {"REAL": "flip", "OTC": "off"}  # "off" — сторону не менять
+EDGE_HOURS_UTC = (7, 21)                     # часы, на которых проверено
+
+
+def _edge_side(mst, mkt, px, bar_close):
+    """Сторона входа от границы тихого рынка внутрь: "BUY" / "SELL" или None (не тихий рынок, цена внутри, выключено)."""
+    if (not mst or mst["state"] != "DEAD" or px is None or EDGE_ENTRY.get(mkt) != "flip"
+            or not EDGE_HOURS_UTC[0] <= bar_close.hour < EDGE_HOURS_UTC[1]):
+        return None
+    return {1: "BUY", -1: "SELL"}.get(_mst.edge(mst, px))
 
 
 def _regime_from(x, m1s, step):
@@ -375,7 +539,7 @@ def _regime_from(x, m1s, step):
     path = float(np.abs(np.diff(c)).sum())
     return {"mregime": x.get("mregime"), "mr_dir": float(x.get("mr_dir") or 0.0), "sl21": float(x.get("sl21") or 0.0),
             "rank60": float(x.get("pct_rank60")) if x.get("pct_rank60") == x.get("pct_rank60") else None,   # 18.12
-            "step": step,
+            "step": step, "ms": _market_state(m1s),
             "er60": abs(c[-1] - c[0]) / path if path > 0 else 0.0}   # эффективность движения за 60 мин (0 — на месте, 1 — по прямой)
 
 
@@ -541,6 +705,11 @@ def analyze_pair_every_candle(pair):
                                                 "entry_live_utc": live_ts.isoformat() if live_ts else None}, ts=ts)
                 _track(pair, qd, QUANT_HORIZON, "QUANT_OFF", ts, live_px, live_ts)
 
+    # 31.12: сетап только запоминается, сторону выбирает центр (ветка 2)
+    su = (res["setup"], res["dir"]) if SETUPS_VIA_CENTER and res.get("dir") in ("BUY", "SELL") else None
+    if su:
+        res.update(dir="NONE", setup=None, expiry=None, reasons=[])
+
     # 1) Основные A/B-сигналы: AI Decision Brain принимает решение ДО записи в CSV.
     if res.get("dir") in ("BUY", "SELL"):
         brain = ai_decision_brain(raw1q if raw1q is not None else raw1, raw5, raw15, res)   # квант-модели нужно 400 свечей
@@ -683,14 +852,33 @@ def analyze_pair_every_candle(pair):
         if aw and aw["dir"] != direction:                             # уровень — только для выданного направления
             aw = None
     lr_ok = tag in ("FORCED", "AI_DIR") and direction in ("BUY", "SELL")
-    m1_mode = M1_PHASE.get(mkt, "off") if lr_ok else "off"            # 29.12: фаза хода M1 — ход, откат, остановка
+    mst = (air or {}).get("ms")                                       # 30.12: состояние рынка — из уже готового расчёта центра, без ожидания
+    if mst is None and callable(globals().get("ai_center_now")):
+        mst = ((ai_center_now(pair, res["bar_close"], wait=False) or {}).get("regime") or {}).get("ms")
+    box = _mst.box_text(mst, live_px, _fmt_px)
+    ms_mark = ([_mst.code(mst)] if mst else []) + ([box] if box else [])
+    edge = _edge_side(mst, mkt, live_px, res["bar_close"]) if lr_ok else None   # 30.12: граница тихого рынка — раньше правил хода M1 и M5
+    # 31.12: правило, отключённое автоконтролем, не разворачивает: уступает следующему по порядку, как режим "along"
+    if edge and edge != direction and _rule_auto_off("EDGE_FLIP", mkt):
+        edge = None
+    m1_mode = M1_PHASE.get(mkt, "off") if lr_ok and not edge else "off"            # 29.12: фаза хода M1 — ход, откат, остановка
     phase, run_side = (_m1_phase(raw1, live_px, (live_ts - res["bar_close"]).total_seconds() if live_ts is not None else None)
                        if m1_mode != "off" else (None, None))
+    if phase == "RUN" and m1_mode == "flip":                          # 30.12: разворот по ходу M1 включается отдельно
+        m1_mode = M1_RUN.get(mkt, "off")
+        if m1_mode == "off" or (m1_mode == "along" and run_side != direction):
+            phase, run_side = None, None
+    if run_side and m1_mode == "flip" and run_side != direction and _rule_auto_off(f"M1_{phase}_FLIP", mkt):
+        phase, run_side = None, None
     run_mark = ["M1_STOP"] if phase == "STOP" else []
     run_code, run_mode = f"M1_{phase}", m1_mode
-    if not run_side or m1_mode != "flip":                             # M1 направление не решает — слово за длинными свечами M5
+    if edge:
+        run_side, run_code, run_mode = edge, "EDGE", "flip"
+    elif not run_side or m1_mode != "flip":                           # M1 направление не решает — слово за длинными свечами M5
         lr_mode = LONG_RUN.get(mkt, "off") if lr_ok else "off"
         run5 = _long_run(raw5) if lr_mode != "off" else None
+        if run5 != direction and (lr_mode == "along" or (run5 and lr_mode == "flip" and _rule_auto_off("LONG_RUN_FLIP", mkt))):
+            run5 = None
         if run5:
             if run_side:                                              # пометка M1 — относительно итоговой стороны
                 final = run5 if lr_mode == "flip" else direction
@@ -707,11 +895,8 @@ def analyze_pair_every_candle(pair):
             passes = True
     elif run_side:
         run_mark = [f"{run_code}_ALONG" if run_side == direction else f"{run_code}_AGAINST"] + run_mark
-    if (AI_TREND == "live" and passes and tag == "AI_DIR" and mkt == "OTC"
-            and not _trend_ok(direction, res["trend_m5"], res["trend_m15"])):      # 27.12
-        passes, filt_why = False, "AI_DIR_AGAINST_TREND"
-    trend_mark = (["TREND_ALONG" if _trend_ok(direction, res["trend_m5"], res["trend_m15"]) else "TREND_NOT"]
-                  if mkt == "OTC" and tag in ("FORCED", "AI_DIR") and direction in ("BUY", "SELL") else [])   # 29.12
+    if su and su[1] == direction:
+        run_mark = run_mark + [f"SETUP_{su[0]}"]
     srv = None
     if tag in ("FORCED", "AI_DIR") and direction in ("BUY", "SELL"):   # правило по журналу (центр); 19.12: и для AI_DIR
         _srf = globals().get("ai_signal_rule")
@@ -734,14 +919,14 @@ def analyze_pair_every_candle(pair):
     if passes:
         res.update(dir=direction,
                    expiry=_c_expiry("FORCED" if tag == "AI_DIR" else tag),
-                   setup=tag, reasons=[why] + trend_mark + run_mark + warns)
+                   setup=tag, reasons=[why] + run_mark + ms_mark + warns)
     else:
         res.update(dir="NONE", expiry=None, setup=None, reasons=[filt_why])
         _ac = globals().get("_PO_AUTOSCAN")
         manual = not (_ac is not None and _ac.get())
         if (ALWAYS_DIRECTION and manual and not ctr_sig and direction in ("BUY", "SELL")
                 and tag in ("FORCED", "AI_DIR")):                     # 19.12: по запросу — направление всегда
-            res.update(dir=direction, expiry=_c_expiry("FORCED"), setup=tag, advisory=True, reasons=[filt_why] + ([run_flip] if run_flip else []) + trend_mark + run_mark + warns)
+            res.update(dir=direction, expiry=_c_expiry("FORCED"), setup=tag, advisory=True, reasons=[filt_why] + ([run_flip] if run_flip else []) + run_mark + ms_mark + warns)
 
     # 27.12: цена входа — на момент готового сигнала. Выше она взята до расчёта (~1,2 с), и за это время цена успевала уйти.
     # Направление и фильтры уже решены и не меняются; журнал и живой итог считаются от той же цены, что показана в сигнале.
@@ -765,6 +950,12 @@ def analyze_pair_every_candle(pair):
                     "entry_drift_atr": drift,
                     "ai_mregime": air["mregime"] if air else None, "ai_step": air["step"] if air else None,
                     "ai_er60": round(air["er60"], 4) if air else None,
+                    # 30.12: состояние рынка: главное, его сторона, согласие M1/M5/M15, фаза, волатильность к обычной
+                    "ms_state": mst["state"] if mst else None, "ms_side": mst["side"] if mst else None,
+                    "ms_agree": mst["agree"] if mst else None, "ms_phase": mst["phase"] if mst else None,
+                    "ms_vol": mst["vol"] if mst else None, "ms_level": mst["level"] if mst else None,
+                    "ms_change": mst["change"] if mst else None, "ms_accel": mst["accel"] if mst else None,
+                    "ms_top": mst["top"] if mst else None, "ms_bot": mst["bot"] if mst else None, "ms_pos": mst["pos"] if mst else None,
                     "ai_sl21": round(air["sl21"], 3) if air else None,      # 16.12: наклон EMA21 в ATR — проверка входов на откате
                     # 17.12: центр решений на этой свече: решение, P(BUY) на 2 мин, вердикт по FORCED и P(выигрыш)
                     "ctr_dec": cdec.get("decision"), "ctr_reason": cdec.get("reason"),
@@ -772,6 +963,7 @@ def analyze_pair_every_candle(pair):
                     "ctr_verdict": fv.get("verdict") if fv else None, "ctr_pwin": fv.get("p_win") if fv else None,
                     "sr_verdict": srv,                                    # 18.12: правило по журналу сигналов
                     "rank60": round(rk + 0.5, 3) if rk is not None else None,   # 18.12: место цены в диапазоне часа: 0 — дно, 1 — вершина
+                    "su_name": su[0] if su else None, "su_dir": su[1] if su else None,   # 31.12: сетап на этой свече и его сторона
                     "flip_from": flip_from,                               # 29.12: сторона центра до разворота по ходу длинных свечей
                     "forced_dir": forced_dir,                             # 18.12: направление FORCED на этой свече
                     **_ctr_side(pair, res["bar_close"]),                  # 18.12: куда смотрит центр (тень)
