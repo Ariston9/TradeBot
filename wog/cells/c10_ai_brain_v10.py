@@ -3,8 +3,7 @@
 
 # =====================================================================
 # PATCH v10 — AI DECISION BRAIN for основного потока A/B
-# Совместим с NEW_WOG_TradeBot_LearningEngine.ipynb: PATCH v7.2 + v8 + v9.1.
-# Вставить ОТДЕЛЬНОЙ ЯЧЕЙКОЙ ПОСЛЕ PATCH v9.1 и ДО запуска Telegram-бота.
+# 31.12: Learning Engine (c09) и метамодель (c11) убраны: на сигнал не влияли, WIN от LOSE не отличали.
 #
 # ВАЖНО: PATCH НЕ меняет expiry/экспирацию. Она остаётся такой, какую
 # задаёт существующий _decide() через EXPIRY_MIN[setup]. Пользователь
@@ -15,12 +14,9 @@
 # - Quant AI сильно против A/B: сигнал блокируется (не превращается в C);
 # - уверенность Quant AI недостаточна: исходный A/B проходит без вмешательства;
 # - если Quant-модель не загружена: исходный алгоритм работает как раньше.
-# Learning Engine используется как дополнительный veto только если обученная
-# модель загружена и её отчёт содержит достаточно данных.
 # =====================================================================
 
 import json
-import math
 import numpy as np
 import pandas as pd
 from datetime import datetime, timezone
@@ -30,9 +26,6 @@ AI_BRAIN_ENABLED = False         # 18.12: выключен — без квант
 AI_BRAIN_MIN_QUANT_CONF = 0.56       # ниже — Quant считается нейтральным
 AI_BRAIN_VETO_CONF = 0.60            # сильное несогласие выше этого порога блокирует A/B
 AI_BRAIN_AGREE_BONUS = 3.0           # прибавка к рейтингу A/B при согласии, п.п.
-AI_BRAIN_LEARNING_VETO = False       # включать только после накопления/проверки live-статистики
-AI_BRAIN_LEARNING_MIN_SAMPLES = 300
-AI_BRAIN_LEARNING_VETO_BELOW = 0.40  # прогноз WIN ниже порога может блокировать A/B
 
 
 def ai_decision_brain(raw1, raw5, raw15, technical_result):
@@ -43,7 +36,6 @@ def ai_decision_brain(raw1, raw5, raw15, technical_result):
         "quant_p_up": None,
         "quant_direction": None,
         "quant_confidence": None,
-        "learning_win_probability": None,
         "reason": "AI_DISABLED",
         "score": float(technical_result.get("prob", 50.0)),
     }
@@ -79,22 +71,6 @@ def ai_decision_brain(raw1, raw5, raw15, technical_result):
                   quant_confidence=q_conf,
                   reason="QUANT_NEUTRAL")
 
-    # Learning Engine: вероятность WIN для конкретного направления (если модель активна).
-    learning_p = None
-    try:
-        if "learning_engine_predict" in globals() and "_features" in globals():
-            feats = _features(raw1, raw5, raw15)
-            if feats is not None:
-                learning_p = learning_engine_predict(feats, direction, technical_result.get("expiry") or 1)
-                if learning_p is not None and np.isfinite(float(learning_p)):
-                    learning_p = float(np.clip(learning_p, 0.0, 1.0))
-                else:
-                    learning_p = None
-    except Exception as exc:
-        print("⚠️ AI Brain / Learning prediction:", exc)
-        learning_p = None
-    result["learning_win_probability"] = learning_p
-
     # Сильное подтверждение Quant усиливает рейтинг, но не выше 90.
     if q_dir == direction and directional_p >= AI_BRAIN_MIN_QUANT_CONF:
         result.update(action="PASS", reason="QUANT_CONFIRMS_AB",
@@ -106,14 +82,6 @@ def ai_decision_brain(raw1, raw5, raw15, technical_result):
     else:
         result.update(action="PASS", reason="QUANT_NOT_CONCLUSIVE",
                       score=float(technical_result.get("prob", 50.0)))
-
-    # Learning veto выключен по умолчанию: включать только после проверки модели
-    # на независимой выборке, чтобы не доверять маленькой/нестабильной истории.
-    if AI_BRAIN_LEARNING_VETO and learning_p is not None:
-        report = (_LEARNING_STATE.get("report") or {}) if "_LEARNING_STATE" in globals() else {}
-        samples = int(report.get("samples", 0) or 0)
-        if samples >= AI_BRAIN_LEARNING_MIN_SAMPLES and learning_p < AI_BRAIN_LEARNING_VETO_BELOW:
-            result.update(action="BLOCK", reason="LEARNING_MODEL_LOW_WIN_PROBABILITY")
 
     return result
 
@@ -287,8 +255,7 @@ REASON_TRANSLATE_RU.update({                                      # 26.12: па�
     "QUANT_NEUTRAL": "Квант-модель не дала уверенного прогноза",
     "QUANT_NOT_CONCLUSIVE": "Прогноз квант-модели слишком слабый для решения",
     "QUANT_STRONGLY_OPPOSES_AB": "Квант-модель уверенно против сигнала",
-    "QUANT_MODEL_UNAVAILABLE": "Квант-модель недоступна",
-    "LEARNING_MODEL_LOW_WIN_PROBABILITY": "Модель обучения на прошлых сделках даёт низкий шанс"})
+    "QUANT_MODEL_UNAVAILABLE": "Квант-модель недоступна"})
 REASON_TRANSLATE_RU["CENTER_SKIP"] = "AI-центр против этого FORCED (фильтр центра)"
 REASON_TRANSLATE_RU["CENTER_PRIORITY"] = "На этой свече сигнал AI-центра — FORCED не отправлен"
 REASON_TRANSLATE_RU["SIGNAL_RULE_SKIP"] = "AI-центр: правило по журналу сигналов против этого сигнала"
@@ -629,22 +596,6 @@ def _entry_drift_atr(res, direction, live_px):
         return None
 
 
-# 13.12.2026: _price_digits из c07 ошибалась на котировках меньше 0.001 (LBP/USD 0.000013, IRR/USD 0.000024):
-# уже при 0 знаках «все цены целые» (разница < 0.001), и уровень выходил 100.0. Исправленная версия заменяет
-# прежнюю для признаков квант-модели: перебор знаков начинается с первой значащей цифры.
-def _price_digits(cl):
-    """Знаков после запятой у котировки: 3 для JPY/NOK, 5 для EUR/USD, 9 для LBP/USD 0.000013053."""
-    x = np.asarray(cl[-30:], dtype=float)
-    x = x[np.isfinite(x) & (x > 0)]
-    if not len(x):
-        return 5
-    d0 = max(0, -int(math.floor(math.log10(float(x.min())))))       # 0.000013 → начинаем с 5 знаков
-    for d in range(d0, 12):
-        if np.all(np.abs(x * 10 ** d - np.round(x * 10 ** d)) < 1e-3):
-            return d
-    return max(5, d0)
-
-
 PO_LIVE_WAIT_SEC = 5      # 17.12: поток открыт, но живой цены ещё нет (только открылся) — ждать её до N секунд
 
 
@@ -737,11 +688,9 @@ def analyze_pair_every_candle(pair):
                     "atr_pct": res["atr_pct"], "trend_m1": res.get("trend_m1"), "trend_m5": res["trend_m5"],
                     "trend_m15": res["trend_m15"], "trend_m30": res.get("trend_m30"), "agree": res["agree"],
                     "model_p": p_up,
-                    "memory_features": _features(raw1, raw5, raw15),
                     "ai_brain_action": brain["action"],
                     "ai_brain_reason": brain["reason"],
                     "ai_brain_score": brain["score"],
-                    "ai_learning_p": brain.get("learning_win_probability"),
                     "reasons": json.dumps(res["reasons"], ensure_ascii=False),
                     "entry_live": live_px, "entry_live_utc": live_ts.isoformat() if live_ts else None,
                 }
@@ -944,7 +893,6 @@ def analyze_pair_every_candle(pair):
                     "points": 0, "atr_pct": res["atr_pct"], "trend_m1": res.get("trend_m1"),
                     "trend_m5": res["trend_m5"], "trend_m15": res["trend_m15"], "trend_m30": res.get("trend_m30"),
                     "agree": 0, "lean": lean, "model_p": p_up,
-                    "memory_features": _features(raw1, raw5, raw15),
                     "reasons": json.dumps(res["reasons"], ensure_ascii=False),
                     "entry_live": live_px, "entry_live_utc": live_ts.isoformat() if live_ts else None,
                     "entry_drift_atr": drift,

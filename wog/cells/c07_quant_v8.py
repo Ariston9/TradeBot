@@ -17,7 +17,7 @@
 # Запуск обучения (отдельной ячейкой, ~5–10 минут):   train_quant_model()
 # После обучения модель подхватывается автоматически, перезапуск бота не нужен.
 # ======================================================================
-import os, math, pickle, time, contextvars
+import os, pickle, time, contextvars
 import numpy as np
 import pandas as pd
 
@@ -80,24 +80,6 @@ def _model_path(market="REAL", horizon=None):
     """quant_model_h1.pkl — реальный рынок, quant_model_h1_otc.pkl — OTC."""
     suffix = "_otc" if _qkey(market) == "otc" else ""
     return os.path.join(os.path.dirname(LOG_FILE), f"quant_model_h{horizon or QUANT_HORIZON}{suffix}.pkl")
-_SETUP_ORDER = ["PULLBACK", "REJECTION", "RANGE", "BREAKOUT", "BREAKOUT_RETEST", "REVERSAL", "LIQUIDITY_SWEEP"]
-_BASE_FEATURES = [
-    "r1", "r2", "r3", "r5", "r10", "z1", "run",
-    "d_ema9", "d_ema21", "d_ema50", "ema_gap", "rsi", "rsi_chg",
-    "body", "uw", "lw", "cpos", "rng", "to_hi30", "to_lo30", "vol_ratio", "atr_pct",
-    "t5", "s5", "rsi5", "d5_ema21", "pos5",
-    "t15", "s15", "rsi15", "d15_ema21", "pos15",
-    "hsin", "hcos",
-]
-FEATURE_NAMES = _BASE_FEATURES + ["sp_" + n for n in _SETUP_ORDER]
-_LEVEL_FEATURES = ["rnd_up", "rnd_dn", "rnd10_up", "rnd10_dn", "lv_up", "lv_up_n", "lv_dn", "lv_dn_n",
-                   "lv_cnt", "lv_bal", "lv_bounce"]
-_STAT_FEATURES = ["ac1_30", "ac1_60", "ac2_60", "vr5_60", "rz1", "z5", "rng_z", "anom10",
-                  "skew60", "kurt60", "tail60", "up60"]
-_M30_FEATURES = ["t30", "s30", "rsi30", "d30_ema21", "pos30"]       # M30 (из M15): тренд, наклон, RSI, отрыв от EMA21, позиция
-_SETUP_EXTRA = ["BREAKOUT_FADE", "IMPULSE_FADE"]   # 13.12: сетапы, которых не было в признаках (только в квант-модели)
-QUANT_FEATURES = (FEATURE_NAMES + _LEVEL_FEATURES + _STAT_FEATURES + _M30_FEATURES
-                  + ["sp_" + n for n in _SETUP_EXTRA])   # Market Memory (memory_features); Learning Engine — FEATURE_NAMES
 
 
 # ------------------------- УВЕРЕННЫЕ ПРОГНОЗЫ: ПРИЗНАКИ КВАНТ-МОДЕЛИ (15.12) -------------------------
@@ -158,181 +140,6 @@ def _sel_p(q, raw1, f=None):
         return None
     p = float(q["model"].predict_proba(f[q["features"]].iloc[[-1]])[:, 1][0])
     return p if abs(p - 0.5) >= q["thr"] else None
-
-
-# ------------------------- УРОВНИ: КРУГЛЫЕ И НЕСКОЛЬКО S/R ------------
-LEVEL_TOUCH_ATR   = 0.3    # точки разворота ближе 0,3 ATR склеиваются в один уровень
-LEVEL_MIN_TOUCHES = 2      # уровень = минимум 2 касания
-LEVEL_NEAR_ATR    = 2.0    # «рядом с ценой» = в пределах 2 ATR
-
-
-def _round_dist(price, step, atr, cap):
-    """Расстояние (в ATR) до ближайшего круглого уровня выше и ниже цены."""
-    k = math.floor(price / step + 1e-9)
-    return min(((k + 1) * step - price) / atr, cap), min((price - k * step) / atr, cap)
-
-
-def _pivots(h, l, k):
-    """Точки разворота: экстремум среди k свечей слева и справа (подтверждён закрытыми свечами)."""
-    from numpy.lib.stride_tricks import sliding_window_view as sw
-    if len(h) < 2 * k + 1:
-        return np.array([])
-    wh, wl = sw(h, 2 * k + 1).max(axis=1), sw(l, 2 * k + 1).min(axis=1)
-    ch, cl_ = h[k:len(h) - k], l[k:len(l) - k]
-    return np.concatenate([ch[ch == wh], cl_[cl_ == wl]])
-
-
-def _levels(points, tol):
-    """Склеивает близкие точки разворота в уровни: [(цена, касаний), ...]."""
-    out = []
-    for p in np.sort(points):
-        if out and p - out[-1][-1] <= tol:
-            out[-1].append(p)
-        else:
-            out.append([p])
-    return [(float(np.mean(g)), len(g)) for g in out]
-
-
-def _level_features(d1, d5, d15, atr):
-    c = d1.iloc[-1]
-    price, hi, lo, op = float(c["close"]), float(c["high"]), float(c["low"]), float(c["open"])
-    pt = 10.0 ** -_price_digits(d1["close"].values)
-    f = {}
-    f["rnd_up"], f["rnd_dn"] = _round_dist(price, 100 * pt, atr, 10.0)        # «нулевые»: 116.200, 1.08500
-    f["rnd10_up"], f["rnd10_dn"] = _round_dist(price, 1000 * pt, atr, 30.0)   # сильные: 116.000, 1.08000
-    pts = np.concatenate([_pivots(d1["high"].values[-150:], d1["low"].values[-150:], 3),
-                          _pivots(d5["high"].values[-60:], d5["low"].values[-60:], 2),
-                          _pivots(d15["high"].values[-40:], d15["low"].values[-40:], 2)])
-    lv = [(p, n) for p, n in _levels(pts, LEVEL_TOUCH_ATR * atr) if n >= LEVEL_MIN_TOUCHES]
-    up = min([(p - price, n) for p, n in lv if p > price], default=(10 * atr, 0))
-    dn = min([(price - p, n) for p, n in lv if p <= price], default=(10 * atr, 0))
-    f["lv_up"], f["lv_up_n"] = min(up[0] / atr, 10.0), float(up[1])           # ближайшее сопротивление
-    f["lv_dn"], f["lv_dn_n"] = min(dn[0] / atr, 10.0), float(dn[1])           # ближайшая поддержка
-    near = [(p, n) for p, n in lv if abs(p - price) <= LEVEL_NEAR_ATR * atr]
-    f["lv_cnt"] = float(len(near))                                            # сколько уровней рядом
-    s_up = sum(n for p, n in near if p > price)
-    s_dn = sum(n for p, n in near if p <= price)
-    f["lv_bal"] = (s_dn - s_up) / (s_dn + s_up + 1.0)                         # перевес поддержки (+) или сопротивления (−)
-    tol, b = 0.25 * atr, 0.0                                                  # отскок последней свечи от уровня
-    for p, n in near + [(price - f["rnd_dn"] * atr, 1), (price + f["rnd_up"] * atr, 1)]:
-        if lo <= p + tol and price > p and price > op:
-            b += n                                                            # от поддержки вверх
-        elif hi >= p - tol and price < p and price < op:
-            b -= n                                                            # от сопротивления вниз
-    f["lv_bounce"] = b
-    return f
-
-
-# ------------------------- СТАТИСТИКА ДОХОДНОСТЕЙ ---------------------
-def _stat_features(d1, atr):
-    """Автокорреляция, аномалии и распределение доходностей M1 (по закрытым свечам)."""
-    cl = d1["close"].values.astype(float)
-    r = np.diff(cl) / atr                                   # доходности в ATR (не зависят от цены пары)
-    rng = (d1["high"].values - d1["low"].values).astype(float) / atr
-    f = {}
-
-    def corr(a, b):
-        return float(np.corrcoef(a, b)[0, 1]) if np.std(a) > 0 and np.std(b) > 0 else 0.0
-
-    r30, r60 = r[-30:], r[-60:]
-    f["ac1_30"] = corr(r30[1:], r30[:-1])                   # автокорреляция с лагом 1 за 30 свечей
-    f["ac1_60"] = corr(r60[1:], r60[:-1])                   # за 60 свечей
-    f["ac2_60"] = corr(r60[2:], r60[:-2])                   # лаг 2
-    v1 = np.var(r60)
-    s5 = np.convolve(r60, np.ones(5), "valid")
-    f["vr5_60"] = float(np.var(s5) / (5 * v1)) if v1 > 0 else 1.0   # variance ratio: >1 тренд, <1 возврат к среднему
-
-    med = np.median(r60)
-    mad = 1.4826 * np.median(np.abs(r60 - med))
-    rz = (r - med) / mad if mad > 0 else np.zeros_like(r)
-    sd = np.std(r60)
-    f["rz1"] = float(rz[-1])                                # робастный z-score последней свечи
-    f["z5"] = float(r[-5:].sum() / (sd * math.sqrt(5))) if sd > 0 else 0.0   # z-score движения за 5 свечей
-    rs = np.std(rng[-60:])
-    f["rng_z"] = float((rng[-1] - rng[-60:].mean()) / rs) if rs > 0 else 0.0  # аномальный размер свечи
-    f["anom10"] = float((np.abs(rz[-10:]) > 3).sum())       # аномальных свечей за последние 10
-
-    c = r60 - r60.mean()
-    m2 = np.mean(c ** 2)
-    f["skew60"] = float(np.mean(c ** 3) / m2 ** 1.5) if m2 > 0 else 0.0      # асимметрия
-    f["kurt60"] = float(np.mean(c ** 4) / m2 ** 2 - 3) if m2 > 0 else 0.0    # толщина хвостов (эксцесс)
-    up, dn = r60[r60 > 0], -r60[r60 < 0]
-    f["tail60"] = (float(np.log(np.quantile(up, 0.9) / np.quantile(dn, 0.9)))
-                   if len(up) >= 5 and len(dn) >= 5 and np.quantile(dn, 0.9) > 0 and np.quantile(up, 0.9) > 0 else 0.0)
-    f["up60"] = float((r60 > 0).mean() - 0.5)               # перевес растущих свечей
-    return f
-
-
-# ------------------------- ПРИЗНАКИ (одинаковые для обучения и live) --
-def _features(raw1, raw5, raw15):
-    """Вектор признаков по ЗАКРЫТЫМ свечам (без заглядывания в будущее). None, если данных мало."""
-    if len(raw1) < 60 or len(raw5) < 60 or len(raw15) < 60:
-        return None
-    d1, d5, d15 = _prep(raw1), _prep(raw5), _prep(raw15)
-    c, p = d1.iloc[-1], d1.iloc[-2]
-    atr = float(c["atr"])
-    if not atr > 0:
-        return None
-    cl = d1["close"].values
-    rng = max(float(c["high"] - c["low"]), 1e-12)
-    k = _candle(c)
-    std20 = float(np.std(np.diff(cl[-21:]))) + 1e-12
-    col = np.sign(d1["close"].values[-8:] - d1["open"].values[-8:])
-    run = 0
-    for v in col[::-1]:
-        if v == col[-1] and v != 0:
-            run += 1
-        else:
-            break
-    run = float(run * col[-1])
-    hi30, lo30 = float(d1["high"].values[-30:].max()), float(d1["low"].values[-30:].min())
-    atr_avg = max(float(d1["atr"].iloc[-60:].mean()), 1e-12)
-    t5, s5 = _htf_trend(d5)
-    t15, s15 = _htf_trend(d15)
-    c5, c15 = d5.iloc[-1], d15.iloc[-1]
-    a5, a15 = max(float(c5["atr"]), 1e-12), max(float(c15["atr"]), 1e-12)
-
-    def pos(d):
-        seg = d.iloc[-60:]
-        h, l = float(seg["high"].max()), float(seg["low"].min())
-        return (float(d["close"].iloc[-1]) - l) / max(h - l, 1e-12) - 0.5
-
-    ts = pd.Timestamp(d1["dt_utc"].iloc[-1])
-    hh = ts.hour + ts.minute / 60
-    f = {
-        "r1": (cl[-1] - cl[-2]) / atr, "r2": (cl[-1] - cl[-3]) / atr, "r3": (cl[-1] - cl[-4]) / atr,
-        "r5": (cl[-1] - cl[-6]) / atr, "r10": (cl[-1] - cl[-11]) / atr,
-        "z1": (cl[-1] - cl[-2]) / std20, "run": run,
-        "d_ema9": (c["close"] - c["ema9"]) / atr, "d_ema21": (c["close"] - c["ema21"]) / atr,
-        "d_ema50": (c["close"] - c["ema50"]) / atr, "ema_gap": (c["ema9"] - c["ema21"]) / atr,
-        "rsi": c["rsi"] - 50, "rsi_chg": c["rsi"] - p["rsi"],
-        "body": (c["close"] - c["open"]) / rng, "uw": k["uw"], "lw": k["lw"], "cpos": k["pos"] - 0.5,
-        "rng": rng / atr, "to_hi30": (hi30 - c["close"]) / atr, "to_lo30": (c["close"] - lo30) / atr,
-        "vol_ratio": atr / atr_avg, "atr_pct": atr / float(c["close"]) * 100,
-        "t5": t5, "s5": s5, "rsi5": c5["rsi"] - 50, "d5_ema21": (c5["close"] - c5["ema21"]) / a5, "pos5": pos(d5),
-        "t15": t15, "s15": s15, "rsi15": c15["rsi"] - 50, "d15_ema21": (c15["close"] - c15["ema21"]) / a15,
-        "pos15": pos(d15),
-        "hsin": math.sin(2 * math.pi * hh / 24), "hcos": math.cos(2 * math.pi * hh / 24),
-    }
-    d30 = _prep(_to_m30(raw15))                    # M30 из M15: нужно ≥ 120 свечей M15 (лучше 240)
-    if len(d30) >= 30:
-        t30, s30 = _htf_trend(d30)
-        c30 = d30.iloc[-1]
-        a30 = max(float(c30["atr"]), 1e-12)
-        f.update(t30=t30, s30=s30, rsi30=c30["rsi"] - 50, d30_ema21=(c30["close"] - c30["ema21"]) / a30, pos30=pos(d30))
-    else:
-        f.update(t30=0.0, s30=0.0, rsi30=0.0, d30_ema21=0.0, pos30=0.0)
-    f.update(_level_features(d1, d5, d15, atr))
-    f.update(_stat_features(d1, atr))
-    t1, s1 = _htf_trend(d1)                        # 13.12: без t1 сетап RANGE падал с ошибкой и признак всегда был 0
-    ctx = {"d1": d1, "d5": d5, "d15": d15, "t1": t1, "s1": s1, "t5": t5, "t15": t15, "s15": s15}
-    for name in _SETUP_ORDER + _SETUP_EXTRA:       # очки сетапов, со знаком (BUY +, SELL −)
-        try:
-            r = _SETUP_FUNCS[name](ctx)
-        except Exception:
-            r = None
-        f["sp_" + name] = 0.0 if not r else float(r["points"] if r["dir"] == "BUY" else -r["points"])
-    return {n: (float(f[n]) if np.isfinite(f[n]) else 0.0) for n in QUANT_FEATURES}
 
 
 def train_quant_model(pairs=None, n_bars=None, step=None, horizon=None, save=True, market=None):
@@ -475,10 +282,8 @@ def quant_p_all(raw1, pair):
     return out
 
 
-# Запись прогнозов на все экспирации в CSV (колонки qp_1m, qp_2m, ...): оборачиваем log_signal,
-# не трогая обёртку Learning Engine (она подхватит эту функцию как свою базу при перезапуске своей ячейки).
-_qm_cur = getattr(log_signal, "_learning_engine_base", log_signal)
-_qm_base = getattr(_qm_cur, "_qmulti_base", _qm_cur)
+# Запись прогнозов на все экспирации в CSV (колонки qp_1m, qp_2m, ...): оборачиваем log_signal.
+_qm_base = getattr(log_signal, "_qmulti_base", log_signal)
 
 
 def _log_signal_qmulti(pair, direction, probability, expiry_min, entry_price, indicators=None, ts=None):

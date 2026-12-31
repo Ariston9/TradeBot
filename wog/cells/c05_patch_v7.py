@@ -666,7 +666,7 @@ LOG_WRITE_IDLE_SEC = 1.0      # писать журнал, когда новых
 LOG_WRITE_MAX_SEC  = 5.0      # … но не позже N сек после первой
 if "_LOG_ROWS" not in globals():
     from collections import deque
-    _LOG_ROWS, _LOG_JOBS, _LOG_Q_LOCK = deque(), deque(), threading.Lock()
+    _LOG_ROWS, _LOG_Q_LOCK = deque(), threading.Lock()
     _LOG_STATE = {"running": False, "last": 0.0}
 
 
@@ -701,28 +701,19 @@ def _log_worker():
         while time.time() - _LOG_STATE["last"] < LOG_WRITE_IDLE_SEC and time.time() - first < LOG_WRITE_MAX_SEC:
             time.sleep(0.1)
         ok = _log_flush()
-        while _LOG_JOBS:
-            fn, args = _LOG_JOBS.popleft()
-            try:
-                fn(*args)
-            except Exception as e:
-                print("⚠️ Фоновая запись:", type(e).__name__, e)
         if not ok:
             time.sleep(5)
         with _LOG_Q_LOCK:
-            if not _LOG_ROWS and not _LOG_JOBS:
+            if not _LOG_ROWS:
                 _LOG_STATE["running"] = False
                 return
         first = time.time()
 
 
-def _log_later(row=None, job=None):
-    """Строка журнала (row) или другая медленная запись (job = (функция, аргументы)) — в фоновую очередь."""
+def _log_later(row):
+    """Строка журнала — в фоновую очередь."""
     with _LOG_Q_LOCK:
-        if row is not None:
-            _LOG_ROWS.append(row)
-        if job is not None:
-            _LOG_JOBS.append(job)
+        _LOG_ROWS.append(row)
         _LOG_STATE["last"] = time.time()
         if _LOG_STATE["running"]:
             return
@@ -757,8 +748,8 @@ def log_signal(pair, direction, probability, expiry_min, entry_price, indicators
     row = {"timestamp_utc": ts.isoformat(), "pair": pair, "direction": direction,
            "probability": probability, "expiry_min": expiry_min, "entry_price": entry_price,
            "evaluated": False, "result": ""}
-    row.update({k: v for k, v in (indicators or {}).items() if k != "memory_features"})  # признаки только в SQLite
-    _log_later(row=row)
+    row.update(indicators or {})
+    _log_later(row)
 
 
 def evaluate_signal_entry(entry_row, df1=None):
@@ -864,7 +855,6 @@ def analyze_pair_sync(pair, enforce_fresh=True):
                 log_signal(pair, res["dir"], res["prob"], res["expiry"], res["entry_price"],
                            {"setup": res["setup"], "points": res["points"], "atr_pct": res["atr_pct"], "trend_m1": res.get("trend_m1"),
                             "trend_m5": res["trend_m5"], "trend_m15": res["trend_m15"], "agree": res["agree"],
-                            "memory_features": _features(raw1, raw5, raw15),
                             "reasons": json.dumps(res["reasons"], ensure_ascii=False)},
                            ts=bc.to_pydatetime())
                 _LAST_LOGGED[pair] = bc
