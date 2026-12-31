@@ -188,8 +188,13 @@ REASON_TRANSLATE_RU["EDGE_ALONG"] = "📐 От границы тихого ры�
 # (раньше всегда побеждал M1). Сработал один — его правило, как прежде. Архив, спор по M1: REAL 50,0% из 17 тыс., OTC 50,2% из 2,3 тыс. False — как раньше.
 M1_M5_JOINT = True
 REASON_TRANSLATE_RU["RUN_BOTH"] = "🔗 M1 и M5 в одну сторону"
+# 31.12: M1 и M5 в сторону сигнала — уровень силы на ступень выше: слабый → средний, средний → сильный (решение Жени). У развёрнутого сигнала
+# своего уровня нет, он считается от слабого. Архив: такие входы 48,9% REAL и 49,4% OTC, итог вживую — в side_rules_report(). False — без прибавки.
+JOINT_POWER = True
+REASON_TRANSLATE_RU["RUN_BOTH_MID"] = "🔗 M1 и M5 в одну сторону, сила +1: средняя"
+REASON_TRANSLATE_RU["RUN_BOTH_TOP"] = "🔗 M1 и M5 в одну сторону, сила +1: сильная"
 REASON_TRANSLATE_RU["RUN_DISPUTE"] = "⚖️ M1 и M5 спорят, сторону выбрал центр"
-RUN_MARKS = ("RUN_BOTH", "RUN_DISPUTE", "EDGE_FLIP", "EDGE_ALONG", "LONG_RUN_FLIP", "LONG_RUN_ALONG", "LONG_RUN_AGAINST", "M1_RUN_FLIP", "M1_RUN_ALONG", "M1_RUN_AGAINST",
+RUN_MARKS = ("RUN_BOTH", "RUN_BOTH_MID", "RUN_BOTH_TOP", "RUN_DISPUTE", "EDGE_FLIP", "EDGE_ALONG", "LONG_RUN_FLIP", "LONG_RUN_ALONG", "LONG_RUN_AGAINST", "M1_RUN_FLIP", "M1_RUN_ALONG", "M1_RUN_AGAINST",
              "M1_PULLBACK_FLIP", "M1_PULLBACK_ALONG", "M1_PULLBACK_AGAINST",
              "M1_FADE_FLIP", "M1_FADE_ALONG", "M1_FADE_AGAINST", "M1_STOP")   # строки под сигналом (c07)
 
@@ -864,7 +869,12 @@ def analyze_pair_every_candle(pair):
     elif run_side:
         run_mark = [f"{run_code}_ALONG" if run_side == direction else f"{run_code}_AGAINST"] + run_mark
     if dispute or (both and both == direction):
-        run_mark = run_mark + ["RUN_DISPUTE" if dispute else "RUN_BOTH"]
+        joint = "RUN_DISPUTE" if dispute else "RUN_BOTH"
+        if not dispute and JOINT_POWER:
+            power = "средний" if not aw or aw["grade"] == "слабый" else "сильный"
+            aw = dict(aw, grade=power) if aw else None
+            joint = "RUN_BOTH_MID" if power == "средний" else "RUN_BOTH_TOP"
+        run_mark = run_mark + [joint]
     if su and su[1] == direction:
         run_mark = run_mark + [f"SETUP_{su[0]}"]
     srv = None
