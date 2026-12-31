@@ -162,7 +162,7 @@ REASON_TRANSLATE_RU = {
 
 # -------------------- panel text builders --------------------
 def panel_text_header():
-    return "📊 *Анализ рынка*\n\nВыбери валютную пару:"
+    return "📊 *WOG — анализ рынка*\n\nПары, сигналы, график и статистика — по кнопке ниже."
 
 
 def panel_text_stats():

@@ -446,7 +446,7 @@ def _txt(a):
 def report(df, errors=None):
     """Итоги теста по парам, срокам и версиям."""
     if df.empty:
-        return "🧠 FABLE RUNTIME: ответов пока нет. Сигнал — кнопка «🧠» в Telegram"
+        return "🧠 FABLE RUNTIME: ответов пока нет. Сигнал — в панели, переключатель WOG / Fable"
     ts = pd.to_datetime(df.ts, utc=True, format="mixed")
     bad = 0 if errors is None else len(errors)
     cost = df.cost_usd.fillna(0).sum() + (errors.cost_usd.fillna(0).sum() if bad else 0)
