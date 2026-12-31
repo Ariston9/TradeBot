@@ -8,9 +8,10 @@
 #   fable_ping()                # проверить ключ одним коротким запросом (~$0.001)
 #   print(fable_status())       # сколько ответов, расход сегодня, последняя ошибка
 #   print(fable_report())       # итоги против безубытка
+#   print(fable_rules_report()) # WIN и LOSE по каждому правилу инструкции и по версиям, вместе с архивом
 #   print(fable_last(5))        # последние ответы с причинами
 # ======================================================================
-import os, threading, importlib, time, json, asyncio
+import os, threading, importlib, time, json, asyncio, sqlite3
 import pandas as pd
 
 FABLE_MODEL = "claude-fable-5-2"
@@ -319,6 +320,24 @@ def fable_report(days=None):
         since = (pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days)).isoformat()
         df, er = df[df.ts >= since], er[er.ts >= since]
     return _fb.report(df, er)
+
+
+def fable_rules_report(archive=True):
+    """31.12: таблицы по правилам инструкции. Берёт и журналы, убранные в архив: fable_runtime*.sqlite3 рядом с нынешним или в signals_archive."""
+    import glob
+    root, parts = os.path.dirname(FABLE_VOTES), [FABLE_J.frame(payload=True)]
+    for f in sorted(glob.glob(os.path.join(root, "fable_runtime*.sqlite3")) + glob.glob(os.path.join(root, "signals_archive", "fable_runtime*.sqlite3"))) if archive else ():
+        if f != FABLE_VOTES:
+            try:
+                con = sqlite3.connect(f"file:{f}?mode=ro", uri=True)       # архив только читается
+                try:
+                    parts.append(pd.read_sql("SELECT * FROM votes", con))
+                finally:
+                    con.close()
+            except Exception as e:
+                print(f"⚠️ {os.path.basename(f)} не прочитан: {type(e).__name__}: {e}")
+    df = pd.concat([x for x in parts if len(x)] or parts, ignore_index=True).drop_duplicates(["ts", "pair"])
+    return _fb.rules_report(df, _text_table, _fb.version(FABLE_EFFORT, FABLE_MODEL))
 
 
 def fable_last(n=5):

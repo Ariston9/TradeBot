@@ -480,3 +480,102 @@ def report(df, errors=None):
         if lost:
             L.append(f"• без исхода (перезапуск, обрыв потока или срок ещё не вышел): {lost}")
     return "\n".join(L)
+
+
+# ----------------------------- ОТЧЁТ ПО ПРАВИЛАМ (31.12) --------------------------------------------
+# Правило инструкции → рынок и сторона, которую оно подсказывает по снимку: +1 — рост, −1 — падение, 0 — правило молчит. m — сдвиги ticks.move, ATR.
+_sg = lambda v, lo: 0 if abs(v) < lo else 1 if v > 0 else -1
+
+
+def _r_minute(m):
+    s = _sg(m["s60"], 0.1)
+    return s if abs(m["s60"]) <= 1.5 and _sg(m["s15"], 0.1) != -s else 0
+
+
+def _r_both(m):
+    s = _sg(m["s60"], 0.1)
+    return s if s == _sg(m["s15"], 0.1) else 0
+
+
+def _r_sec(m):
+    return _sg(m["s15"], 0.5) or _sg(m["s5"], 0.5)
+
+
+RULES = (("OTC", "Идти за последней минутой (0.1–1.5 ATR)", _r_minute),
+         ("OTC", "Не ставить против минуты и 15 с", _r_both),
+         ("OTC", "Идти за 5–15 с от 0.5 ATR", _r_sec),
+         ("REAL", "Возврат после минуты от 1 ATR", lambda m: -_sg(m["s60"], 1.0)),
+         ("REAL", "Идти за 5–15 с от 0.5 ATR", lambda m: 0 if abs(m["s60"]) >= 1 else _r_sec(m)))
+VERSIONS = {                                    # версия → что в ней было и когда залита (Берлин)
+    "2415ba": "минута + 5–15 с от 0.5 ATR, 29.12 23:13",
+    "31cff1": "минута + 5–15 с, 29.12 22:52",
+    "71d0b5": "картина целиком, 29.12 21:44",
+    "3bf74d": "только минута, без трендов, 29.12 20:54",
+    "1dd17d": "минута отдельно OTC и REAL, 29.12 18:08",
+    "b0519e": "три правила о минуте, 28.12 06:44",
+    "8ff276": "уровни анализа, 28.12 05:57",
+    "a0de82": "с ответом «не входить», 27.12 22:15",
+    "7ab810": "искать закономерность, 27.12 21:01",
+    "f6f644": "похожие ситуации, 27.12 20:17",
+    "e910e4": "доля роста в похожих, 27.12 20:02",
+    "395316": "уровни, похожие, валюты, 27.12 19:40",
+    "fdeacc": "на OTC по тикам, 26.12 09:50",
+    "663a0a": "первая, почти без правил, 24.12 16:37",
+    "00368a": "всегда сторона, 24.12 15:02",
+    "0f94ee": "добавлены тики, 24.12 14:47",
+}
+
+
+def _wl(win):
+    n, w = len(win), int(np.sum(win))
+    return f"{w} / {n - w}" if n else "—"
+
+
+def _verdict(win):
+    n, w = len(win), int(np.sum(win))
+    if not n:
+        return "нет случаев"
+    lo, hi = _ind.wilson(w, n)
+    return "помогает" if lo > 0.5 else "портит" if hi < 0.5 else "пока неясно"
+
+
+def rules_report(df, table, current):
+    """df — журнал со снимками; table — рисует таблицу (c10._text_table); current — версия нынешней инструкции.
+    Сторона правила берётся из снимка, а не из текста причины: так видно и случаи, где Fable правило не выполнила."""
+    df = df[df["result"].isin(["WIN", "LOSE"]) & df["side"].isin(["BUY", "SELL"])].copy()
+    if df.empty:
+        return "Правила Fable: сделок с итогом пока нет"
+    df["win"], df["s"] = df["result"] == "WIN", np.where(df["side"] == "BUY", 1, -1)
+    df["mkt"] = np.where(df["pair"].str.endswith(" OTC"), "OTC", "REAL")
+    tr = df[df["final"] == "TRADE"]
+    out = [f"Правила Fable: {len(tr)} сделок, {df['ts'].min()[:10]} — {df['ts'].max()[:10]}, WIN / LOSE {_wl(tr['win'])}"]
+
+    one = df[df["expiry"] == 1].copy()                              # правила написаны для срока 1 мин
+    one["mv"] = one["payload"].map(lambda p: (json.loads(p).get("ticks") or {}).get("move") if isinstance(p, str) else None)
+    one = one[one["mv"].map(lambda m: isinstance(m, dict) and all(m.get(k) is not None for k in ("s5", "s15", "s60")))]
+    for title, g in ((f"Нынешняя инструкция ({current})", one[one["version"] == current]), ("Все инструкции вместе", one)):
+        rows = []
+        for mkt, name, fn in RULES:
+            q = g[g["mkt"] == mkt]
+            r = q["mv"].map(fn).astype(int) if len(q) else pd.Series(dtype=int)
+            q, r = q[r != 0], r[r != 0]
+            by, up = q["s"] == r, q["win"] == (q["s"] == r)          # up — правило угадало, что бы ни выбрала Fable
+            rows.append([f"{mkt}: {name}", str(len(q)), _wl(q["win"][by]), _wl(q["win"][~by]), _wl(up), _verdict(up)])
+        out += ["", title] + table(["Правило", "Случаев", "Fable по правилу", "Fable против", "Всегда по правилу", "Вывод"], [rows])
+
+    rows = []
+    for v in sorted(tr["version"].unique(), key=lambda v: tr.loc[tr["version"] == v, "ts"].min()):
+        g = tr[tr["version"] == v]
+        rows.append([f"{v} {VERSIONS.get(v, '')}".strip() + (" ← сейчас" if v == current else ""), str(len(g)),
+                     *(_wl(g["win"][g["mkt"] == k]) for k in ("OTC", "REAL")), _wl(g["win"]), f"{g['win'].mean() * 100:.0f}%"])
+    out += ["", "Версии инструкции"] + table(["Версия", "Сделок", "OTC", "REAL", "Всего", "WIN"], [rows])
+
+    p, rows = np.where(tr["s"] == 1, tr["p_up"], 1 - tr["p_up"]).astype(float).round(3), []
+    for lo, hi, name in ((0, 0.525, "до 52.5%"), (0.525, 0.545, "52.5–54.5%"), (0.545, 2, "больше 54.5%")):
+        g = tr["win"][(p > lo) & (p <= hi)]
+        rows.append([name, str(len(g)), _wl(g), f"{g.mean() * 100:.0f}%" if len(g) else "—"])
+    out += ["", "Оценка Fable и результат"] + table(["Оценка", "Сделок", "WIN / LOSE", "WIN"], [rows])
+    rj = df[df["final"] == "REJECTED"]
+    return "\n".join(out + ["", f"Отменено, цена ушла дальше допуска или вышел срок: {len(rj)}; если бы вошли — {_wl(rj['win'])}",
+                            "Все пары чисел — WIN / LOSE. «Всегда по правилу» — если бы сторону выбирало одно это правило.",
+                            "«Помогает» и «портит» — только когда результат не объяснить случаем (95%). В таблицах правил учтены и отменённые ответы."])
