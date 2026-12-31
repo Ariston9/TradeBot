@@ -190,7 +190,9 @@ def _read_log_all():
 async def _h_signal(request):
     pair, t0 = _pair_arg(request), time.time()
     hit = _PANEL_CACHE.get(pair)
-    if hit and time.time() - hit[0] < PANEL_SIGNAL_CACHE_SEC:
+    bc = hit[1].get("bar_close") if hit else None                # 31.12: закрылась новая свеча — прежний ответ устарел
+    old = bc is not None and ENTRY_MAX_AGE_SEC is not None and time.time() - pd.Timestamp(bc).timestamp() > ENTRY_MAX_AGE_SEC
+    if hit and not old and time.time() - hit[0] < PANEL_SIGNAL_CACHE_SEC:
         return _ok({**hit[1], "now": datetime.now(timezone.utc)})
     res, err = await analyze_pair_for_user(0, pair)
     ready = datetime.now(timezone.utc)

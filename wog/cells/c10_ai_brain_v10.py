@@ -90,12 +90,17 @@ def ai_decision_brain(raw1, raw5, raw15, technical_result):
 # Берём базовую функцию только для защиты от случайного повторного патча.
 # Сам анализатор ниже повторяет текущий PATCH v8, добавляя Brain до логирования.
 
-# ====================== ПОЗДНИЙ ВХОД (C-сигналы: QUANT и FORCED) ======================
-# Если к моменту анализа живая цена уже ушла В СТОРОНУ СДЕЛКИ дальше LATE_ENTRY_MAX_ATR от закрытия
-# сигнальной свечи, сигнал не даётся. Проверено: 30.11–08.12 (6163 сигнала) ~47% против ~50%;
-# 10–11.12 (126 сигналов, новые данные) 38,5% против 49,4%. Отклонение пишется в CSV: entry_drift_atr.
-LATE_ENTRY_MAX_ATR = None      # 0.2 None = выключить фильтр (отклонение всё равно пишется в CSV)
-REASON_TRANSLATE_RU["LATE_ENTRY"] = "Цена уже ушла в сторону сделки — поздний вход, сигнал пропущен"
+# ====================== КОНТРОЛЬ ЦЕНЫ ВХОДА ======================
+# 31.12: сигнал посчитан по закрытию свечи (исходная цена). Прямо перед выдачей живая цена сверяется с ней: ушла в любую сторону
+# дальше ENTRY_MAX_DRIFT_ATR или закрылась уже следующая свеча (ENTRY_MAX_AGE_SEC) — сигнал отменяется до новой свечи, в журнал
+# идёт как *_OFF и проверяется живой ценой: print(entry_control_report()). Журнал 19–31.12, 1 мин: такие сигналы 46,8% WIN
+# (101 / 115), остальные 52,6% (1493 / 1347); с 29.12 отдельно 8 / 8, поэтому пределы широкие. None — не проверять.
+ENTRY_MAX_DRIFT_ATR = 1.0
+ENTRY_MAX_AGE_SEC = 60
+_ENTRY_OFF = {}                # пара → (свеча, причина): отменённый сигнал не возвращается до новой свечи
+REASON_TRANSLATE_RU["ENTRY_MOVED"] = "Сигнал отменён: цена слишком далеко ушла от исходной — дождитесь новой свечи"
+REASON_TRANSLATE_RU["ENTRY_EXPIRED"] = "Сигнал отменён: он устарел, уже закрылась новая свеча — запросите ещё раз"
+REASON_TRANSLATE_RU["LATE_ENTRY"] = "Цена уже ушла в сторону сделки — поздний вход, сигнал пропущен"   # старые записи журнала
 REASON_TRANSLATE_RU["FORCED_FILTERED"] = "Сигнал против тренда M5/M15 — отсеян фильтром тренда"
 
 # 16.12: FORCED на реальных парах — живой журнал 11–16.12: 41,5% (183), архив 2 мес.: 49,5%. False = на реальных
@@ -596,6 +601,21 @@ def _entry_drift_atr(res, direction, live_px):
         return None
 
 
+def _entry_cancel(pair, res, direction, px, ts):
+    """Код отмены сигнала по живой цене или None. ts — время этой цены (UTC)."""
+    bc = res["bar_close"]
+    if _ENTRY_OFF.get(pair, (None,))[0] == bc:
+        return _ENTRY_OFF[pair][1]
+    drift, why = _entry_drift_atr(res, direction, px), None
+    if ENTRY_MAX_AGE_SEC is not None and ts is not None and (ts - bc).total_seconds() > ENTRY_MAX_AGE_SEC:
+        why = "ENTRY_EXPIRED"
+    elif ENTRY_MAX_DRIFT_ATR is not None and drift is not None and abs(drift) > ENTRY_MAX_DRIFT_ATR:
+        why = "ENTRY_MOVED"
+    if why:
+        _ENTRY_OFF[pair] = (bc, why)
+    return why
+
+
 PO_LIVE_WAIT_SEC = 5      # 17.12: поток открыт, но живой цены ещё нет (только открылся) — ждать её до N секунд
 
 
@@ -723,10 +743,9 @@ def analyze_pair_every_candle(pair):
     ctr_sig = None
     if ctr_live and cdec.get("decision") in ("BUY", "SELL") and cdec.get("expiry"):
         lc = _LAST_CENTER.get(pair)
-        cd = _entry_drift_atr(res, cdec["decision"], live_px)
         if lc and lc[1] == cdec["decision"] and res["bar_close"] - lc[0] < pd.Timedelta(minutes=CENTER_COOLDOWN_MIN):
             pass
-        elif LATE_ENTRY_MAX_ATR is not None and cd is not None and cd > LATE_ENTRY_MAX_ATR:
+        elif _entry_cancel(pair, res, cdec["decision"], live_px, live_ts):
             pass
         else:
             ctr_sig = cdec
@@ -765,10 +784,6 @@ def analyze_pair_every_candle(pair):
             passes, filt_why = False, "FORCED_AI_" + hit[0]
         elif FORCED_AI_MIN_ER is not None and air["er60"] < FORCED_AI_MIN_ER:
             passes, filt_why = False, "FORCED_AI_LOW_ER"
-    drift = _entry_drift_atr(res, direction, live_px)            # поздний вход
-    late = LATE_ENTRY_MAX_ATR is not None and drift is not None and drift > LATE_ENTRY_MAX_ATR
-    if passes and late:
-        passes, filt_why = False, "LATE_ENTRY"
     fv = None
     if tag == "FORCED" and direction in ("BUY", "SELL"):              # 17.12: вердикт центра по FORCED (всегда — в журнал)
         _cf = globals().get("ai_center_forced")
@@ -788,13 +803,7 @@ def analyze_pair_every_candle(pair):
             print(f"⚠️ центр/направление [{pair}]:", e)
         if aw and aw["source"] == "CENTER" and ctr_live and AI_DIR_LIVE:   # направление центра (сдан экзамен / AI_DIR_SOURCE)
             if aw["dir"] != direction:
-                was_late, direction = late, aw["dir"]
-                drift = _entry_drift_atr(res, direction, live_px)
-                late = LATE_ENTRY_MAX_ATR is not None and drift is not None and drift > LATE_ENTRY_MAX_ATR
-                if passes and late:
-                    passes, filt_why = False, "LATE_ENTRY"
-                elif not passes and was_late and filt_why == "LATE_ENTRY" and not late:   # поздним был только FORCED
-                    passes = True
+                direction = aw["dir"]
             tag, why = "AI_DIR", ("AI_DIRECTION" if aw.get("approved") else "AI_DIRECTION_NOEXAM")
             if passes:
                 filt_why = "AI_DIR_FILTERED"
@@ -836,12 +845,6 @@ def analyze_pair_every_candle(pair):
     run_flip = f"{run_code}_FLIP" if run_side and run_side != direction and run_mode == "flip" else None
     if run_flip:
         flip_from, direction, why, aw = direction, run_side, run_flip, None
-        drift = _entry_drift_atr(res, direction, live_px)
-        late = LATE_ENTRY_MAX_ATR is not None and drift is not None and drift > LATE_ENTRY_MAX_ATR
-        if passes and late:
-            passes, filt_why = False, "LATE_ENTRY"
-        elif not passes and filt_why == "LATE_ENTRY" and not late:
-            passes = True
     elif run_side:
         run_mark = [f"{run_code}_ALONG" if run_side == direction else f"{run_code}_AGAINST"] + run_mark
     if su and su[1] == direction:
@@ -862,6 +865,15 @@ def analyze_pair_every_candle(pair):
                 print(f"⚠️ правило по журналу [{pair}]:", e)
         if passes and ctr_live and srv == "SKIP":                    # SKIP — только если правило допущено в сейфе
             passes, filt_why = False, "SIGNAL_RULE_SKIP"
+    # 27.12: цена входа — на момент готового сигнала. Выше она взята до расчёта (~1,2 с), и за это время цена успевала уйти.
+    # Направление уже решено и не меняется; журнал и живой итог считаются от той же цены, что показана в сигнале.
+    now_px, now_ts = _lp(pair)
+    if now_px is not None:
+        live_px, live_ts, res["entry_live"] = now_px, now_ts, now_px
+    drift = _entry_drift_atr(res, direction, live_px)
+    cancel = _entry_cancel(pair, res, direction, live_px, live_ts)   # 31.12: цена ушла или сигнал устарел
+    if cancel:
+        passes, filt_why = False, cancel
     if passes and ctr_sig:
         passes, filt_why = False, "CENTER_PRIORITY"
     res.update(prob=50.0, points=0, agree=0, grade="C", lean=lean, ai_grade=aw)
@@ -873,17 +885,9 @@ def analyze_pair_every_candle(pair):
         res.update(dir="NONE", expiry=None, setup=None, reasons=[filt_why])
         _ac = globals().get("_PO_AUTOSCAN")
         manual = not (_ac is not None and _ac.get())
-        if (ALWAYS_DIRECTION and manual and not ctr_sig and direction in ("BUY", "SELL")
+        if (ALWAYS_DIRECTION and manual and not cancel and not ctr_sig and direction in ("BUY", "SELL")
                 and tag in ("FORCED", "AI_DIR")):                     # 19.12: по запросу — направление всегда
             res.update(dir=direction, expiry=_c_expiry("FORCED"), setup=tag, advisory=True, reasons=[filt_why] + ([run_flip] if run_flip else []) + run_mark + ms_mark + warns)
-
-    # 27.12: цена входа — на момент готового сигнала. Выше она взята до расчёта (~1,2 с), и за это время цена успевала уйти.
-    # Направление и фильтры уже решены и не меняются; журнал и живой итог считаются от той же цены, что показана в сигнале.
-    now_px, now_ts = _lp(pair)
-    if now_px is not None:
-        live_px, live_ts, res["entry_live"] = now_px, now_ts, now_px
-        if drift is not None:
-            drift = _entry_drift_atr(res, direction, live_px)
 
     if LOG_FORCED and direction in ("BUY", "SELL"):
         with _DECISION_LOCK:
@@ -970,38 +974,37 @@ _LAST_QSHADOW = {}      # 15.12: теневые прогнозы квант-мо
 LIVE_TRACK_OFF = True   # отслеживать живую цену и у отсеянных сигналов (FORCED_OFF) — для честной проверки фильтров
 
 
-def late_entry_report():
-    """print(late_entry_report()) — поздний вход против остальных сигналов, только по живой цене (_outcome)."""
-    d = _with_outcome(_stats_log())                       # 23.12: тот же итог, что в «Статистике»; AI_DIR — направление центра
-    if d.empty:
-        return "Живых результатов ещё нет."
-    d = d[d["result"].isin(["WIN", "LOSE"]) & d["setup"].astype(str).str.match(r"^(FORCED|AI_DIR)(_OFF)?$")]
-    why = d["reasons"].astype(str)
-    groups = [("Поздний вход (отсеян LATE_ENTRY)", why.str.contains("LATE_ENTRY")),
-              ("Отсеян другим фильтром", d["setup"].astype(str).str.endswith("_OFF") & ~why.str.contains("LATE_ENTRY")),
-              ("Отправленные сигналы", ~d["setup"].astype(str).str.endswith("_OFF"))]
-    lines = ["Только по живой цене. Безубыточность: 54,1% при выплате 85%, 52,1% при 92%."]
-    for name, m in groups:
-        g = d[m]
-        n, w = len(g), int((g["result"] == "WIN").sum())
-        if n:
-            lo, hi = _ci(w, n)
-            lines.append(f"{name}: {w}/{n} = {w / n * 100:.1f}% (95%: {lo:.1f}–{hi:.1f}%)")
-        else:
-            lines.append(f"{name}: пока нет данных")
-    if "entry_drift_atr" in d.columns:
-        x = d[d["entry_drift_atr"].notna()].copy()
-        x["b"] = pd.cut(x["entry_drift_atr"], [-99, -0.2, 0.2, 0.5, 99],
-                        labels=["цена ушла против > 0,2 ATR", "на месте (±0,2)", "ушла по сделке 0,2–0,5", "ушла по сделке > 0,5"])
-        lines.append("По сдвигу цены к моменту отправки:")
-        for b, g in x.groupby("b", observed=True):
-            n, w = len(g), int((g["result"] == "WIN").sum())
-            lines.append(f"  {b}: {w}/{n} = {w / n * 100:.1f}%")
-    return "\n".join(lines)
+def entry_control_report():
+    """print(entry_control_report()) — отменённые по цене входа сигналы против отправленных и WIN по сдвигу цены. Только живая цена."""
+    d = _with_outcome(_stats_log())
+    if d.empty or "entry_drift_atr" not in d.columns:
+        return "Контроль цены входа: живых результатов ещё нет."
+    setup = d["setup"].astype(str)
+    d = d[d["result"].isin(["WIN", "LOSE"]) & setup.str.match(r"^(FORCED|AI_DIR)(_OFF)?$")]
+    why, off, otc = d["reasons"].astype(str), d["setup"].astype(str).str.endswith("_OFF"), d["pair"].astype(str).str.endswith(" OTC")
+    drift = pd.to_numeric(d["entry_drift_atr"], errors="coerce")
+
+    def row(name, m):
+        w, n = int((d["result"][m] == "WIN").sum()), int(m.sum())
+        return [name, str(w), str(n - w), f"{w / n * 100:.1f}%" if n else "—", "{:.0f}–{:.0f}%".format(*_ci(w, n)) if n else "—"]
+
+    gone, stale = off & why.str.contains("ENTRY_MOVED"), off & why.str.contains("ENTRY_EXPIRED")
+    out = [f"Контроль цены входа: отмена при сдвиге больше {ENTRY_MAX_DRIFT_ATR} ATR или через {ENTRY_MAX_AGE_SEC} с после закрытия свечи"]
+    for name, mk in (("REAL", ~otc), ("OTC", otc)):
+        sent = mk & ~off
+        if not (sent | (mk & (gone | stale))).any():
+            continue
+        bands = [("ушла против сделки, от 0,5 ATR", drift <= -0.5), ("против, 0,2–0,5", (drift > -0.5) & (drift <= -0.2)),
+                 ("почти на месте", drift.abs() < 0.2), ("по сделке, 0,2–0,5", (drift >= 0.2) & (drift < 0.5)),
+                 ("по сделке, от 0,5 ATR", drift >= 0.5)]
+        out += ["", name] + _text_table(["Сигналы", "WIN", "LOSE", "WIN %", "95%"], [
+            [row("Отправлены", sent), row("Отменены: цена ушла", mk & gone), row("Отменены: устарели", mk & stale)],
+            [row(n, sent & m) for n, m in bands]])
+    return "\n".join(out)
 
 
-print("✅ PATCH v10 AI Decision Brain загружен (+ фильтр позднего входа "
-      f"{LATE_ENTRY_MAX_ATR} ATR).")
+print("✅ PATCH v10 AI Decision Brain загружен. Контроль цены входа: "
+      f"до {ENTRY_MAX_DRIFT_ATR} ATR от исходной, до {ENTRY_MAX_AGE_SEC} с; print(entry_control_report())")
 print("   A/B управление:", "ВКЛ" if AI_BRAIN_ENABLED else "ВЫКЛ")
 print("   Блокеры C-сигналов:", ", ".join(C_BLOCK_WARNS) or "нет", "| при COOLDOWN (недавний A/B по паре) C не выдаётся")
 print("   Экспирация: НЕ ИЗМЕНЯЕТСЯ — берётся из существующих настроек _decide().")
