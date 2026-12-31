@@ -244,7 +244,7 @@ def _bkey(t):
 
 # 31.12: центр 2 (wog/center2.py): две группы методов, один голос группы в модуле, прямое чтение, REAL и OTC отдельно. Только 1 минута.
 # "LIVE" — сторону даёт он, а когда он молчит — прежний центр; "SHADOW" — сторону даёт прежний, новый пишется в журнал; "OFF" — выключен.
-CENTER2 = "SHADOW"
+CENTER2 = "LIVE"
 import wog.center2 as _c2
 importlib.reload(_c2)
 _C2_MODEL = _c2.load()
