@@ -33,6 +33,7 @@
 #   print(ai_votes_report())   # таблицы: сторона центра, модули, вероятность, большинство методов, экзамены (days=3, full=True)
 # ======================================================================
 import os, sys, threading, importlib, subprocess, json, time
+import numpy as np
 import pandas as pd
 
 AI_ENGINE_MODE = "SHADOW"          # "SHADOW" — только журнал; "OFF" — выключить. "LIVE" — после этапа 9
@@ -168,7 +169,7 @@ def _ai_shadow(pair):
 class _VoteJournal:
     COLS = ["ts", "pair", "otc", "bar_close", "direction", "net", "n_for", "n_against", "modes", "mregime",
             "entry_price", "payout", "delay_sec", "mods", "mod_p", "p1", "p2", "p3", "decision", "c_expiry", "reason",
-            "sl21", "adx", "bodies", "f_dir", "f_ok", "f_lean", "f_pwin", "f_verdict", "inv", "pull"]
+            "sl21", "adx", "bodies", "f_dir", "f_ok", "f_lean", "f_pwin", "f_verdict", "inv", "pull", "c2"]
 
     def __init__(self, path):
         import sqlite3
@@ -241,6 +242,44 @@ def _bkey(t):
     return t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
 
 
+# 31.12: центр 2 (wog/center2.py): две группы методов, один голос группы в модуле, прямое чтение, REAL и OTC отдельно. Только 1 минута.
+# "LIVE" — сторону даёт он, а когда он молчит — прежний центр; "SHADOW" — сторону даёт прежний, новый пишется в журнал; "OFF" — выключен.
+CENTER2 = "SHADOW"
+import wog.center2 as _c2
+importlib.reload(_c2)
+_C2_MODEL = _c2.load()
+_C2_LIVE = {"at": 0.0, "n": {}}
+
+
+def _center2_apply(dec, votes, regime, pair):
+    """Решение центра 2 на этой свече: dec["c2"]; в режиме LIVE его вероятность и влияние модулей заменяют прежние на 1 мин."""
+    if CENTER2 not in ("LIVE", "SHADOW") or dec["p"].get(1) is None:
+        return
+    try:
+        inv = getattr(_aic, "ACTIVE_INVERT", set())
+        raw = {mk: {n: (-v if (mk, n) in inv else v) for n, v in vv.items()} for mk, vv in votes.items()}
+        c = _c2.decide(_C2_MODEL, raw, regime, pair.endswith(" OTC"))
+    except Exception as e:                                       # ошибка нового центра сигналу не мешает: сторону даёт прежний
+        print(f"⚠️ центр 2 [{pair}]:", type(e).__name__, e)
+        return
+    old = float(dec["p"][1])
+    live = CENTER2 == "LIVE" and c["p"] is not None
+    dec["c2"] = dict(c, old=old, live=live, mode=CENTER2)
+    if live:
+        dec["p"][1], dec["pull"] = c["p"], dict(c["pull"], base=0.0)
+
+
+def _center2_level(pair, regime):
+    """Уровень силы: доля WIN новой стороны в этой же ситуации (рынок × режим), история и журнал голосов. Счёт обновляется раз в 5 минут."""
+    if time.time() - _C2_LIVE["at"] > 300:
+        with AI_VJ.lock, AI_VJ._con() as c:
+            rows = c.execute("SELECT otc, mregime, SUM(r1 = 'WIN'), SUM(r1 = 'LOSE') FROM votes WHERE c2 LIKE '%\"mode\": \"LIVE\"%' "
+                             "AND r1 IN ('WIN', 'LOSE') GROUP BY otc, mregime").fetchall()
+        _C2_LIVE.update(at=time.time(), n={(int(o), str(r)): (int(w), int(l)) for o, r, w, l in rows})
+    otc = pair.endswith(" OTC")
+    return _c2.level(_C2_MODEL, otc, regime, _C2_LIVE["n"].get((int(otc), str(regime))), _ci)
+
+
 def _center_eval(pair, m1, pay):
     """Признаки, голоса и решение центра по закрытым свечам m1 (dt_utc/open/high/low/close)."""
     from wog_ai.ai_engine import stitch, _to_m1
@@ -250,7 +289,9 @@ def _center_eval(pair, m1, pay):
     with CALC_LOCK:                                              # 23.12: по одной паре — так вся пачка считается быстрее
         x = latest_features(m1s, window=1000)
         votes = _aic.module_votes(x.to_frame().T)
-    return {"x": x, "votes": votes, "dec": _aic.decide(_center_model(), x, pair, pay, votes),
+    dec = _aic.decide(_center_model(), x, pair, pay, votes)
+    _center2_apply(dec, votes, x.get("mregime"), pair)
+    return {"x": x, "votes": votes, "dec": dec,
             "regime": _regime_from(x, m1s, "PRICE_STEP_RECENT" in data_anomalies(m1s, step_flags=steps))}   # для _ai_regime (c10)
 
 
@@ -394,8 +435,15 @@ def ai_center_always(pair, bar_close, expiry, forced_dir, wait=True, force=False
     c = ai_center_now(pair, bar_close, wait)
     if c is None:
         return None
-    return _aic.decide_always(_center_model(), (c.get("dec") or {}).get("p") or {}, pair, expiry, forced_dir,
-                               force=force)
+    dec = c.get("dec") or {}
+    out = _aic.decide_always(_center_model(), dec.get("p") or {}, pair, expiry, forced_dir, force=force)
+    if out and out["source"] == "CENTER" and int(expiry) == 1 and (dec.get("c2") or {}).get("mode") == "LIVE":
+        try:                                                    # 31.12: уровень — по настоящим итогам в такой же ситуации
+            lv = _center2_level(pair, dec.get("mregime"))
+            out.update(grade=lv["grade"], acc=lv["acc"], n=lv["n"])
+        except Exception as e:
+            print(f"⚠️ уровень силы [{pair}]:", type(e).__name__, e)
+    return out
 
 
 _SGM = {"model": None, "mtime": None, "tried": 0.0}
@@ -455,6 +503,7 @@ def _ai_center_step(pair, m1, res, px, ts, pay):
            "delay_sec": round((pd.Timestamp(ts) - bc_utc).total_seconds(), 1),
            "mods": json.dumps(dec["scores"]), "mod_p": json.dumps(dec["mod_p"]),
            "pull": json.dumps(dec["pull"]) if dec.get("pull") else None,     # 31.12: куда каждый модуль тянул P(BUY) на 1 мин
+           "c2": json.dumps(dec["c2"], ensure_ascii=False) if dec.get("c2") else None,   # 31.12: центр 2 и сторона прежнего
            "p1": dec["p"].get(1), "p2": dec["p"].get(2), "p3": dec["p"].get(3),
            "decision": dec["decision"], "c_expiry": dec["expiry"], "reason": dec["reason"],
            "inv": json.dumps(_aic.invert_signature(), ensure_ascii=False),   # 18.12: с какими перевёрнутыми методами считались mods
@@ -574,6 +623,36 @@ def ai_center_report(days=None, full=False):
 ai_votes_report = ai_center_report
 
 
+def center2_report():
+    """31.12: print(center2_report()) — новый центр против прежнего на одних и тех же свечах (1 мин, живая цена) и уровни силы."""
+    d = AI_VJ.frame()
+    d = d[d["c2"].notna() & d["r1"].isin(["WIN", "LOSE"])] if len(d) else d
+    if d.empty:
+        return "Центр 2: итогов пока нет."
+    q = [json.loads(x) for x in d["c2"]]
+    up = ((d["r1"] == "WIN") == (d["direction"] == "BUY")).to_numpy()
+    old = np.array([x["old"] >= 0.5 for x in q])
+    new = np.array([x["side"] == "BUY" if x["side"] else x["old"] >= 0.5 for x in q])
+    otc, quiet = d["otc"].astype(int).to_numpy() == 1, np.array([x["side"] is None for x in q])
+    cells = lambda side, m: _wl_cells(pd.Series(np.where((side == up)[m], "WIN", "LOSE")))
+    out = [f"ЦЕНТР 2 против прежнего, режим {CENTER2}: {len(d)} свечей с итогом"]
+    out += _text_table(["Рынок", "Новый WIN / LOSE", "WIN %", "95%", "Прежний WIN / LOSE", "WIN %", "95%"], [
+        [[f"{nm}{t}", *cells(new, m), *cells(old, m)] for t, m in (("", k), (", стороны разошлись", k & (new != old)))]
+        for nm, k in (("REAL", ~otc), ("OTC", otc)) if k.any()])
+    out += [f"Новый молчал (сторону дал прежний): REAL {int((quiet & ~otc).sum())}, OTC {int((quiet & otc).sum())}.", "", "Уровни силы: ситуация и доля WIN в ней"]
+    reg, body = d["mregime"].astype(str).to_numpy(), []
+    for nm, k in (("REAL", False), ("OTC", True)):
+        rows = []
+        for r, (w0, n0) in _C2_MODEL["base"][nm].items():
+            m = (otc == k) & (reg == r)
+            w, n = int((new == up)[m].sum()), int(m.sum())
+            rows.append([f"{nm}, {r}", f"{w0 / n0 * 100:.1f}%" if n0 >= 500 else "мало", f"{w} / {n - w}" if n else "—",
+                         _c2.level(_C2_MODEL, k, r, (w, n - w), _ci)["grade"]])
+        body.append(rows)
+    return "\n".join(out + _text_table(["Рынок и режим", "История", "Живые WIN / LOSE", "Уровень"], body)
+                     + [f"Сильный — от {_c2.LEVEL_MIN} живых итогов, WIN от {_c2.LEVEL_STRONG * 100:.0f}% и не случайно (95%). Слабый — WIN ниже 50%."])
+
+
 # ---------------- 18.12: сигналы бота глазами центра — какие методы были «за» выигрыши и проигрыши ----------------
 def _votes_frame():
     """Журнал центра (ai_votes): t — время закрытия свечи (UTC), одна строка на пару и свечу."""
@@ -596,7 +675,7 @@ def _sig_center_join(days=None):
     V = _votes_frame()
     if log.empty or V.empty:
         return log.iloc[0:0], 0
-    V = V[["pair", "t", "modes", "mods", "mregime", "p1", "p2", "p3", "decision", "inv"] + [c for c in ("pull",) if c in V]]
+    V = V[["pair", "t", "modes", "mods", "mregime", "p1", "p2", "p3", "decision", "inv"] + [c for c in ("pull", "c2") if c in V]]
     J = log.merge(V.rename(columns={"mregime": "c_mregime", "p1": "c_p1", "p2": "c_p2", "p3": "c_p3", "decision": "c_decision"}),
                   on=["pair", "t"], how="inner")
     J["d"] = np.where(J["direction"] == "BUY", 1, -1)
@@ -728,6 +807,8 @@ def modules_report(n=20, setup="AI_DIR"):
             q = _aic.pulls(model, s, r.c_mregime, r.pair)
             if q and abs(_aic._sig(sum(q.values())) - float(r.c_p1)) > 0.0002:
                 q = None
+        if q and isinstance(getattr(r, "c2", None), str) and json.loads(r.c2).get("live"):
+            s = q                                                # 31.12: центр 2 читает голоса только прямо
         if q:
             rows.append((r, s, q))
     head = f"Как модули центра выбирали направление: {len(rows)} из {len(J)} сигналов {setup} с итогом"

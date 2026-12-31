@@ -184,7 +184,12 @@ REASON_TRANSLATE_RU["M1_FADE_AGAINST"] = "⚠️ Ход свечей M1 зату
 REASON_TRANSLATE_RU["M1_STOP"] = "⏸ Ход свечей M1 остановился"
 REASON_TRANSLATE_RU["EDGE_FLIP"] = "Развёрнут от границы тихого рынка внутрь (центр был наружу)"
 REASON_TRANSLATE_RU["EDGE_ALONG"] = "📐 От границы тихого рынка внутрь"
-RUN_MARKS = ("EDGE_FLIP", "EDGE_ALONG", "LONG_RUN_FLIP", "LONG_RUN_ALONG", "LONG_RUN_AGAINST", "M1_RUN_FLIP", "M1_RUN_ALONG", "M1_RUN_AGAINST",
+# 31.12: M1 и M5 — одно решение. Смотрят в одну сторону — общая пометка; спорят — сигнал не разворачивается, остаётся сторона центра
+# (раньше всегда побеждал M1). Сработал один — его правило, как прежде. Архив, спор по M1: REAL 50,0% из 17 тыс., OTC 50,2% из 2,3 тыс. False — как раньше.
+M1_M5_JOINT = True
+REASON_TRANSLATE_RU["RUN_BOTH"] = "🔗 M1 и M5 в одну сторону"
+REASON_TRANSLATE_RU["RUN_DISPUTE"] = "⚖️ M1 и M5 спорят, сторону выбрал центр"
+RUN_MARKS = ("RUN_BOTH", "RUN_DISPUTE", "EDGE_FLIP", "EDGE_ALONG", "LONG_RUN_FLIP", "LONG_RUN_ALONG", "LONG_RUN_AGAINST", "M1_RUN_FLIP", "M1_RUN_ALONG", "M1_RUN_AGAINST",
              "M1_PULLBACK_FLIP", "M1_PULLBACK_ALONG", "M1_PULLBACK_AGAINST",
              "M1_FADE_FLIP", "M1_FADE_ALONG", "M1_FADE_AGAINST", "M1_STOP")   # строки под сигналом (c07)
 
@@ -425,6 +430,12 @@ def side_rules_report():
             rows.append([name, now, str(n), f"{w} / {n - w}", f"{n - w} / {w}", f"{2 * w - n:+d}", say])
         out += ["", mkt] + _text_table(["Правило", "Сейчас", "Развернуло", "С правилом", "Без правила", "Разница WIN", "Вывод"],
                                        [rows, [["Всего", "", str(tn), f"{tw} / {tn - tw}", f"{tn - tw} / {tw}", f"{2 * tw - tn:+d}", ""]]])
+        if len(d):
+            k = d["setup"].astype(str).isin(["AI_DIR", "FORCED"]) & (d["pair"].astype(str).str.endswith(" OTC") == (mkt == "OTC"))
+            why, res = d["reasons"].astype(str), d["result"]
+            rows = [[nm, f"{int(((res == 'WIN') & m).sum())} / {int(((res == 'LOSE') & m).sum())}"] for nm, m in (
+                ("в одну сторону", k & why.str.contains("RUN_BOTH", regex=False)), ("спорят, решил центр", k & why.str.contains("RUN_DISPUTE", regex=False)))]
+            out += _text_table(["M1 и M5", "WIN / LOSE"], [rows])
         out += _setups_table(d, mkt)
     return "\n".join(out + ["", "С правилом и Без правила — WIN / LOSE. Без правила — если бы бот оставил сторону AI-центра.",
                             "Вывод «портит» или «помогает» — только когда результат не объяснить случаем (95%). Остальные сигналы идут по стороне центра.",
@@ -823,6 +834,10 @@ def analyze_pair_every_candle(pair):
     m1_mode = M1_PHASE.get(mkt, "off") if lr_ok and not edge else "off"            # 29.12: фаза хода M1 — ход, откат, остановка
     phase, run_side = (_m1_phase(raw1, live_px, (live_ts - res["bar_close"]).total_seconds() if live_ts is not None else None)
                        if m1_mode != "off" else (None, None))
+    both = _long_run(raw5) if M1_M5_JOINT and run_side else None       # 31.12: сторона M5, когда M1 тоже что-то говорит
+    dispute = bool(both and both != run_side)
+    if dispute:
+        phase, run_side = None, None
     if phase == "RUN" and m1_mode == "flip":                          # 30.12: разворот по ходу M1 включается отдельно
         m1_mode = M1_RUN.get(mkt, "off")
         if m1_mode == "off" or (m1_mode == "along" and run_side != direction):
@@ -833,7 +848,7 @@ def analyze_pair_every_candle(pair):
     run_code, run_mode = f"M1_{phase}", m1_mode
     if edge:
         run_side, run_code, run_mode = edge, "EDGE", "flip"
-    elif not run_side or m1_mode != "flip":                           # M1 направление не решает — слово за длинными свечами M5
+    elif not dispute and (not run_side or m1_mode != "flip"):                           # M1 направление не решает — слово за длинными свечами M5
         lr_mode = LONG_RUN.get(mkt, "off") if lr_ok else "off"
         run5 = _long_run(raw5) if lr_mode != "off" else None
         if run5 != direction and (lr_mode == "along" or (run5 and lr_mode == "flip" and _rule_auto_off("LONG_RUN_FLIP", mkt))):
@@ -848,6 +863,8 @@ def analyze_pair_every_candle(pair):
         flip_from, direction, why, aw = direction, run_side, run_flip, None
     elif run_side:
         run_mark = [f"{run_code}_ALONG" if run_side == direction else f"{run_code}_AGAINST"] + run_mark
+    if dispute or (both and both == direction):
+        run_mark = run_mark + ["RUN_DISPUTE" if dispute else "RUN_BOTH"]
     if su and su[1] == direction:
         run_mark = run_mark + [f"SETUP_{su[0]}"]
     srv = None
@@ -919,6 +936,7 @@ def analyze_pair_every_candle(pair):
                     "su_name": su[0] if su else None, "su_dir": su[1] if su else None,   # 31.12: сетап на этой свече и его сторона
                     "flip_from": flip_from,                               # 29.12: сторона центра до разворота по ходу длинных свечей
                     "forced_dir": forced_dir,                             # 18.12: направление FORCED на этой свече
+                    "ctr_old": (cdec.get("c2") or {}).get("old"),         # 31.12: P(BUY) прежнего центра на 1 мин
                     **_ctr_side(pair, res["bar_close"]),                  # 18.12: куда смотрит центр (тень)
                     # 19.12: направление по запросу: кто дал (CENTER / FORCED), уровень уверенности, P центра за направление
                     "aw_src": aw["source"] if aw else None, "aw_grade": aw["grade"] if aw else None,
