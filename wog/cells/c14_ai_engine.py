@@ -30,7 +30,7 @@
 # дают оценки; центр переводит их в откалиброванные P(BUY)/P(SELL) на 1/2/3 мин с учётом режима рынка и пары
 # и решает BUY / SELL / NO TRADE. Каждое решение — в ai_votes.sqlite3 с живым исходом через 1, 2 и 3 мин.
 # В Telegram ничего не уходит. Обучение — в еженедельном исследовании; сразу — ai_center_train().
-#   print(ai_center_report())  # живой журнал: решения, калибровка, точность модулей и методов + отчёт обучения
+#   print(ai_votes_report())   # таблицы: сторона центра, модули, вероятность, большинство методов, экзамены (days=3, full=True)
 # ======================================================================
 import os, sys, threading, importlib, subprocess, json, time
 import pandas as pd
@@ -474,72 +474,101 @@ def _ai_center_step(pair, m1, res, px, ts, pay):
         _mm.track(AI_VJ, rowid, {"pair": pair, "entry_price": px, "direction": d}, _po_live_price, pd.Timestamp(ts))
 
 
-def _wr(r):
-    r = r[r.isin(["WIN", "LOSE"])]
-    if len(r) < 20:
-        return "—"
-    w, n = int((r == "WIN").sum()), len(r)
-    return f"{w / n * 100:.1f}% ({n}, нижн. {_mm.wilson(w, n)[0]:.0f}%)"
+def _wl_cells(r):
+    """Итоги → ячейки «WIN / LOSE», «WIN %», «95%»; меньше 20 итогов — без процента."""
+    w, n = int((r == "WIN").sum()), int(r.isin(["WIN", "LOSE"]).sum())
+    if n < 20:
+        return [f"{w} / {n - w}" if n else "—", "—", "—"]
+    return [f"{w} / {n - w}", f"{w / n * 100:.1f}%", "{:.0f}–{:.0f}%".format(*_ci(w, n))]
 
 
-def ai_center_report(days=None):
-    """Центр решений по живому журналу + отчёт последнего обучения."""
-    df = AI_VJ.frame()
-    lines = []
+def _center_exam_tables(model):
+    """Экзамены модели, которая сейчас в работе: таблица из самой модели (center_model.pkl)."""
+    if not model:
+        return ["", "Центр ещё не обучался: ai_center_train()"]
+    from wog import center_exam as _ce
+    body = {0: [], 1: []}
+    for (kind, m, h), hist in sorted((model.get("periods") or {}).items(), key=lambda x: (x[0][1], x[0][0], x[0][2])):
+        if hist:
+            q = hist[-1]
+            body[m].append([f"{'OTC' if m else 'REAL'}, {_ce.KIND_RU[kind]}, {h or model['forced_h']} мин", f"{pd.Timestamp(q['to']):%d.%m}",
+                            str(q["n"]), f"{q['acc'] * 100:.1f}%", f"{q['lo'] * 100:.1f}%", f"{_aic.BREAKEVEN[m] * 100:.1f}%",
+                            "сдан" if q["ok"] else "нет", "да" if _ce.twice(hist) else "нет"])
+    out = ["", f"ЭКЗАМЕНЫ ЦЕНТРА — модель от {str(model.get('trained_at'))[:16].replace('T', ' ')} UTC"]
+    if not (body[0] or body[1]):
+        return out + ["  экзаменовать нечего: на проверке ни один порог не прошёл"]
+    return out + _text_table(["Экзамен", "Свечи по", "Сделок", "WIN %", "Нижняя граница", "Нужно больше", "Сдан", "Допущен"], [body[0], body[1]])
+
+
+def ai_center_report(days=None, full=False):
+    """print(ai_votes_report()) — таблицы центра по живому журналу, REAL и OTC отдельно, и экзамены модели в работе.
+    days=3 — только последние 3 дня; full=True — добавить полный текст последнего обучения."""
+    df, out = AI_VJ.frame(), []
+    if len(df) and days:
+        df = df[pd.to_datetime(df.ts, utc=True) >= pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days)]
     if df.empty:
-        lines.append("Центр решений: в живом журнале пока нет записей.")
+        out.append("ЦЕНТР РЕШЕНИЙ: в живом журнале записей нет" + (f" за {days} дн." if days else "."))
     else:
-        if days:
-            df = df[pd.to_datetime(df.ts, utc=True) >= pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days)]
-        lines.append(f"🧠 ЦЕНТР РЕШЕНИЙ — живой журнал: {len(df)} свечей, {str(df.ts.min())[:16]} — {str(df.ts.max())[:16]} UTC")
-        for otc, g in df.groupby("otc"):
-            be = BREAKEVEN["OTC" if otc else "REAL"] * 100
-            lines.append(f"\n{'OTC' if otc else 'Реальные пары'} (безубыток ~{be:.1f}%)")
-            dec = g[g.decision.isin(["BUY", "SELL"])] if "decision" in g else g.iloc[:0]
-            if len(dec):
-                parts = []
-                for h in (1, 2, 3):
-                    s = dec[dec.c_expiry == h]
-                    if len(s):
-                        parts.append(f"{h} мин: {_wr(s[f'r{h}'])}")
-                lines.append(f"  решения BUY/SELL центра: {len(dec)} — " + "; ".join(parts))
-            else:
-                lines.append("  решений BUY/SELL пока нет (центр отвечал NO TRADE): " + ", ".join(
-                    f"{_aic.REASON_RU.get(k, k)} {v}" for k, v in g.reason.value_counts().items()) if "reason" in g else "")
-            if "p1" in g and g.p1.notna().any():          # калибровка: обещанная P(BUY) против факта (по 1 мин)
-                q = g[g.p1.notna() & g.r1.isin(["WIN", "LOSE"])].copy()
-                if len(q) >= 50:
-                    q["up"] = ((q.r1 == "WIN") == (q.direction == "BUY")).astype(float)
-                    q["bin"] = pd.cut(q.p1.astype(float), [0, .45, .48, .5, .52, .55, 1])
-                    t = q.groupby("bin", observed=True).agg(p=("p1", "mean"), f=("up", "mean"), n=("up", "size"))
-                    lines.append("  калибровка 1 мин (P(BUY) → факт роста): " + "; ".join(
-                        f"{r.p * 100:.1f}% → {r.f * 100:.1f}% (n {r.n})" for r in t.itertuples() if r.n >= 20))
-            gm = g[g["inv"] == json.dumps(_aic.invert_signature(), ensure_ascii=False)] if "inv" in g else g
-            if "mods" in gm and gm.mods.notna().any():    # точность модулей: знак оценки против итога 1 мин (18.12: только
-                M = pd.DataFrame([json.loads(m or "{}") for m in gm.mods], index=gm.index)   # строки с текущим переворотом)
-                up = ((gm.r1 == "WIN") == (gm.direction == "BUY"))
-                okr = gm.r1.isin(["WIN", "LOSE"])
-                acc = []
-                for mk in _aic.MOD_KEYS:
-                    if mk in M:
-                        v = M[mk].astype(float)
-                        m = okr & (v.abs() > 0)
-                        if m.sum() >= 30:
-                            acc.append((((v[m] > 0) == up[m]).mean() * 100, _aic.MODULES[mk][0], int(m.sum())))
-                if acc:
-                    lines.append("  точность модулей (знак оценки против итога 1 мин): " + ", ".join(f"{n} {a:.1f}% ({k})" for a, n, k in acc))
-            for lo in (4, 8, 12, 16):                     # «простое согласие» методов — для сравнения с центром
-                # 23.12: сторона — большинство методов. net записан по направлению центра: net < 0 — методы за другую сторону,
-                # итог для них обратный. Раньше такие свечи пропускались, и процент выходил завышенным
-                s, inv = g[g.net.abs() >= lo], {"WIN": "LOSE", "LOSE": "WIN"}
+        out.append(f"ЦЕНТР РЕШЕНИЙ — живой журнал: {len(df)} свечей, {str(df.ts.min())[:16].replace('T', ' ')} — {str(df.ts.max())[:16].replace('T', ' ')} UTC")
+        G = [(name, g) for name, g in (("REAL", df[df.otc == 0]), ("OTC", df[df.otc == 1])) if len(g)]
+        done = lambda r: r.isin(["WIN", "LOSE"])
+
+        # 1) сторона центра: direction в журнале — та, у которой вероятность больше
+        body = [[[f"{name}, {h} мин", *_wl_cells(g[f"r{h}"]), *[_wl_cells(g.loc[g.direction == d, f"r{h}"])[0] for d in ("BUY", "SELL")]]
+                 for h in (1, 2, 3)] for name, g in G]
+        out += ["", "1. СТОРОНА ЦЕНТРА — выигрывала ли она"] + _text_table(["Рынок и срок", "WIN / LOSE", "WIN %", "95%", "BUY", "SELL"], body)
+        for name, g in G:                                  # решения с допуском (экзамен сдан) — отдельной строкой
+            dec = g[g.decision.isin(["BUY", "SELL"])]
+            res = "; ".join(f"{h} мин {_wl_cells(s[f'r{h}'])[0]}" for h, s in ((h, dec[dec.c_expiry == h]) for h in (1, 2, 3)) if len(s))
+            why = ", ".join(f"{_aic.REASON_RU.get(k, k)} ({v})" for k, v in g.reason.value_counts().items())
+            out.append(f"{name}: решений с допуском {len(dec)}" + (f" — {res}" if len(dec) else f". Причина: {why}" if why else ""))
+
+        # 2) модули: знак оценки против итога 1 мин, только строки с текущим переворотом методов (18.12)
+        acc = {}
+        for name, g in G:
+            g = g[(g["inv"] == json.dumps(_aic.invert_signature(), ensure_ascii=False)) & g.mods.notna() & done(g.r1)]
+            up = (g.r1 == "WIN") == (g.direction == "BUY")
+            M = pd.DataFrame([json.loads(m) for m in g.mods], index=g.index)
+            for mk in _aic.MOD_KEYS:
+                v = M[mk].astype(float) if mk in M else pd.Series(0.0, index=g.index)
+                m = v.abs() > 0
+                acc[name, mk] = _wl_cells(((v[m] > 0) == up[m]).map({True: "WIN", False: "LOSE"}))
+        out += ["", "2. МОДУЛИ — чаще правы или ошибаются (1 мин)"] + _text_table(
+            ["Модуль"] + [f"{name} {c}" for name, _ in G for c in ("прав / ошибся", "%", "95%")],
+            [[[MODULE_SHORT.get(mk, mk)] + [c for name, _ in G for c in acc[name, mk]] for mk in _aic.MOD_KEYS]])
+
+        # 3) калибровка: обещанная P(BUY) против доли роста через минуту
+        edges = [0, .45, .48, .5, .52, .55, 1]
+        names = ["до 45%", "45–48%", "48–50%", "50–52%", "52–55%", "от 55%"]
+        body = []
+        for name, g in G:
+            q = g[g.p1.notna() & done(g.r1)]
+            up, b = (q.r1 == "WIN") == (q.direction == "BUY"), pd.cut(q.p1.astype(float), edges, labels=names)
+            body.append([[f"{name}, {k}", str(int(m.sum())), f"{q.p1[m].astype(float).mean() * 100:.1f}%", f"{up[m].mean() * 100:.1f}%"]
+                         for k, m in ((k, b == k) for k in names) if m.sum() >= 20])
+        if any(body):
+            out += ["", "3. ВЕРОЯТНОСТЬ РОСТА — обещанная и настоящая (1 мин)"] + _text_table(["Вероятность BUY", "Свечей", "Обещал", "Вышло"], body)
+
+        # 4) простое большинство методов — для сравнения. net записан по направлению центра: net < 0 — методы за другую
+        # сторону, и итог для них обратный (23.12)
+        swap, body = {"WIN": "LOSE", "LOSE": "WIN"}, []
+        for name, g in G:
+            rows = []
+            for lo in (4, 8, 12, 16):
+                s = g[g.net.abs() >= lo]
                 if len(s) >= 20:
-                    r1, r3 = (s[c].where(s.net > 0, s[c].replace(inv)) for c in ("r1", "r3"))
-                    lines.append(f"  простое согласие методов ≥ {lo:2d}: 1 мин {_wr(r1)} | 3 мин {_wr(r3)}")
-    rep = sorted([f for f in os.listdir(os.path.join(AI_DIR, "research")) if f.startswith("center_report_")]) \
-        if os.path.isdir(os.path.join(AI_DIR, "research")) else []
-    lines.append("\n" + (open(os.path.join(AI_DIR, "research", rep[-1]), encoding="utf-8").read() if rep
-                         else "Центр ещё не обучался: ai_center_train()"))
-    return "\n".join(lines)
+                    r1, r3 = (s[c].where(s.net > 0, s[c].replace(swap)) for c in ("r1", "r3"))
+                    rows.append([f"{name}, перевес от {lo}", *_wl_cells(r1), *_wl_cells(r3)])
+            body.append(rows)
+        if any(body):
+            out += ["", "4. БОЛЬШИНСТВО МЕТОДОВ БЕЗ ЦЕНТРА — если просто считать голоса"] + _text_table(
+                ["Перевес голосов", "1 мин WIN / LOSE", "WIN %", "95%", "3 мин WIN / LOSE", "WIN %", "95%"], body)
+    out += _center_exam_tables(_center_model())
+    if full:
+        d = os.path.join(AI_DIR, "research")
+        rep = sorted(f for f in (os.listdir(d) if os.path.isdir(d) else []) if f.startswith("center_report_"))
+        out += ["", open(os.path.join(d, rep[-1]), encoding="utf-8").read() if rep else "Отчёта обучения нет."]
+    return "\n".join(out)
 
 
 ai_votes_report = ai_center_report
