@@ -208,7 +208,7 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;
 function setPill(text, cls) { const p = $("pill"); p.textContent = text; p.className = "pill " + (cls || ""); }
 
 async function api(path, params = {}, method = "GET", stop = null) {   // stop — AbortController: запрос можно оборвать
-  if (!API) throw new Error("Откройте панель кнопкой «📱 Открыть панель» в Telegram");
+  if (!API) throw new Error("Откройте панель кнопкой «📱 Запустить WOG» в Telegram");
   const u = new URL(API + path);
   Object.entries({...params, key: KEY}).forEach(([k, v]) => u.searchParams.set(k, v));
   const headers = { "ngrok-skip-browser-warning": "1" };
@@ -356,7 +356,7 @@ async function loadFable(ask) {                              // ask — плат
     if (!d.expiries.includes(fbExp)) { fbExp = d.expiry || 1; $("fb-exp").value = fbExp; }
     $("fb-note").textContent = `Каждое нажатие — платный запрос. Сегодня $${d.spent.toFixed(2)} из $${d.limit.toFixed(2)}. ` +
       (d.tick_sec >= 115 ? "Тики за 2 минуты накоплены." : `Тики: ${d.tick_sec} с из 120, для полной картины подождите.`) +
-      (d.admin ? "" : " Запрос доступен только владельцу бота, из кнопки «📱 Открыть панель» в Telegram.");
+      (d.admin ? "" : " Запрос доступен только владельцу бота, из кнопки «📱 Запустить WOG» в Telegram.");
     $("btn-signal").disabled = d.busy || !d.admin;
     $("btn-signal").textContent = d.busy ? "Fable думает…" : btnText();
     showFable(pair, d.job);

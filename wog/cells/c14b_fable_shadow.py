@@ -305,7 +305,7 @@ def fable_ping():
 def fable_status():
     c = _FB_CNT
     mins = max(1, int((pd.Timestamp.now(tz="UTC") - c["since"]).total_seconds() // 60))
-    lines = [f"FABLE {FABLE_MODEL}: сигнал по кнопке «🧠» в Telegram",
+    lines = [f"FABLE {FABLE_MODEL}: сигнал в панели, переключатель WOG / Fable",
              f"Пары: все {len(_fable_all())} пар WOG, частые: {', '.join(FABLE_PAIRS)}; срок {_fable_expiry() or 'не 1, 2, 3 или 5'} мин",
              f"За {mins} мин с запуска ячеек: запросов {c['asked']}, ответов {c['ok']}, ошибок {c['errors']}",
              f"Расход сегодня: ${FABLE_J.spent_today():.2f} из ${FABLE_DAILY_USD:.2f}"]
@@ -348,4 +348,4 @@ def fable_last(n=5):
     return "\n".join(out) or "записей нет"
 
 
-print("🧠 FABLE Runtime: сигнал по кнопке «🧠» в Telegram, без нажатия запросов нет")
+print("🧠 FABLE Runtime: сигнал в панели (переключатель WOG / Fable), без нажатия запросов нет")

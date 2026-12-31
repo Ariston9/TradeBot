@@ -12,7 +12,7 @@ Telegram-бот сигналов для Pocket Option (реальные пары
 | `wog/cells/c17_launch.py` | Запуск в фоне, `stop_bot()`, журнал (`show_log()`, `/log`), перезапуск (`♻️`, `/restart`) |
 | `wog/tools/` | Разовые служебные скрипты |
 | `colab/WOG_launcher.ipynb` | Ноутбук для Colab: установка → Drive → код с GitHub → запуск |
-| `app_v4.html` | Панель «📱 Открыть панель»: сигнал по паре, график PO, лента сигналов, статистика |
+| `app_v4.html` | Панель «📱 Запустить WOG»: сигнал по паре, график PO, лента сигналов, статистика |
 | `archive/old_bot_2025/` | Старая версия бота (декабрь 2025) в архиве, ботом WOG не используется |
 
 ## Запуск в Colab
@@ -25,7 +25,7 @@ Telegram-бот сигналов для Pocket Option (реальные пары
 
 ## Панель
 
-Кнопка «📱 Открыть панель» открывает `https://ariston9.github.io/TradeBot/app_v4.html?api=<адрес ngrok>&key=<пароль>`.
+Кнопка «📱 Запустить WOG» открывает `https://ariston9.github.io/TradeBot/app_v4.html?api=<адрес ngrok>&key=<пароль>`.
 API работает только пока бот запущен в Colab. Только чтение: торговать через панель нельзя.
 
 Эндпоинты: `/health`, `/pairs`, `/get_signal?pair=`, `/feed?n=`, `/stats?days=`, `/candles?pair=&n=` (кроме `/health` нужен `key`).

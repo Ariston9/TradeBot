@@ -1,5 +1,5 @@
 # ======================================================================
-# API ДЛЯ ПАНЕЛИ (кнопка «📱 Открыть панель» в Telegram → app_v4.html на GitHub Pages)
+# API ДЛЯ ПАНЕЛИ (кнопка «📱 Запустить WOG» в Telegram → app_v4.html на GitHub Pages)
 #
 # Бот в Colab открывает маленький веб-сервер и публикует его через ngrok.
 # Панель берёт оттуда: список пар, сигнал по паре, ленту сигналов, статистику и свечи M1.
@@ -54,7 +54,7 @@ PANEL_KEY = _panel_key()
 
 
 def _panel_url():
-    """Ссылка для кнопки «📱 Открыть панель»."""
+    """Ссылка для кнопки «📱 Запустить WOG»."""
     from urllib.parse import quote
     return f"{PANEL_PAGE}?api={quote(str(API_URL), safe=':/')}&key={quote(PANEL_KEY)}"
 
@@ -269,7 +269,7 @@ async def _h_fable(request):
     if request.method == "POST":
         h = request.query.get("expiry", "")
         if not admin:
-            return _ok({"error": "Запрос к Fable платный: откройте панель заново кнопкой «📱 Открыть панель» в своём Telegram"}, 403)
+            return _ok({"error": "Запрос к Fable платный: откройте панель заново кнопкой «📱 Запустить WOG» в своём Telegram"}, 403)
         if h not in map(str, _fb.EXPIRIES):
             return _ok({"error": "Срок сделки: 1, 2, 3 или 5 мин"}, 400)
         if pair in _FB_RUN:

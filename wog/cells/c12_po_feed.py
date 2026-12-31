@@ -902,38 +902,16 @@ async def analyze_pair_for_user(user_id, pair):
 analyze_pair_for_user._po_base = _PO_BASE_ANALYZE
 
 
-# ---------------------- Telegram: два раздела ------------------------
+# ---------------------- Telegram: панель и перезапуск ---------------
 def kb_main(pair_selected=None):
-    def btn(p, mark):
-        v = PO.payout(p)
-        name = p[:-4] if _is_otc(p) else p
-        tail = f" {v:.0f}%" if v is not None and v >= 0 else (" —" if v is None else "")
-        return InlineKeyboardButton(text=f"{'🔹' if p == pair_selected else mark} {name}{tail}", callback_data=f"PAIR|{p}")
-
-    rows = []
-    real = [p for p in EVERY_CANDLE_PAIRS if not _is_otc(p)]
-    otc = [p for p in EVERY_CANDLE_PAIRS if _is_otc(p) and ((PO.payout(p) or 0) >= PO_MIN_PAYOUT or p == pair_selected)]
-    otc.sort(key=lambda p: -(PO.payout(p) or 0))
-    if real:
-        rows.append([InlineKeyboardButton(text="®️ РЕАЛЬНЫЙ РЫНОК", callback_data="ACT|NOP")])
-        rows += [[btn(p, "▪️") for p in real[i:i + 3]] for i in range(0, len(real), 3)]
-    if otc:
-        rows.append([InlineKeyboardButton(text=f"©️ OTC (выплата от {PO_MIN_PAYOUT}%)", callback_data="ACT|NOP")])
-        rows += [[btn(p, "▫️") for p in otc[i:i + 3]] for i in range(0, len(otc), 3)]
-    if globals().get("_fable_rows"):                              # 24.12: сигнал Claude Fable по нажатию (c14b)
-        rows.append([InlineKeyboardButton(text="🧠 FABLE — сам анализирует, платный запрос", callback_data="ACT|NOP")])
-        rows += _fable_rows("M")
-    rows.append([
-        InlineKeyboardButton(text="🔄 Обновить", callback_data="ACT|REFRESH"),
-        InlineKeyboardButton(text="📊 Статистика", callback_data="ACT|STATS"),
-        InlineKeyboardButton(text="📱 Открыть панель", web_app=WebAppInfo(
-            url=_panel_url())),                                   # ссылка с адресом API и паролем (c16_panel_api.py)
+    """31.12: в Telegram только «Запустить WOG» и «Перезапуск». Пары REAL / OTC, Fable и статистика — в панели."""
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📱 Запустить WOG", web_app=WebAppInfo(url=_panel_url()))],     # ссылка с адресом API и паролем (c16_panel_api.py)
+        [InlineKeyboardButton(text="♻️ Перезапуск", callback_data="ACT|RESTART")],
     ])
-    rows.append([InlineKeyboardButton(text="♻️ Перезапуск", callback_data="ACT|RESTART")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-if not getattr(dp, "_po_nop_registered", False):                 # заголовки разделов — просто подписи; метка на dp: ячейка 3 создаёт новый dp
+if not getattr(dp, "_po_nop_registered", False):                 # подписи разделов в старых сообщениях; метка на dp: ячейка 3 создаёт новый dp
     @dp.callback_query(lambda c: c.data == "ACT|NOP")
     async def _po_nop(cb):
         await cb.answer()
