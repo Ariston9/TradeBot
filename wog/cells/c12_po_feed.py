@@ -285,9 +285,18 @@ class _POFeed:
         old = self._arch_get(asset)
         with self.alock:
             new = df if old is None or old.empty else df[df.index > old.index.max()]
+            p = self._arch_path(asset)
+            # 01.01: пропущенные минуты (обрыв потока, перезапуск) дописываются внутрь архива: раньше дыра оставалась навсегда,
+            # и 5 часов после неё не считалось состояние рынка
+            lost = df.iloc[:0] if old is None or old.empty else df[(df.index < old.index.max()) & (df.index > old.index.min()) & ~df.index.isin(old.index)]
+            if len(lost):
+                full = pd.concat([old, lost, new]).sort_index().tail(PO_ARCHIVE_ROWS)
+                full.to_csv(p + ".tmp", index_label="datetime", date_format="%Y-%m-%d %H:%M:%S")
+                os.replace(p + ".tmp", p)
+                self.arch[asset], self.frows[asset] = full, len(full)
+                return len(lost) + len(new)
             if new.empty:
                 return 0
-            p = self._arch_path(asset)
             new.to_csv(p, mode="a", header=not os.path.exists(p), index_label="datetime",
                       date_format="%Y-%m-%d %H:%M:%S")   # 22.12: иначе свеча 00:00 пишется без времени
             self.arch[asset] = (new if old is None else pd.concat([old, new])).tail(PO_ARCHIVE_ROWS)
@@ -620,7 +629,10 @@ class _POFeed:
                     pass
         arch = self._arch_get(asset)
         if arch is not None and not arch.empty:
-            df = arch if live is None else pd.concat([arch[arch.index < live.index.min()], live])
+            df = arch
+            if live is not None:                                 # 01.01: дыра внутри живого потока закрывается свечами архива
+                old = arch[arch.index < live.index.max()]
+                df = pd.concat([old[~old.index.isin(live.index)], live]).sort_index()
         else:
             df = live
         if df is None or df.empty:
