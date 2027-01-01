@@ -249,20 +249,28 @@ CENTER2 = "LIVE"
 # 17:49, новый / прежний на них же: без тренда 15 / 24 и 23 / 16, общий тренд 26 / 38 и 39 / 25, начало тренда 12 / 17 и 16 / 13, затухание
 # 14 / 17 и 20 / 11. На свечах 39 пар OTC центры равны (около 50%), поэтому сверять: print(center2_report()). () — новый центр везде.
 CENTER2_OLD_STATES = {"REAL": (), "OTC": ("DRIFT", "TREND", "TREND_START", "TREND_FADE")}
+# 01.01: перенастроенные «Импульс» и «Ликвидность» (center2.tuned): голос против сильного хода. False — как было до 01.01.
+CENTER2_TUNED = {"REAL": True, "OTC": False}
 import wog.center2 as _c2
 importlib.reload(_c2)
 _C2_MODEL = _c2.load()
 _C2_LIVE = {"at": 0.0, "n": {}}
 
 
-def _center2_apply(dec, votes, regime, pair, state=None):
+def _center2_apply(dec, votes, regime, pair, state=None, x=None, phase=None):
     """Решение центра 2 на этой свече: dec["c2"]; в режиме LIVE его вероятность и влияние модулей заменяют прежние на 1 мин."""
     if CENTER2 not in ("LIVE", "SHADOW") or dec["p"].get(1) is None:
         return
     try:
         inv = getattr(_aic, "ACTIVE_INVERT", set())
         raw = {mk: {n: (-v if (mk, n) in inv else v) for n, v in vv.items()} for mk, vv in votes.items()}
-        c = _c2.decide(_C2_MODEL, raw, regime, pair.endswith(" OTC"))
+        mkt, otc = "OTC" if pair.endswith(" OTC") else "REAL", pair.endswith(" OTC")
+        c = _c2.decide(_C2_MODEL, raw, regime, otc)
+        # правило PART_BACK (c10) проверено на стороне прежней настройки и разворачивает её — там настройку не меняем
+        part = state == "PARTIAL" and phase in ("RUN", "NONE") and globals().get("PART_BACK", {}).get(mkt) == "flip"
+        if CENTER2_TUNED.get(mkt) and x is not None and not part:
+            plain = float(dec["p"][1]) if c["p"] is None else c["p"]         # молчит — сторону давал прежний центр
+            c = dict(_c2.decide(_C2_MODEL, raw, regime, otc, x), plain=plain)
     except Exception as e:                                       # ошибка нового центра сигналу не мешает: сторону даёт прежний
         print(f"⚠️ центр 2 [{pair}]:", type(e).__name__, e)
         return
@@ -296,7 +304,7 @@ def _center_eval(pair, m1, pay):
         votes = _aic.module_votes(x.to_frame().T)
     dec = _aic.decide(_center_model(), x, pair, pay, votes)
     regime = _regime_from(x, m1s, "PRICE_STEP_RECENT" in data_anomalies(m1s, step_flags=steps))   # для _ai_regime (c10)
-    _center2_apply(dec, votes, x.get("mregime"), pair, (regime["ms"] or {}).get("state"))
+    _center2_apply(dec, votes, x.get("mregime"), pair, (regime["ms"] or {}).get("state"), x, (regime["ms"] or {}).get("phase"))
     return {"x": x, "votes": votes, "dec": dec, "regime": regime}
 
 
@@ -654,6 +662,12 @@ def center2_report():
         [[f"{nm}{t}", *cells(new, m), *cells(old, m)] for t, m in (("", k), (", стороны разошлись", k & (new != old)), (", состояния прежнего центра", k & (mode == "OLD_STATE")))
           if not t or m.any()]
         for nm, k in (("REAL", ~otc), ("OTC", otc)) if k.any()])
+    k = np.array([x.get("plain") is not None for x in q])                # 01.01: перенастройка «Импульса» и «Ликвидности»
+    was = np.array([x.get("plain") is not None and x["plain"] >= 0.5 for x in q])
+    if k.any():
+        out += ["", "Перенастройка «Импульса» и «Ликвидности», REAL"] + _text_table(["Сторона", "WIN / LOSE", "WIN %", "95%"], [
+            [["с настройкой", *cells(new, k)], ["без неё", *cells(was, k)]]
+            + ([["с настройкой, где сторона другая", *cells(new, k & (new != was))]] if (k & (new != was)).any() else [])])
     out += [f"Новый молчал (сторону дал прежний): REAL {int((quiet & ~otc).sum())}, OTC {int((quiet & otc).sum())}."]
     if (mode == "OLD_STATE").any():
         out.append("Состояния прежнего центра (CENTER2_OLD_STATES): сторону сигнала там даёт прежний, новый только записан рядом.")

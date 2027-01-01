@@ -7,6 +7,7 @@
    угадывала (или сдвигала бы вероятность меньше чем на 0,05 п.), получает вес 0: её голос виден в журнале, но сторону не решает.
 4. Веса REAL и OTC обучены отдельно и отдельно для двух рынков: тренд (сильный, слабый, расширение волатильности, шок) и без тренда.
 5. Уровень силы — не вероятность модели, а доля WIN новой стороны в такой же ситуации (рынок × режим): история и живые итоги.
+6. Перенастроенные «Импульс» и «Ликвидность» (01.01) — дополнительные голоса tuned(): у обоих модулей прямые голоса на REAL хуже 50%.
 Веса и история — center2.json (свечи до 30.12), бот их сам не меняет.
 """
 import json
@@ -46,16 +47,39 @@ def market(regime):
     return "тренд" if regime in TREND else "без тренда"
 
 
-def decide(model, votes, regime, otc):
+def tuned(x):
+    """01.01: голоса «Импульса» и «Ликвидности» по силе движения, x — признаки свечи. REAL 07–21 UTC, последние 40% времени:
+    «Импульс» 50,7% WIN (был 49,7), в каждом из пяти отрезков выше 50%; «Ликвидность» 50,2%. На OTC пользы нет, весов там нет.
+    Импульс — против сильного хода: свеча ≥ 0,7 ATR, ROC3 ≥ 0,8, ROC3 на M30 ≥ 1,9, наклон EMA20 на M5 ≥ 0,8; при двух голосах вес больше.
+    Ликвидность — против микроуровня M1 и против снятия ликвидности, если цена не у края часа."""
+    def v(name):
+        a = float(x.get(name, 0.0) if x.get(name) is not None else 0.0)
+        return a if math.isfinite(a) else 0.0
+
+    def far(name, k):
+        return (v(name) > 0) - (v(name) < 0) if abs(v(name)) >= k else 0
+
+    def sign(a):
+        return (a > 0) - (a < 0)
+
+    mom = -(far("impulse_size", 0.7) + far("roc3", 0.8) + far("q30_roc3", 1.9) + far("m5_sl_ema20", 0.8))
+    sweep = sign(v("sweep_l") - v("sweep_h")) if abs(v("pct_rank60")) < 0.45 else 0
+    liq = -(far("m1_lv_side", 0.5) + sweep)
+    return {"momentum|выдох": sign(mom), "momentum|выдох 2+": sign(mom) if abs(mom) >= 2 else 0, "liquidity|возврат": sign(liq)}
+
+
+def decide(model, votes, regime, otc, x=None):
     """→ {"p": P(BUY) или None (голосов с весом нет), "voices", "pull": вклад модулей в логитах, "market"}."""
-    v = {k: float(np.ravel(x)[-1]) for k, x in voices(votes).items()}
+    v = {k: float(np.ravel(a)[-1]) for k, a in voices(votes).items()}
+    if x is not None:                                       # перенастроенные голоса; без x решение прежнее
+        v.update({k: float(a) for k, a in tuned(x).items()})
     w = model["w"]["OTC" if otc else "REAL"][market(regime)]
     pull = {mk: 0.0 for mk in votes}
-    for k, x in v.items():
-        pull[k.split("|")[0]] += w.get(k, 0.0) * x
+    for k, a in v.items():
+        pull[k.split("|")[0]] += w.get(k, 0.0) * a
     z = sum(pull.values())
     return {"p": round(1 / (1 + math.exp(-z)), 4) if abs(z) > 1e-9 else None, "side": "BUY" if z > 1e-9 else "SELL" if z < -1e-9 else None,
-            "voices": {k: int(x) for k, x in v.items() if x}, "pull": {k: round(x, 5) for k, x in pull.items()}, "market": market(regime)}
+            "voices": {k: int(a) for k, a in v.items() if a}, "pull": {k: round(a, 5) for k, a in pull.items()}, "market": market(regime)}
 
 
 def level(model, otc, regime, live=None, ci=None):
