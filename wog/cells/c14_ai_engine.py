@@ -575,9 +575,17 @@ def ai_center_report(days=None, full=False):
         G = [(name, g) for name, g in (("REAL", df[df.otc == 0]), ("OTC", df[df.otc == 1])) if len(g)]
         done = lambda r: r.isin(["WIN", "LOSE"])
 
-        # 1) сторона центра: direction в журнале — та, у которой вероятность больше
-        body = [[[f"{name}, {h} мин", *_wl_cells(g[f"r{h}"]), *[_wl_cells(g.loc[g.direction == d, f"r{h}"])[0] for d in ("BUY", "SELL")]]
-                 for h in (1, 2, 3)] for name, g in G]
+        # 1) сторона центра на каждом сроке — своя: p1, p2, p3. В журнале direction и r1–r3 записаны для стороны одной минуты, и на 2 и 3 мин
+        # прогноз центра часто другой: тогда итог для него обратный (01.01, раньше строки 2 и 3 мин показывали сторону одной минуты)
+        swap = {"WIN": "LOSE", "LOSE": "WIN"}
+
+        def own(g, h):
+            g = g[g[f"p{h}"].notna()]
+            side = pd.Series(np.where(g[f"p{h}"].astype(float) >= 0.5, "BUY", "SELL"), index=g.index)
+            return side, g[f"r{h}"].where(side == g.direction, g[f"r{h}"].replace(swap))
+
+        body = [[[f"{name}, {h} мин", *_wl_cells(r), *[_wl_cells(r[s == d])[0] for d in ("BUY", "SELL")]]
+                 for h in (1, 2, 3) for s, r in (own(g, h),)] for name, g in G]
         out += ["", "1. СТОРОНА ЦЕНТРА — выигрывала ли она"] + _text_table(["Рынок и срок", "WIN / LOSE", "WIN %", "95%", "BUY", "SELL"], body)
         for name, g in G:                                  # решения с допуском (экзамен сдан) — отдельной строкой
             dec = g[g.decision.isin(["BUY", "SELL"])]
@@ -613,7 +621,7 @@ def ai_center_report(days=None, full=False):
 
         # 4) простое большинство методов — для сравнения. net записан по направлению центра: net < 0 — методы за другую
         # сторону, и итог для них обратный (23.12)
-        swap, body = {"WIN": "LOSE", "LOSE": "WIN"}, []
+        body = []
         for name, g in G:
             rows = []
             for lo in (4, 8, 12, 16):
@@ -647,10 +655,12 @@ def center2_report():
     old = np.array([x["old"] >= 0.5 for x in q])
     new = np.array([x["side"] == "BUY" if x["side"] else x["old"] >= 0.5 for x in q])
     otc, quiet = d["otc"].astype(int).to_numpy() == 1, np.array([x["side"] is None for x in q])
+    mode = np.array([x.get("mode", "") for x in q])
     cells = lambda side, m: _wl_cells(pd.Series(np.where((side == up)[m], "WIN", "LOSE")))
     out = [f"ЦЕНТР 2 против прежнего, режим {CENTER2}: {len(d)} свечей с итогом"]
     out += _text_table(["Рынок", "Новый WIN / LOSE", "WIN %", "95%", "Прежний WIN / LOSE", "WIN %", "95%"], [
-        [[f"{nm}{t}", *cells(new, m), *cells(old, m)] for t, m in (("", k), (", стороны разошлись", k & (new != old)))]
+        [[f"{nm}{t}", *cells(new, m), *cells(old, m)] for t, m in (("", k), (", стороны разошлись", k & (new != old)), (", состояния прежнего центра", k & (mode == "OLD_STATE")))
+          if not t or m.any()]
         for nm, k in (("REAL", ~otc), ("OTC", otc)) if k.any()])
     k = np.array([x.get("plain") is not None for x in q])                # 01.01: перенастройка «Импульса» и «Ликвидности»
     was = np.array([x.get("plain") is not None and x["plain"] >= 0.5 for x in q])
@@ -658,18 +668,22 @@ def center2_report():
         out += ["", "Перенастройка «Импульса» и «Ликвидности», REAL"] + _text_table(["Сторона", "WIN / LOSE", "WIN %", "95%"], [
             [["с настройкой", *cells(new, k)], ["без неё", *cells(was, k)]]
             + ([["с настройкой, где сторона другая", *cells(new, k & (new != was))]] if (k & (new != was)).any() else [])])
-    out += [f"Новый молчал (сторону дал прежний): REAL {int((quiet & ~otc).sum())}, OTC {int((quiet & otc).sum())}.", "", "Уровни силы: ситуация и доля WIN в ней"]
+    out += [f"Новый молчал (сторону дал прежний): REAL {int((quiet & ~otc).sum())}, OTC {int((quiet & otc).sum())}."]
+    if (mode == "OLD_STATE").any():
+        out.append("Состояния прежнего центра (CENTER2_OLD_STATES): сторону сигнала там даёт прежний, новый только записан рядом.")
+    out += ["", "Уровни силы: ситуация и доля WIN в ней (только свечи, где работал новый центр)"]
     reg, body = d["mregime"].astype(str).to_numpy(), []
     for nm, k in (("REAL", False), ("OTC", True)):
         rows = []
         for r, (w0, n0) in _C2_MODEL["base"][nm].items():
-            m = (otc == k) & (reg == r)
+            m = (otc == k) & (reg == r) & (mode == "LIVE")          # 01.01: тот же счёт, что у уровня в сигнале (_center2_level)
             w, n = int((new == up)[m].sum()), int(m.sum())
             rows.append([f"{nm}, {r}", f"{w0 / n0 * 100:.1f}%" if n0 >= 500 else "мало", f"{w} / {n - w}" if n else "—",
                          _c2.level(_C2_MODEL, k, r, (w, n - w), _ci)["grade"]])
         body.append(rows)
     return "\n".join(out + _text_table(["Рынок и режим", "История", "Живые WIN / LOSE", "Уровень"], body)
-                     + [f"Сильный — от {_c2.LEVEL_MIN} живых итогов, WIN от {_c2.LEVEL_STRONG * 100:.0f}% и не случайно (95%). Слабый — WIN ниже 50%."])
+                     + [f"Сильный — от {_c2.LEVEL_MIN} живых итогов, WIN от {_c2.LEVEL_STRONG * 100:.0f}% и не случайно (95%). Слабый — история и живые итоги вместе ниже 50%; "
+                        f"история весит как {_c2.LEVEL_PRIOR} живых сделок, поэтому первые живые итоги уровень почти не меняют."])
 
 
 # ---------------- 18.12: сигналы бота глазами центра — какие методы были «за» выигрыши и проигрыши ----------------
@@ -816,6 +830,8 @@ def modules_report(n=20, setup="AI_DIR"):
     модели, и только если она даёт ту же P(BUY), что была в журнале (то есть решал тот же центр)."""
     J, _ = _sig_center_join()
     J = J[J.fam == setup].sort_values("t") if len(J) else J
+    s = _with_outcome(_stats_log())
+    total = int(((s["setup"].astype(str) == setup) & s["result"].isin(["WIN", "LOSE"])).sum()) if len(s) else 0
     if J.empty:
         return "Модули центра: сигналов с журналом центра пока нет."
     keys, model, rows = _aic.MOD_KEYS, _center_model(), []
@@ -830,7 +846,10 @@ def modules_report(n=20, setup="AI_DIR"):
             s = q                                                # 31.12: центр 2 читает голоса только прямо
         if q:
             rows.append((r, s, q))
-    head = f"Как модули центра выбирали направление: {len(rows)} из {len(J)} сигналов {setup} с итогом"
+    head = f"Как модули центра выбирали направление: {len(rows)} из {total} сигналов {setup} с итогом"
+    if total > len(J):                                           # 01.01: раньше шапка писала «1362 из 1362», хотя части сигналов в журнале центра нет
+        head += f"\nОстальные не посчитаны: {total - len(J)} нет в журнале центра (он начат {J.t.min():%d.%m %H:%M} UTC)" + (
+            f", у {len(J) - len(rows)} нет записи влияния" if len(J) > len(rows) else "")
     if not rows:
         return head + "\n  центр недавно переобучен, записи влияния появятся с новыми сигналами"
     side = lambda v: "BUY" if v > 0 else "SELL"
@@ -842,7 +861,7 @@ def modules_report(n=20, setup="AI_DIR"):
     for r, s, q in rows[-n:]:
         p, flip = float(r.c_p1), getattr(r, "flip_from", None)
         last.append([f"{r.t:%d.%m %H:%M} {r.pair}", *[cell(q[k], float(s.get(k, 0) or 0)) for k in keys],
-                     f"{side(p - 0.5)} {max(p, 1 - p) * 100:.1f}%", r.direction + (" (разв.)" if flip in ("BUY", "SELL") and flip != r.direction else ""), r.result])
+                     f"{'BUY' if p >= 0.5 else 'SELL'} {max(p, 1 - p) * 100:.1f}%", r.direction + (" (разв.)" if flip in ("BUY", "SELL") and flip != r.direction else ""), r.result])
     out = [head, "", f"Последние {len(last)} (время UTC)"] + _text_table(
         ["Сигнал", *[MODULE_SHORT.get(k, k) for k in keys], "Центр", "Отправлен", "Итог"], [last])
     wl = lambda g: f"{sum(g)} / {len(g) - sum(g)}" if g else "—"
@@ -851,7 +870,7 @@ def modules_report(n=20, setup="AI_DIR"):
         if not R:
             continue
         # итог для стороны центра: у развёрнутых сигналов он обратный
-        won = [(r.result == "WIN") == ((float(r.c_p1) > 0.5) == (r.direction == "BUY")) for r, _, _ in R]
+        won = [(r.result == "WIN") == ((float(r.c_p1) >= 0.5) == (r.direction == "BUY")) for r, _, _ in R]
         body = []
         for k in keys:
             fo, ag, top, rev, act = [], [], 0, 0, 0
@@ -860,7 +879,7 @@ def modules_report(n=20, setup="AI_DIR"):
                 if abs(v) < 0.0002:
                     continue
                 act, rev = act + 1, rev + (v * sg < 0)
-                (fo if (v > 0) == (float(r.c_p1) > 0.5) else ag).append(int(w))
+                (fo if (v > 0) == (float(r.c_p1) >= 0.5) else ag).append(int(w))
                 top += abs(v) >= max(abs(q[m]) for m in keys)
             ok, m = sum(fo) + len(ag) - sum(ag), len(fo) + len(ag)
             body.append([MODULE_SHORT.get(k, k), str(act), wl(fo), wl(ag), f"{ok / m * 100:.1f}%" if m else "—",
