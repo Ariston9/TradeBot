@@ -123,7 +123,9 @@ def last(m1):
     top, bot = float(m1["high"].iloc[-60:].max()), float(m1["low"].iloc[-60:].min())       # границы последнего часа
     if not isinstance(r["state"], str):
         return None
-    return {"state": r["state"], "side": int(r["side"]), "agree": r["agree"], "phase": r["phase"], "flat": r["flat"], "brk": r["brk"],
+    return {"state": r["state"], "side": int(r["side"]), "agree": r["agree"], "phase": r["phase"],
+            "bar": int(np.sign(float(m1["close"].iloc[-1]) - float(m1["open"].iloc[-1]))),   # 01.01: цвет последней закрытой свечи
+            "flat": r["flat"], "brk": r["brk"],
             "d1": int(r["d1"]), "d5": int(r["d5"]), "d15": int(r["d15"]), "accel": r["accel"], "vol": round(float(r["vol"]), 2), "level": r["level"],
             "change": r["change"], "top": top, "bot": bot, "pos": round((float(m1["close"].iloc[-1]) - bot) / (top - bot), 3) if top > bot else None}
 
