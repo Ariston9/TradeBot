@@ -245,13 +245,16 @@ def _bkey(t):
 # 31.12: центр 2 (wog/center2.py): две группы методов, один голос группы в модуле, прямое чтение, REAL и OTC отдельно. Только 1 минута.
 # "LIVE" — сторону даёт он, а когда он молчит — прежний центр; "SHADOW" — сторону даёт прежний, новый пишется в журнал; "OFF" — выключен.
 CENTER2 = "LIVE"
+# 01.01: состояния рынка (wog/market_state.py), где сторону даёт прежний центр, а новый пишется рядом. «Без тренда, широкий диапазон» на OTC
+# с 31.12 17:49: новый 15 / 24, прежний на тех же сигналах 23 / 16; на свечах 39 пар OTC центры равны (50,3 и 50,2%). () — новый центр везде.
+CENTER2_OLD_STATES = {"REAL": (), "OTC": ("DRIFT",)}
 import wog.center2 as _c2
 importlib.reload(_c2)
 _C2_MODEL = _c2.load()
 _C2_LIVE = {"at": 0.0, "n": {}}
 
 
-def _center2_apply(dec, votes, regime, pair):
+def _center2_apply(dec, votes, regime, pair, state=None):
     """Решение центра 2 на этой свече: dec["c2"]; в режиме LIVE его вероятность и влияние модулей заменяют прежние на 1 мин."""
     if CENTER2 not in ("LIVE", "SHADOW") or dec["p"].get(1) is None:
         return
@@ -263,8 +266,9 @@ def _center2_apply(dec, votes, regime, pair):
         print(f"⚠️ центр 2 [{pair}]:", type(e).__name__, e)
         return
     old = float(dec["p"][1])
-    live = CENTER2 == "LIVE" and c["p"] is not None
-    dec["c2"] = dict(c, old=old, live=live, mode=CENTER2)
+    keep = CENTER2 == "LIVE" and state in CENTER2_OLD_STATES.get("OTC" if pair.endswith(" OTC") else "REAL", ())
+    live = CENTER2 == "LIVE" and c["p"] is not None and not keep
+    dec["c2"] = dict(c, old=old, live=live, mode="OLD_STATE" if keep else CENTER2)
     if live:
         dec["p"][1], dec["pull"] = c["p"], dict(c["pull"], base=0.0)
 
@@ -290,9 +294,9 @@ def _center_eval(pair, m1, pay):
         x = latest_features(m1s, window=1000)
         votes = _aic.module_votes(x.to_frame().T)
     dec = _aic.decide(_center_model(), x, pair, pay, votes)
-    _center2_apply(dec, votes, x.get("mregime"), pair)
-    return {"x": x, "votes": votes, "dec": dec,
-            "regime": _regime_from(x, m1s, "PRICE_STEP_RECENT" in data_anomalies(m1s, step_flags=steps))}   # для _ai_regime (c10)
+    regime = _regime_from(x, m1s, "PRICE_STEP_RECENT" in data_anomalies(m1s, step_flags=steps))   # для _ai_regime (c10)
+    _center2_apply(dec, votes, x.get("mregime"), pair, (regime["ms"] or {}).get("state"))
+    return {"x": x, "votes": votes, "dec": dec, "regime": regime}
 
 
 import wog.signal_rules as _sr                                   # 18.12: правила по журналу сигналов
