@@ -102,21 +102,24 @@ REASON_TRANSLATE_RU["ENTRY_MOVED"] = "Сигнал отменён: цена сл
 REASON_TRANSLATE_RU["ENTRY_EXPIRED"] = "Сигнал отменён: он устарел, уже закрылась новая свеча — запросите ещё раз"
 
 # ====================== ОТБОР В ОБЩЕМ ТРЕНДЕ (OTC) ======================
-# 01.01: состояние «общий тренд» (M1, M5 и M15 в одну сторону), вход по тренду, а ADX на M1 ниже TREND_PICK_ADX — тренд есть, силы нет.
-# Журнал 19.12–01.01: сторона центра 22 / 48, отправленные сигналы 14 / 20 (остальные в этом состоянии 22 / 24). Но на свечах 39 пар OTC
-# таких входов 50,6% WIN из 7268, поэтому сначала проверка. Таблица — в print(market_state_report()).
+# 01.01: связка состояния «общий тренд» (M1, M5 и M15 в одну сторону), режима центра и ADX. Вход по тренду слабый, когда режим центра
+# не «сильный тренд» или ADX на M1 ниже TREND_PICK_ADX: направление есть, силы нет. Журнал 19.12–01.01: сторона центра 32 / 54 (в каждом
+# из трёх отрезков хуже 50%), при сильном тренде 26 / 20; отправленные сигналы 17 / 23. Но на свечах 39 пар OTC такие входы дают 50,5% WIN
+# из 14465, поэтому сначала проверка. Таблица — в print(market_state_report()).
 # "SHADOW" — сигнал уходит, в журнале отметка trend_pick; "LIVE" — сигнал пропускается до новой свечи, в журнал идёт как *_OFF с живым
 # итогом; "OFF" — не отмечать. Экзамен: первые 100 отмеченных, правило подтверждено при WIN не больше 41 (случайно — в 4% случаев).
 TREND_PICK = "SHADOW"
 TREND_PICK_ADX = 24
 TREND_PICK_EXAM = (100, 41)
-REASON_TRANSLATE_RU["TREND_WEAK"] = "Сигнал пропущен: общий тренд без силы (ADX низкий) — дождитесь новой свечи"
+REASON_TRANSLATE_RU["TREND_WEAK"] = "Сигнал пропущен: общий тренд без силы — дождитесь новой свечи"
 
 
 def _trend_weak(mkt, mst, air, direction):
-    """True — общий тренд на OTC, вход по нему, ADX на M1 ниже порога."""
-    adx = (air or {}).get("adx")
-    return bool(TREND_PICK != "OFF" and mkt == "OTC" and mst and mst["state"] == "TREND" and adx is not None and 0 < adx < TREND_PICK_ADX
+    """True — общий тренд на OTC, вход по нему, а режим центра не «сильный тренд» или ADX на M1 ниже порога."""
+    if not air or not air.get("mregime") or not air.get("adx"):
+        return False
+    weak = air["mregime"] != "STRONG_TREND" or air["adx"] < TREND_PICK_ADX
+    return bool(TREND_PICK != "OFF" and mkt == "OTC" and mst and mst["state"] == "TREND" and weak
                 and mst["side"] == {"BUY": 1, "SELL": -1}.get(direction))
 
 
@@ -126,7 +129,7 @@ def _trend_pick_table(d):
         return []
     d = d[d["pair"].astype(str).str.endswith(" OTC") & (d["ms_state"] == "TREND") & d["trend_pick"].notna()].sort_values("timestamp_utc")
     hit, rows, (need, top) = pd.to_numeric(d["trend_pick"], errors="coerce") == 1, [], TREND_PICK_EXAM
-    for name, g in (("по тренду, ADX ниже " + str(TREND_PICK_ADX), d[hit]), ("остальные", d[~hit])):
+    for name, g in (("по тренду без силы", d[hit]), ("остальные", d[~hit])):
         w, n = int((g["result"] == "WIN").sum()), len(g)
         rows.append([name, str(n), str(w), str(n - w), f"{w / n * 100:.1f}%" if n else "—", "{:.0f}–{:.0f}%".format(*_ci(w, n)) if n else "—"])
     ex = d[hit].head(need)
