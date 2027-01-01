@@ -100,6 +100,43 @@ ENTRY_MAX_AGE_SEC = 60
 _ENTRY_OFF = {}                # пара → (свеча, причина): отменённый сигнал не возвращается до новой свечи
 REASON_TRANSLATE_RU["ENTRY_MOVED"] = "Сигнал отменён: цена слишком далеко ушла от исходной — дождитесь новой свечи"
 REASON_TRANSLATE_RU["ENTRY_EXPIRED"] = "Сигнал отменён: он устарел, уже закрылась новая свеча — запросите ещё раз"
+
+# ====================== ОТБОР В ОБЩЕМ ТРЕНДЕ (OTC) ======================
+# 01.01: состояние «общий тренд» (M1, M5 и M15 в одну сторону), вход по тренду, а ADX на M1 ниже TREND_PICK_ADX — тренд есть, силы нет.
+# Журнал 19.12–01.01: сторона центра 22 / 48, отправленные сигналы 14 / 20 (остальные в этом состоянии 22 / 24). Но на свечах 39 пар OTC
+# таких входов 50,6% WIN из 7268, поэтому сначала проверка. Таблица — в print(market_state_report()).
+# "SHADOW" — сигнал уходит, в журнале отметка trend_pick; "LIVE" — сигнал пропускается до новой свечи, в журнал идёт как *_OFF с живым
+# итогом; "OFF" — не отмечать. Экзамен: первые 100 отмеченных, правило подтверждено при WIN не больше 41 (случайно — в 4% случаев).
+TREND_PICK = "SHADOW"
+TREND_PICK_ADX = 24
+TREND_PICK_EXAM = (100, 41)
+REASON_TRANSLATE_RU["TREND_WEAK"] = "Сигнал пропущен: общий тренд без силы (ADX низкий) — дождитесь новой свечи"
+
+
+def _trend_weak(mkt, mst, air, direction):
+    """True — общий тренд на OTC, вход по нему, ADX на M1 ниже порога."""
+    adx = (air or {}).get("adx")
+    return bool(TREND_PICK != "OFF" and mkt == "OTC" and mst and mst["state"] == "TREND" and adx is not None and 0 < adx < TREND_PICK_ADX
+                and mst["side"] == {"BUY": 1, "SELL": -1}.get(direction))
+
+
+def _trend_pick_table(d):
+    """Строки для market_state_report: отмеченные правилом сигналы против остальных в общем тренде на OTC. d — итоги вместе с *_OFF."""
+    if "trend_pick" not in d.columns:
+        return []
+    d = d[d["pair"].astype(str).str.endswith(" OTC") & (d["ms_state"] == "TREND") & d["trend_pick"].notna()].sort_values("timestamp_utc")
+    hit, rows, (need, top) = pd.to_numeric(d["trend_pick"], errors="coerce") == 1, [], TREND_PICK_EXAM
+    for name, g in (("по тренду, ADX ниже " + str(TREND_PICK_ADX), d[hit]), ("остальные", d[~hit])):
+        w, n = int((g["result"] == "WIN").sum()), len(g)
+        rows.append([name, str(n), str(w), str(n - w), f"{w / n * 100:.1f}%" if n else "—", "{:.0f}–{:.0f}%".format(*_ci(w, n)) if n else "—"])
+    ex = d[hit].head(need)
+    w, n = int((ex["result"] == "WIN").sum()), len(ex)
+    end = (f"проверка идёт: {n} из {need}" if n < need else
+           f"проверка закончена: {w} WIN из {need}, правило " + ("подтверждено" if w <= top else "не подтверждено"))
+    return ["", f"Отбор в общем тренде, OTC (TREND_PICK = {TREND_PICK}) — {end}"] + _text_table(
+        ["Сигналы", "Сделок", "WIN", "LOSE", "% WIN", "95%"], [rows])
+
+
 REASON_TRANSLATE_RU["LATE_ENTRY"] = "Цена уже ушла в сторону сделки — поздний вход, сигнал пропущен"   # старые записи журнала
 REASON_TRANSLATE_RU["FORCED_FILTERED"] = "Сигнал против тренда M5/M15 — отсеян фильтром тренда"
 
@@ -303,7 +340,9 @@ def market_state_report(min_n=1):
     d = _with_outcome(_stats_log())
     if d.empty or "ms_state" not in d.columns:
         return head + "\n  сделок пока нет"
-    d = d[d["setup"].astype(str).isin(["AI_DIR", "FORCED"]) & d["result"].isin(["WIN", "LOSE"]) & d["ms_state"].notna()]
+    d = d[d["result"].isin(["WIN", "LOSE"]) & d["ms_state"].notna()]
+    pick = _trend_pick_table(d[d["setup"].astype(str).str.match(r"^(FORCED|AI_DIR)(_OFF)?$")])
+    d = d[d["setup"].astype(str).isin(["AI_DIR", "FORCED"])]
     if d.empty:
         return head + "\n  сделок пока нет"
     side = pd.to_numeric(d["ms_side"], errors="coerce").fillna(0) * np.where(d["direction"] == "BUY", 1, -1)
@@ -329,7 +368,7 @@ def market_state_report(min_n=1):
             vol = [row(nm, g) for nm, g in groups if len(g) >= max(min_n, 1)]
         out += ["", mkt] + _text_table(
             ["Состояние", "Сделок", "WIN", "LOSE", "% WIN", "95%", "По рынку", "Против"], [states, vol, [row("Всего", d[m])]])
-    out += ["", "По рынку и Против — WIN / LOSE, когда вход совпал со стороной рынка или был против неё.",
+    out += pick + ["", "По рынку и Против — WIN / LOSE, когда вход совпал со стороной рынка или был против неё.",
             "Вывод по состоянию — не раньше 200 сделок в нём: до этого разница в 10 п. бывает случайной."]
     return "\n".join(out)
 
@@ -527,7 +566,7 @@ def _regime_from(x, m1s, step):
     path = float(np.abs(np.diff(c)).sum())
     return {"mregime": x.get("mregime"), "mr_dir": float(x.get("mr_dir") or 0.0), "sl21": float(x.get("sl21") or 0.0),
             "rank60": float(x.get("pct_rank60")) if x.get("pct_rank60") == x.get("pct_rank60") else None,   # 18.12
-            "step": step, "ms": _market_state(m1s),
+            "step": step, "ms": _market_state(m1s), "adx": float(x.get("adx") or 0.0),
             "er60": abs(c[-1] - c[0]) / path if path > 0 else 0.0}   # эффективность движения за 60 мин (0 — на месте, 1 — по прямой)
 
 
@@ -900,6 +939,10 @@ def analyze_pair_every_candle(pair):
         live_px, live_ts, res["entry_live"] = now_px, now_ts, now_px
     drift = _entry_drift_atr(res, direction, live_px)
     cancel = _entry_cancel(pair, res, direction, live_px, live_ts)   # 31.12: цена ушла или сигнал устарел
+    weak = _trend_weak(mkt, mst, air, direction) if tag in ("FORCED", "AI_DIR") else False   # 01.01: общий тренд без силы
+    if weak and passes and not cancel and TREND_PICK == "LIVE":
+        cancel = "TREND_WEAK"
+        _ENTRY_OFF[pair] = (res["bar_close"], cancel)
     if cancel:
         passes, filt_why = False, cancel
     if passes and ctr_sig:
@@ -936,6 +979,7 @@ def analyze_pair_every_candle(pair):
                     "ms_vol": mst["vol"] if mst else None, "ms_level": mst["level"] if mst else None,
                     "ms_change": mst["change"] if mst else None, "ms_accel": mst["accel"] if mst else None,
                     "ms_top": mst["top"] if mst else None, "ms_bot": mst["bot"] if mst else None, "ms_pos": mst["pos"] if mst else None,
+                    "trend_pick": int(weak) if TREND_PICK != "OFF" and mkt == "OTC" and mst and mst["state"] == "TREND" else None,   # 01.01
                     "ai_sl21": round(air["sl21"], 3) if air else None,      # 16.12: наклон EMA21 в ATR — проверка входов на откате
                     # 17.12: центр решений на этой свече: решение, P(BUY) на 2 мин, вердикт по FORCED и P(выигрыш)
                     "ctr_dec": cdec.get("decision"), "ctr_reason": cdec.get("reason"),
