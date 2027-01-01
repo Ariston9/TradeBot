@@ -22,6 +22,8 @@ QUANT_LEGS = True           # открывать потоки недостающ
 QUANT_DB = os.path.join(os.path.dirname(LOG_FILE), "quant_shadow.sqlite3")
 _QUANT_TABLE = _qc.load()
 _QUANT_BAD = {}             # актив → до какого времени его поток не открывать
+_QUANT_HOUR = {}            # актив → (когда, сколько закрытых минут из последних 60 было в расчёте)
+_QUANT_ASKED = {}           # актив → когда запрошены свежие свечи
 
 
 def _quant_db():
@@ -41,6 +43,22 @@ def _quant_write(sql, rows):
         con.close()
 
 
+def _quant_closes(a, st):
+    """Закрытия пары за последний час {минута UTC: цена}. 01.01: одного потока мало. После каждого подключения в нём 2 часа пустоты
+    (время сервера +2 ч), а потоки бот открывает и закрывает по кругу. Поэтому архив → свежие свечи брокера → поток → живые минуты.
+    Сети и ожидания диска здесь нет: расчёт идёт в момент сигнала."""
+    since, out = int(time.time() // 60) * 60 - 60 * (_qc.FAIR_BARS + 5), {}
+    hit = _POG["fresh"].get(a)
+    for df in (PO.arch.get(a), None if a in getattr(PO, "hist_wrong", ()) else hit and hit[1]):
+        if df is not None and len(df):
+            d = df["close"].iloc[-400:]
+            out.update((int(m), float(c)) for m, c in zip(d.index.values.astype("datetime64[s]").astype("int64"), d) if m >= since)
+    for r in st[1][-(_qc.FAIR_BARS + 5):]:
+        out[int(float(r.get("time", r.get("timestamp"))))] = float(r["close"])
+    out.update((m, float(v[3])) for m, v in list((_POG["live"].get(a) or {}).items())[-(_qc.FAIR_BARS + 5):])
+    return out
+
+
 def _quant_fair():
     """Отклонение от справедливой цены сейчас по всем реальным парам с живым потоком. → ({пара: (отклонение, пар в расчёте)}, цены)."""
     now, t = {}, time.time()
@@ -52,13 +70,13 @@ def _quant_fair():
         if not st or not isinstance(st[2], dict) or t - st[0] > QUANT_AGE or PO.nupd.get(a, 0) < 2 or a in PO.bad:
             continue
         try:
-            px, have = float(st[2]["close"]), {}
-            for r in st[1][-(_qc.FAIR_BARS + 5):]:
-                have[int(float(r.get("time", r.get("timestamp"))))] = float(r["close"])
+            px, have = float(st[2]["close"]), _quant_closes(a, st)
         except (TypeError, ValueError, KeyError, AttributeError):
             continue
-        now[p] = px
-        rows[p] = np.array([have.get(minute - 60 * k, np.nan) for k in range(_qc.FAIR_BARS, 0, -1)])
+        hour = np.array([have.get(minute - 60 * k, np.nan) for k in range(_qc.FAIR_BARS, 0, -1)])
+        _QUANT_HOUR[a] = (t, int(np.isfinite(hour).sum()))
+        if _QUANT_HOUR[a][1] >= _qc.FAIR_MIN:                      # пара с дырами не портит расчёт остальным
+            now[p], rows[p] = px, hour
     return _qc.fair(rows, now), now
 
 
@@ -134,6 +152,32 @@ def _quant_open_leg():
     return leg
 
 
+def _quant_fill():
+    """Свежие свечи брокера для открытой реальной пары, у которой за час меньше FAIR_MIN минут (соседей, открытых для расчёта, бот сам
+    не анализирует). По одной паре, не чаще раза в 5 минут на пару, отдельным потоком: проверка на 5-й секунде ответа не ждёт."""
+    t, real = time.time(), {PAIR_MAP[p][0] for p in _PO_REAL_PAIRS if p in PAIR_MAP}
+    for a, (at, n) in sorted(_QUANT_HOUR.items(), key=lambda x: _QUANT_ASKED.get(x[0], 0)):
+        if a in real and a in PO.store and t - at < 90 and n < _qc.FAIR_MIN and t - _QUANT_ASKED.get(a, 0) >= 300:
+            _QUANT_ASKED[a] = t
+            threading.Thread(target=_pog_fresh_df, args=(a,), daemon=True, name="quant-fill").start()
+            return a
+    return None
+
+
+def _quant_pairs_now():
+    """Строки для quant_check_report(): какие реальные пары расчёт видит прямо сейчас."""
+    f, rows = _quant_fair()[0], []
+    for p in _PO_REAL_PAIRS:
+        a = PAIR_MAP[p][0] if p in PAIR_MAP else None
+        st = PO.store.get(a)
+        if st:
+            at, n = _QUANT_HOUR.get(a, (0, 0))
+            rows.append([p, f"{time.time() - st[0]:.0f} с", f"{n} из 60" if time.time() - at < 5 else "—", f"{f[p][0]:+.2f} ({f[p][1]})" if p in f else "нет"])
+    if not rows:
+        return ["", "Соседние пары сейчас: открытых реальных пар нет."]
+    return ["", "Соседние пары сейчас"] + _text_table(["Пара", "Возраст цены", "Минут за час", "Отклонение (пар)"], [rows])
+
+
 def _quant_test(state, now):
     """Раз в минуту: вход по расчёту на всех парах с отклонением от QUANT_TEST_FROM; выход через 60 с по живой цене."""
     done, minute = [], int(now // 60)
@@ -167,6 +211,7 @@ def _quant_loop(gen):
                 if QUANT_LEGS and time.time() - leg_at >= 10 and getattr(PO, "state", "") == "ok" and _po_real_open():
                     leg_at = time.time()
                     _quant_open_leg()
+                    _quant_fill()
         except Exception as e:
             if time.time() - said > 600:
                 said = time.time()
@@ -223,6 +268,7 @@ def quant_check_report():
         e = 196 * float(((g.sum() - p * g.size()) ** 2).sum()) ** .5 / len(x)
         out.append(f"Экзамен, первые {QUANT_EXAM_N}: {100 * p:.1f}% ± {e:.1f} — " + ("пройден, выше 50% не случайно" if 100 * p - e > 50 else
                    "не пройден" if p <= .5 else "выше 50%, но ещё может быть случайностью"))
+    out += _quant_pairs_now()                                      # 01.01: есть ли у расчёта данные
     out += ["", f"За и против — от отклонения {QUANT_NEAR:g} обычного минутного хода. На истории (свечи Pocket Option 17–30.12) расчёт по соседним парам",
             "давал 54,1% ± 1,4 от 0,6 хода; вероятность по шести модулям на истории стороны не различала (50,2% REAL, 49,5% OTC)."]
     return "\n".join(out)
