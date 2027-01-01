@@ -307,9 +307,11 @@ def market_state_report(min_n=1):
     d = _with_outcome(_stats_log())
     if d.empty or "ms_state" not in d.columns:
         return head + "\n  сделок пока нет"
-    d = d[d["result"].isin(["WIN", "LOSE"]) & d["ms_state"].notna()]
-    skipped = d["result"][d["setup"].astype(str).str.endswith("_OFF") & d["reasons"].astype(str).str.contains("PART_TREND")]
+    d = d[d["result"].isin(["WIN", "LOSE"])]
+    skipped = d["result"][d["setup"].astype(str).str.endswith("_OFF") & d["ms_state"].notna() & d["reasons"].astype(str).str.contains("PART_TREND")]
     d = d[d["setup"].astype(str).isin(["AI_DIR", "FORCED"])]
+    none = d[d["ms_state"].isna()]                                 # 01.01: раньше пропадали молча, и «Всего» не сходилось с другими отчётами
+    d = d[d["ms_state"].notna()]
     if d.empty:
         return head + "\n  сделок пока нет"
     side = pd.to_numeric(d["ms_side"], errors="coerce").fillna(0) * np.where(d["direction"] == "BUY", 1, -1)
@@ -334,12 +336,18 @@ def market_state_report(min_n=1):
             groups = [(f"волатильность {nm}", d[m & (d["ms_level"] == lv)]) for lv, nm in _mst.LEVEL_RU.items()]
             vol = [row(nm, g) for nm, g in groups if len(g) >= max(min_n, 1)]
         out += ["", mkt] + _text_table(
-            ["Состояние", "Сделок", "WIN", "LOSE", "% WIN", "95%", "По рынку", "Против"], [states, vol, [row("Всего", d[m])]])
+            ["Состояние", "Сделок", "WIN", "LOSE", "% WIN", "95%", "По рынку", "Против"], [states, vol, [row("Всего с состоянием", d[m])]])
+        g = none[none["pair"].astype(str).str.endswith(" OTC") == (mkt == "OTC")]
+        if len(g):
+            w, n = int((g["result"] == "WIN").sum()), int(m.sum())
+            w1 = w + int((d["result"][m] == "WIN").sum())
+            out.append(f"Без состояния ещё {len(g)}: WIN / LOSE {w} / {len(g) - w}. Все сигналы {mkt}: {w1} / {n + len(g) - w1}.")
     if len(skipped):                                                   # 01.01: отбор PART_PICK — что дали бы пропущенные сигналы
         w = int((skipped == "WIN").sum())
         out += ["", f"Пропущены, тренд не на всех таймфреймах: были бы {w} WIN / {len(skipped) - w} LOSE ({w / len(skipped) * 100:.1f}%)."]
     out += ["", "По рынку и Против — WIN / LOSE, когда вход совпал со стороной рынка или был против неё.",
-            "Вывод по состоянию — не раньше 200 сделок в нём: до этого разница в 10 п. бывает случайной."]
+            "Вывод по состоянию — не раньше 200 сделок в нём: до этого разница в 10 п. бывает случайной.",
+            "Без состояния — сигналы до появления этой отметки (30.12) и те, где у пары не хватило свечей M1 подряд."]
     return "\n".join(out)
 
 
