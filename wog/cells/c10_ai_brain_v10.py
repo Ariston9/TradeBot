@@ -303,6 +303,29 @@ def _text_table(head, blocks):
     return out + [rule("└", "┴", "┘")]
 
 
+def _edge_rows(d):
+    """02.01: строки «Границы за час»: где была цена входа между низом и верхом часа (ровный коридор и тихий рынок, как строка 📏 в сигнале)."""
+    need, rows = ["ms_top", "ms_bot", "entry_live"], []
+    if not set(need) <= set(d.columns):
+        return rows
+    v = d[need].apply(pd.to_numeric, errors="coerce")
+    pos = ((v["entry_live"] - v["ms_bot"]) / (v["ms_top"] - v["ms_bot"])).where(v["ms_top"] > v["ms_bot"])
+    wl = lambda r: f"{int((r == 'WIN').sum())} / {int((r == 'LOSE').sum())}" if len(r) else "—"
+    for st in ("CORRIDOR", "DEAD"):
+        k, body = (d["ms_state"] == st) & pos.notna(), []
+        hi, lo = pos >= 1 - _mst.EDGE, pos <= _mst.EDGE
+        for nm, m, inside in (("у верха", hi, "SELL"), ("внутри", ~hi & ~lo, None), ("у низа", lo, "BUY")):
+            g = d[k & m]
+            if g.empty:
+                continue
+            w, n, r = int((g["result"] == "WIN").sum()), len(g), g["result"]
+            body.append([f"{_mst.STATES_RU[st].split(',')[0]}, {nm}", str(n), f"{w} / {n - w}", f"{w / n * 100:.1f}%", "{:.0f}–{:.0f}%".format(*_ci(w, n)),
+                         wl(r[g["direction"] == inside]) if inside else "—", wl(r[g["direction"] != inside]) if inside else "—"])
+        if body:
+            rows.append(body)
+    return rows
+
+
 def market_state_report(min_n=1):
     """print(market_state_report()) — таблицы WIN / LOSE отправленных сигналов по состояниям рынка, живая цена, REAL и OTC отдельно."""
     head = "Состояния рынка по M1, M5 и M15 (отправленные сигналы)"
@@ -339,6 +362,10 @@ def market_state_report(min_n=1):
             vol = [row(nm, g) for nm, g in groups if len(g) >= max(min_n, 1)]
         out += ["", mkt] + _text_table(
             ["Состояние", "Сделок", "WIN", "LOSE", "% WIN", "95%", "По рынку", "Против"], [states, vol, [row("Всего с состоянием", d[m])]])
+        edges = _edge_rows(d[m])
+        if edges:
+            out += [f"{mkt}, границы за час: где была цена при входе (у границы — крайние {_mst.EDGE * 100:.0f}% или за ней)"] + _text_table(
+                ["Место цены", "Сделок", "WIN / LOSE", "% WIN", "95%", "Внутрь", "Наружу"], edges)
         g = none[none["pair"].astype(str).str.endswith(" OTC") == (mkt == "OTC")]
         if len(g):
             w, n = int((g["result"] == "WIN").sum()), int(m.sum())
