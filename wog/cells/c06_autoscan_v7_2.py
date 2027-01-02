@@ -252,7 +252,7 @@ def panel_text_analysis(pair, direction, prob, expiry, updated_str, price=None, 
     else:
         text += "Ожидание ⚪\n⏳ Входа сейчас нет\n"
     text += f"📅 Обновлено: {updated_str}"
-    ru = [REASON_TRANSLATE_RU.get(r, r) for r in (reasons or []) if r in REASON_TRANSLATE_RU or str(r).startswith("📏")][:7]   # 📏 — готовая строка с границами
+    ru = [REASON_TRANSLATE_RU.get(r, r) for r in (reasons or []) if r in REASON_TRANSLATE_RU or str(r).startswith(("📏", "🧩"))][:7]   # 📏 — готовая строка с границами
     if ru:
         text += "\n\n🧠 *Причины:*\n" + "\n".join(f"• {r}" for r in ru)
     return text
