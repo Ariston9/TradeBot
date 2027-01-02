@@ -200,7 +200,7 @@ JOINT_POWER = True
 REASON_TRANSLATE_RU["RUN_BOTH_MID"] = "🔗 M1 и M5 в одну сторону, сила +1: средняя"
 REASON_TRANSLATE_RU["RUN_BOTH_TOP"] = "🔗 M1 и M5 в одну сторону, сила +1: сильная"
 REASON_TRANSLATE_RU["RUN_DISPUTE"] = "⚖️ M1 и M5 спорят, сторону выбрал центр"
-RUN_MARKS = ("RUN_BOTH", "RUN_BOTH_MID", "RUN_BOTH_TOP", "RUN_DISPUTE", "EDGE_FLIP", "EDGE_ALONG", "TREND_BACK_FLIP", "TREND_BACK_ALONG", "PART_BACK_FLIP", "LONG_RUN_FLIP", "LONG_RUN_ALONG", "LONG_RUN_AGAINST", "M1_RUN_FLIP", "M1_RUN_ALONG", "M1_RUN_AGAINST",
+RUN_MARKS = ("COMBO_FLIP", "COMBO_ALONG", "RUN_BOTH", "RUN_BOTH_MID", "RUN_BOTH_TOP", "RUN_DISPUTE", "EDGE_FLIP", "EDGE_ALONG", "TREND_BACK_FLIP", "TREND_BACK_ALONG", "PART_BACK_FLIP", "LONG_RUN_FLIP", "LONG_RUN_ALONG", "LONG_RUN_AGAINST", "M1_RUN_FLIP", "M1_RUN_ALONG", "M1_RUN_AGAINST",
              "M1_PULLBACK_FLIP", "M1_PULLBACK_ALONG", "M1_PULLBACK_AGAINST",
              "M1_FADE_FLIP", "M1_FADE_ALONG", "M1_FADE_AGAINST", "M1_STOP")   # строки под сигналом (c07)
 
@@ -357,6 +357,8 @@ def _run_off(code, mkt, auto=True):
     """30.12: правило сейчас отключено на этом рынке — старые сделки в таблицах остаются. auto — учитывать и автоконтроль (31.12)."""
     if auto and code.endswith("_FLIP") and _rule_auto_off(code, mkt):
         return True
+    if code.startswith("COMBO"):
+        return COMBOS.get(mkt) != "flip"
     if code.startswith("EDGE"):
         return EDGE_ENTRY.get(mkt) != "flip"
     if code.startswith("TREND_BACK"):
@@ -371,7 +373,8 @@ def _run_off(code, mkt, auto=True):
 
 SIDE_RULES = (("M1_PULLBACK_FLIP", "Откат M1"), ("M1_FADE_FLIP", "Затухание хода M1"), ("M1_RUN_FLIP", "По ходу M1"),
               ("LONG_RUN_FLIP", "По ходу M5"), ("EDGE_FLIP", "Граница тихого рынка"),
-              ("TREND_BACK_FLIP", "Против слабого общего тренда"), ("PART_BACK_FLIP", "Тренд не на всех ТФ"))   # все правила, которые меняют сторону центра
+              ("TREND_BACK_FLIP", "Против слабого общего тренда"), ("PART_BACK_FLIP", "Тренд не на всех ТФ"),
+              ("COMBO_FLIP", "Связки 80%+"))   # все правила, которые меняют сторону центра
 
 
 # 31.12: автоконтроль правил. Раз в 5 минут бот считает по журналу развёрнутые сделки каждого правила; правило, которое доказанно портит
@@ -576,6 +579,64 @@ def _part_back_side(mst, mkt, direction):
     if not mst or mst["state"] != "PARTIAL" or mst["phase"] not in ("RUN", "NONE") or PART_BACK.get(mkt) != "flip":
         return None
     return {"BUY": "SELL", "SELL": "BUY"}.get(direction)
+
+
+# 02.01: связки условий с M1–H1 на 1 минуту (wog/combos.py, combos.json: 167 на REAL, 110 на OTC), решение Жени. Совпала хотя бы одна —
+# сторону сигнала даёт связка, а не центр, раньше всех остальных правил; при споре — большинство совпавших, поровну — решает центр.
+# На подборе у них 80%+, на данных вне подбора около 50% (REAL) и 51% (OTC), поэтому нужен живой итог: print(combo_report()) и строка
+# «Связки 80%+» в side_rules_report(). Доказанно плохой разворот отключит автоконтроль. "off" — связки не участвуют.
+COMBOS = {"REAL": "flip", "OTC": "flip"}
+import wog.combos as _cmb
+_il.reload(_cmb)
+_COMBO_NOW = {}
+REASON_TRANSLATE_RU["COMBO_FLIP"] = "🧩 Развёрнут: сторону дала связка правил (центр был против)"
+REASON_TRANSLATE_RU["COMBO_ALONG"] = "🧩 Связка правил подтверждает сторону"
+
+
+def _combo(pair, mkt, bar_close):
+    """Связка на последней закрытой свече: {"dir", "ids"} или None. Одна свеча — один расчёт."""
+    if COMBOS.get(mkt) != "flip":
+        return None
+    if _COMBO_NOW.get(pair, (None,))[0] != bar_close:
+        out = None
+        try:
+            df, _ = _fetch_hist(pair, "1min", _cmb.BARS)
+            m1 = df.set_index("dt_utc") if df is not None else None
+            last = pd.Timestamp(bar_close) - pd.Timedelta(minutes=1)
+            if m1 is not None and last in m1.index:
+                out = _cmb.match(_cmb.features(m1[m1.index <= last]), mkt)
+        except Exception as e:
+            print(f"⚠️ связки [{pair}]:", type(e).__name__, e)
+        _COMBO_NOW[pair] = (bar_close, out)
+    return _COMBO_NOW[pair][1]
+
+
+def combo_report(top=20):
+    """print(combo_report()) — живой итог связок: вместе и по каждой (сделка идёт в строку каждой совпавшей связки)."""
+    d, out = _with_outcome(_stats_log()), ["Связки 80%+: сделки, где сторону дала или подтвердила связка, живая цена"]
+    if not d.empty:
+        why = d["reasons"].astype(str)
+        d = d[why.str.contains("COMBO_") & d["setup"].astype(str).isin(["AI_DIR", "FORCED"]) & d["result"].isin(["WIN", "LOSE"])]
+    if d.empty:
+        return "\n".join(out + ["Сделок с итогом ещё нет."])
+    row = lambda nm, w, n, past="": [nm, f"{w} / {n - w}", f"{w / n * 100:.0f}%", "{:.0f}–{:.0f}%".format(*_ci(w, n)), past]
+    for mkt in ("REAL", "OTC"):
+        g = d[d["pair"].astype(str).str.endswith(" OTC") == (mkt == "OTC")]
+        if g.empty:
+            continue
+        won, why, by = g["result"] == "WIN", g["reasons"].astype(str), {}
+        rows = [row(nm, int(won[k].sum()), int(k.sum())) for nm, k in (("Все", won | True), ("развёрнуты", why.str.contains("COMBO_FLIP")),
+                                                                     ("по центру", why.str.contains("COMBO_ALONG"))) if k.any()]
+        for w, ids in zip(won, g["combo"] if "combo" in g else ()):
+            for i in str(ids).split(",") if pd.notna(ids) else ():
+                a = by.setdefault(int(float(i)), [0, 0])
+                a[0] += int(w)
+                a[1] += 1
+        past = {r["id"]: r["new"] for r in _cmb.RULES[mkt]}
+        each = [row(f"№ {i}", w, n, f"{past[i][0]} / {past[i][1] - past[i][0]}" if i in past else "")
+                for i, (w, n) in sorted(by.items(), key=lambda a: (-a[1][1], a[0]))[:top]]
+        out += ["", mkt, *_text_table(["Связка", "WIN / LOSE", "WIN %", "95%", "Вне подбора"], [rows, each] if each else [rows])]
+    return "\n".join(out)
 
 
 def _part_skip(mst, mkt, air):
@@ -897,11 +958,19 @@ def analyze_pair_every_candle(pair):
         mst = ((ai_center_now(pair, res["bar_close"], wait=False) or {}).get("regime") or {}).get("ms")
     box = _mst.box_text(mst, live_px, _fmt_px)
     ms_mark = ([_mst.code(mst)] if mst else []) + ([box] if box else [])
-    edge = _edge_side(mst, mkt, live_px, res["bar_close"]) if lr_ok else None   # 30.12: граница тихого рынка — раньше правил хода M1 и M5
+    combo = _combo(pair, mkt, res["bar_close"]) if lr_ok else None    # 02.01: связка условий — раньше всех правил
+    if combo and combo["dir"] != direction and _rule_auto_off("COMBO_FLIP", mkt):
+        combo = None
+    if combo:
+        ids = ", ".join(map(str, combo["ids"][:5])) + (f" и ещё {len(combo['ids']) - 5}" if len(combo["ids"]) > 5 else "")
+        if not passes and filt_why in ("FORCED_FILTERED", "AI_DIR_FILTERED"):   # фильтр тренда и перевеса смотрит на FORCED, не на связку
+            passes = True
+        ms_mark = [f"🧩 Связки № {ids}"] + ms_mark
+    edge = combo["dir"] if combo else _edge_side(mst, mkt, live_px, res["bar_close"]) if lr_ok else None   # 30.12: граница тихого рынка — раньше правил хода M1 и M5
     # 31.12: правило, отключённое автоконтролем, не разворачивает: уступает следующему по порядку, как режим "along"
-    if edge and edge != direction and _rule_auto_off("EDGE_FLIP", mkt):
+    if not combo and edge and edge != direction and _rule_auto_off("EDGE_FLIP", mkt):
         edge = None
-    edge_code = "EDGE"
+    edge_code = "COMBO" if combo else "EDGE"
     if lr_ok and not edge:                                            # 01.01: слабый общий тренд — вход против него
         edge, edge_code = _trend_back_side(mst, mkt, air), "TREND_BACK"
         if edge and edge != direction and _rule_auto_off("TREND_BACK_FLIP", mkt):
@@ -974,7 +1043,7 @@ def analyze_pair_every_candle(pair):
         live_px, live_ts, res["entry_live"] = now_px, now_ts, now_px
     drift = _entry_drift_atr(res, direction, live_px)
     cancel = _entry_cancel(pair, res, direction, live_px, live_ts)   # 31.12: цена ушла или сигнал устарел
-    if not cancel and tag in ("FORCED", "AI_DIR") and _part_skip(mst, mkt, air):   # 01.01: тренд не на всех таймфреймах
+    if not cancel and not combo and tag in ("FORCED", "AI_DIR") and _part_skip(mst, mkt, air):   # 01.01: тренд не на всех таймфреймах
         cancel = "PART_TREND"
         _ENTRY_OFF[pair] = (res["bar_close"], cancel)
     if cancel:
@@ -1022,6 +1091,7 @@ def analyze_pair_every_candle(pair):
                     "rank60": round(rk + 0.5, 3) if rk is not None else None,   # 18.12: место цены в диапазоне часа: 0 — дно, 1 — вершина
                     "su_name": su[0] if su else None, "su_dir": su[1] if su else None,   # 31.12: сетап на этой свече и его сторона
                     "flip_from": flip_from,                               # 29.12: сторона центра до разворота по ходу длинных свечей
+                    "combo": ",".join(map(str, combo["ids"])) if combo else None,   # 02.01: номера совпавших связок (combos.json)
                     "forced_dir": forced_dir,                             # 18.12: направление FORCED на этой свече
                     "ctr_old": (cdec.get("c2") or {}).get("old"),         # 31.12: P(BUY) прежнего центра на 1 мин
                     **_ctr_side(pair, res["bar_close"]),                  # 18.12: куда смотрит центр (тень)
