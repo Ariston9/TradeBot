@@ -166,7 +166,9 @@ def _long_run(raw5):
 # Журнал голосов 19–29.12, 1 мин, OTC: 56,7% → 57,6% WIN из 231 (70 LOSE стали WIN, 68 WIN стали LOSE) — в пределах случайности.
 # REAL: 52,1% → 51,1% из 188, а в архиве вход по ходу на REAL 48,2–48,5% из 171 тыс.: там хуже, вернуть пометку — "mark".
 # Режимы как у LONG_RUN. Если M1 развернул или подтвердил сигнал, правило M5 его уже не трогает.
-M1_PHASE = {"REAL": "flip", "OTC": "flip"}   # REAL — тоже вход по ходу, решение 29.12
+# 02.01: на OTC правила M1 (откат, затухание, по ходу) отключены: 43 WIN и 53 LOSE, сторона центра дала бы 53 и 43. Там решает центр,
+# правило M5 работает как раньше. Вернуть — M1_PHASE["OTC"] = "flip".
+M1_PHASE = {"REAL": "flip", "OTC": "off"}    # REAL — тоже вход по ходу, решение 29.12
 # 30.12: разворот именно по ходу (фаза RUN) на REAL отключён: вживую 13 WIN и 19 LOSE, без разворота было бы 19 и 13. Сигналы по ходу помечаются;
 # развороты по откату и на затухании работают как раньше. Вернуть — M1_RUN["REAL"] = "flip".
 M1_RUN = {"REAL": "along", "OTC": "flip"}
@@ -353,7 +355,7 @@ def market_state_report(min_n=1):
 
 def _run_off(code, mkt, auto=True):
     """30.12: правило сейчас отключено на этом рынке — старые сделки в таблицах остаются. auto — учитывать и автоконтроль (31.12)."""
-    if auto and code.endswith("_FLIP") and (_rule_held(code, mkt) or _rule_auto_off(code, mkt)):
+    if auto and code.endswith("_FLIP") and _rule_auto_off(code, mkt):
         return True
     if code.startswith("EDGE"):
         return EDGE_ENTRY.get(mkt) != "flip"
@@ -379,33 +381,20 @@ RULE_AUTO_OFF = True
 RULE_AUTO_MIN = 20
 RULE_AUTO_KEEP = set()       # не отключать, что бы ни показал журнал: {("OTC", "M1_FADE_FLIP")}
 RULE_AUTO_SEC = 300
-# 02.01: развороты по M1 на OTC сначала доказывают пользу. Бот записывает в журнал, куда развернул бы сигнал (M1_…_HELD, в сигнале не видно),
-# но оставляет сторону центра. Правило включается само, когда прошлые развороты и записанные вместе дают от RULE_PROOF_MIN сделок и нижняя
-# граница 99% диапазона WIN выше 50%. Журнал 29.12–01.01: с разворотом 43 WIN / 53 LOSE, по центру 53 / 43. Архив, 39 пар OTC: сторона
-# правил 49,7% из 31 тыс. разворотов, ни одна связка условий не держится на новых свечах. () — развороты как раньше.
-RULE_PROOF = {"REAL": (), "OTC": ("M1_PULLBACK_FLIP", "M1_FADE_FLIP", "M1_RUN_FLIP")}
-RULE_PROOF_MIN = 100
-_RULE_AUTO = {"bad": frozenset(), "good": frozenset(), "at": 0.0, "busy": False, "ready": threading.Event(), "lock": threading.Lock()}
+_RULE_AUTO = {"bad": frozenset(), "at": 0.0, "busy": False, "ready": threading.Event(), "lock": threading.Lock()}
 
 
-def _rule_counts(d, held=False):
-    """{(рынок, правило): (WIN, сделок)} по развёрнутым отправленным сигналам, живая цена. held — сигналы, которые правило на проверке
-    только хотело развернуть: WIN — если выиграла бы сторона правила."""
+def _rule_counts(d):
+    """{(рынок, правило): (WIN, сделок)} по развёрнутым отправленным сигналам, живая цена."""
     out = {(m, c): (0, 0) for m in ("REAL", "OTC") for c, _ in SIDE_RULES}
     if d is None or d.empty or "reasons" not in d.columns:
         return out
     d = d[d["setup"].astype(str).isin(["AI_DIR", "FORCED"]) & d["result"].isin(["WIN", "LOSE"])]
     why, otc, won = d["reasons"].astype(str), d["pair"].astype(str).str.endswith(" OTC"), d["result"] == "WIN"
     for m, c in out:
-        k = why.str.contains(c.replace("_FLIP", "_HELD") if held else c, regex=False) & (otc == (m == "OTC"))
-        out[m, c] = (int(((won != held) & k).sum()), int(k.sum()))
+        k = why.str.contains(c, regex=False) & (otc == (m == "OTC"))
+        out[m, c] = (int((won & k).sum()), int(k.sum()))
     return out
-
-
-def _rules_proven(counts, held):
-    """Правила из RULE_PROOF, которые доказали пользу: развороты и записанные на проверке вместе."""
-    both = {k: (counts[k][0] + held[k][0], counts[k][1] + held[k][1]) for k in counts}
-    return frozenset((m, c) for (m, c), (w, n) in both.items() if c in RULE_PROOF.get(m, ()) and n >= RULE_PROOF_MIN and _ci(w, n, 2.58)[0] > 50)
 
 
 def _rules_bad(counts):
@@ -414,14 +403,10 @@ def _rules_bad(counts):
 
 def _rule_auto_refresh():
     try:
-        d = _with_outcome(_stats_log())
-        counts = _rule_counts(d)
-        bad, good = _rules_bad(counts), _rules_proven(counts, _rule_counts(d, held=True))
-        for m, c in sorted(good - _RULE_AUTO["good"]):
-            print(f"✅ Автоконтроль: правило «{dict(SIDE_RULES)[c]}» на {m} доказало пользу и снова разворачивает сигналы")
+        bad = _rules_bad(_rule_counts(_with_outcome(_stats_log())))
         for m, c in sorted(bad - _RULE_AUTO["bad"] - RULE_AUTO_KEEP):
             print(f"🛑 Автоконтроль: правило «{dict(SIDE_RULES)[c]}» на {m} портит сторону центра и больше не разворачивает сигналы")
-        _RULE_AUTO.update(bad=bad, good=good)
+        _RULE_AUTO["bad"] = bad
     except Exception as e:
         print("⚠️ автоконтроль правил:", type(e).__name__, e)      # остаётся прошлый список
     finally:
@@ -429,8 +414,10 @@ def _rule_auto_refresh():
         _RULE_AUTO["ready"].set()
 
 
-def _rule_auto_wait():
-    """Журнал читает фоновый поток; ждём его (до 3 с) только в самый первый раз."""
+def _rule_auto_off(code, mkt):
+    """Отключил ли автоконтроль это правило. Журнал читает фоновый поток; ждём его (до 3 с) только в самый первый раз."""
+    if not RULE_AUTO_OFF or (mkt, code) in RULE_AUTO_KEEP:
+        return False
     with _RULE_AUTO["lock"]:
         start = not _RULE_AUTO["busy"] and time.time() - _RULE_AUTO["at"] > RULE_AUTO_SEC
         if start:
@@ -438,22 +425,7 @@ def _rule_auto_wait():
     if start:
         threading.Thread(target=_rule_auto_refresh, daemon=True).start()
     _RULE_AUTO["ready"].wait(3)
-
-
-def _rule_auto_off(code, mkt):
-    """Отключил ли автоконтроль это правило."""
-    if not RULE_AUTO_OFF or (mkt, code) in RULE_AUTO_KEEP:
-        return False
-    _rule_auto_wait()
     return (mkt, code) in _RULE_AUTO["bad"]
-
-
-def _rule_held(code, mkt):
-    """02.01: правило на проверке (RULE_PROOF) и ещё не доказало пользу: сторону не меняет, только пишет в журнал."""
-    if code not in RULE_PROOF.get(mkt, ()):
-        return False
-    _rule_auto_wait()
-    return (mkt, code) not in _RULE_AUTO["good"]
 
 
 def _setups_table(d, mkt):
@@ -473,8 +445,8 @@ def _setups_table(d, mkt):
 def side_rules_report():
     """31.12: print(side_rules_report()) — все правила, которые разворачивают сторону центра: итог с правилом и без него, живая цена."""
     d = _with_outcome(_stats_log())
-    counts, held = _rule_counts(d), _rule_counts(d, held=True)
-    bad, good = _rules_bad(counts) - RULE_AUTO_KEEP if RULE_AUTO_OFF else (), _rules_proven(counts, held)
+    counts = _rule_counts(d)
+    bad = _rules_bad(counts) - RULE_AUTO_KEEP if RULE_AUTO_OFF else ()
     out = ["Правила, которые меняют сторону центра (только развёрнутые сделки)"]
     for mkt in ("REAL", "OTC"):
         rows, tw, tn = [], 0, 0
@@ -483,10 +455,10 @@ def side_rules_report():
             tw, tn = tw + w, tn + n
             lo, hi = _ci(w, n) if n else (0, 100)
             say = "сделок нет" if not n else "портит" if hi < 50 else "помогает" if lo > 50 else "пока неясно"
-            now = "отключено" if _run_off(code, mkt, auto=False) else "на проверке" if code in RULE_PROOF.get(mkt, ()) and (mkt, code) not in good else "отключил бот" if (mkt, code) in bad else "включено"
-            rows.append([name, now, str(n), f"{w} / {n - w}", f"{n - w} / {w}", f"{2 * w - n:+d}", say, "{} / {}".format(held[mkt, code][0], held[mkt, code][1] - held[mkt, code][0]) if held[mkt, code][1] else "—"])
-        out += ["", mkt] + _text_table(["Правило", "Сейчас", "Развернуло", "С правилом", "Без правила", "Разница WIN", "Вывод", "На проверке"],
-                                       [rows, [["Всего", "", str(tn), f"{tw} / {tn - tw}", f"{tn - tw} / {tw}", f"{2 * tw - tn:+d}", "", ""]]])
+            now = "отключено" if _run_off(code, mkt, auto=False) else "отключил бот" if (mkt, code) in bad else "включено"
+            rows.append([name, now, str(n), f"{w} / {n - w}", f"{n - w} / {w}", f"{2 * w - n:+d}", say])
+        out += ["", mkt] + _text_table(["Правило", "Сейчас", "Развернуло", "С правилом", "Без правила", "Разница WIN", "Вывод"],
+                                       [rows, [["Всего", "", str(tn), f"{tw} / {tn - tw}", f"{tn - tw} / {tw}", f"{2 * tw - tn:+d}", ""]]])
         if len(d):
             k = d["setup"].astype(str).isin(["AI_DIR", "FORCED"]) & (d["pair"].astype(str).str.endswith(" OTC") == (mkt == "OTC"))
             why, res = d["reasons"].astype(str), d["result"]
@@ -496,8 +468,7 @@ def side_rules_report():
         out += _setups_table(d, mkt)
     return "\n".join(out + ["", "С правилом и Без правила — WIN / LOSE. Без правила — если бы бот оставил сторону AI-центра.",
                             "Вывод «портит» или «помогает» — только когда результат не объяснить случаем (95%). Остальные сигналы идут по стороне центра.",
-                            f"Автоконтроль {'включён' if RULE_AUTO_OFF else 'выключен'}: правило с выводом «портит» от {RULE_AUTO_MIN} сделок бот отключает сам.",
-                            f"На проверке — правило не меняет сторону, а пишет, что дал бы его разворот (WIN / LOSE). Включится само от {RULE_PROOF_MIN} сделок, если польза доказана (99%)."])
+                            f"Автоконтроль {'включён' if RULE_AUTO_OFF else 'выключен'}: правило с выводом «портит» от {RULE_AUTO_MIN} сделок бот отключает сам."])
 
 
 def long_run_report():
@@ -950,12 +921,8 @@ def analyze_pair_every_candle(pair):
         m1_mode = M1_RUN.get(mkt, "off")
         if m1_mode == "off" or (m1_mode == "along" and run_side != direction):
             phase, run_side = None, None
-    held_mark = []
-    if run_side and m1_mode == "flip" and run_side != direction:
-        if _rule_held(f"M1_{phase}_FLIP", mkt):                       # 02.01: правило на проверке — только запись в журнал
-            held_mark, phase, run_side = [f"M1_{phase}_HELD"], None, None
-        elif _rule_auto_off(f"M1_{phase}_FLIP", mkt):
-            phase, run_side = None, None
+    if run_side and m1_mode == "flip" and run_side != direction and _rule_auto_off(f"M1_{phase}_FLIP", mkt):
+        phase, run_side = None, None
     run_mark = ["M1_STOP"] if phase == "STOP" else []
     run_code, run_mode = f"M1_{phase}", m1_mode
     if edge:
@@ -972,7 +939,7 @@ def analyze_pair_every_candle(pair):
             run_side, run_code, run_mode = run5, "LONG_RUN", lr_mode
     run_flip = f"{run_code}_FLIP" if run_side and run_side != direction and run_mode == "flip" else None
     if run_flip:
-        flip_from, direction, why, aw, held_mark = direction, run_side, run_flip, None, []
+        flip_from, direction, why, aw = direction, run_side, run_flip, None
     elif run_side:
         run_mark = [f"{run_code}_ALONG" if run_side == direction else f"{run_code}_AGAINST"] + run_mark
     if dispute or (both and both == direction):
@@ -982,7 +949,6 @@ def analyze_pair_every_candle(pair):
             aw = dict(aw, grade=power) if aw else None
             joint = "RUN_BOTH_MID" if power == "средний" else "RUN_BOTH_TOP"
         run_mark = run_mark + [joint]
-    run_mark = run_mark + held_mark
     if su and su[1] == direction:
         run_mark = run_mark + [f"SETUP_{su[0]}"]
     srv = None
