@@ -1120,7 +1120,6 @@ def analyze_pair_every_candle(pair):
                     "flip_from": flip_from,                               # 29.12: сторона центра до разворота по ходу длинных свечей
                     "combo": ",".join(map(str, combo["ids"])) if combo else None,   # 02.01: номера совпавших связок (combos.json)
                     "forced_dir": forced_dir,                             # 18.12: направление FORCED на этой свече
-                    "ctr_old": (cdec.get("c2") or {}).get("old"),         # 31.12: P(BUY) прежнего центра на 1 мин
                     **_ctr_side(pair, res["bar_close"]),                  # 18.12: куда смотрит центр (тень)
                     # 19.12: направление по запросу: кто дал (CENTER / FORCED), уровень уверенности, P центра за направление
                     "aw_src": aw["source"] if aw else None, "aw_grade": aw["grade"] if aw else None,
