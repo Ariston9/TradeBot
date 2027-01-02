@@ -200,7 +200,7 @@ REASON_TRANSLATE_RU["RUN_BOTH_TOP"] = "🔗 M1 и M5 в одну сторону,
 REASON_TRANSLATE_RU["RUN_DISPUTE"] = "⚖️ M1 и M5 спорят, сторону выбрал центр"
 RUN_MARKS = ("RUN_BOTH", "RUN_BOTH_MID", "RUN_BOTH_TOP", "RUN_DISPUTE", "EDGE_FLIP", "EDGE_ALONG", "TREND_BACK_FLIP", "TREND_BACK_ALONG", "PART_BACK_FLIP", "LONG_RUN_FLIP", "LONG_RUN_ALONG", "LONG_RUN_AGAINST", "M1_RUN_FLIP", "M1_RUN_ALONG", "M1_RUN_AGAINST",
              "M1_PULLBACK_FLIP", "M1_PULLBACK_ALONG", "M1_PULLBACK_AGAINST",
-             "M1_FADE_FLIP", "M1_FADE_ALONG", "M1_FADE_AGAINST", "M1_STOP")   # строки под сигналом (c07)
+             "M1_FADE_FLIP", "M1_FADE_ALONG", "M1_FADE_AGAINST", "M1_STOP", "STRETCH_LONG")   # строки под сигналом (c07)
 
 
 def _m1_phase(raw1, px=None, sec=None):
@@ -699,6 +699,50 @@ def _c_expiry(tag):
     return FORCED_EXPIRY_MIN
 
 
+# 02.01: перетянутый рынок, REAL. Восемь мер хода (ROC3 M1, наклоны M5 / M15 / M30, отклонение от средней, последняя свеча, ход за 15 и 60 минут)
+# смотрят в одну сторону с перевесом от STRETCH_MIN, а сигнал — против них: сделка на STRETCH_EXPIRY минут вместо обычной экспирации.
+# Архив, 10 пар, 11.09–30.12, 07:00–21:00 UTC, те же сигналы центра: 5 мин 51,6% WIN из 120 тыс., 1 мин 50,9%; последняя пятая часть
+# времени 52,0 и 51,0%. Новые данные (июль–август и 8 других пар), вход против перекоса: 1 мин 51,1 и 50,7%, 5 мин 51,1 и 51,3%. На OTC перевеса нет. Сторону и отбор сигналов не меняет.
+# Рядом в журнал пишется та же сделка на обычной экспирации (FORCED_1M), сравнение — print(stretch_report()). "off" — как раньше.
+STRETCH = {"REAL": "on", "OTC": "off"}
+STRETCH_MIN, STRETCH_EXPIRY, STRETCH_HOURS_UTC = 5, 5, (7, 21)
+REASON_TRANSLATE_RU["STRETCH_LONG"] = f"⏳ Рынок перетянут, вход против хода: сделка на {STRETCH_EXPIRY} мин"
+
+
+def _stretch(x, raw1):
+    """Перевес мер хода от -8 (перетянут вниз) до 8 (вверх); None — данных нет."""
+    try:
+        c, o = (raw1[k].astype(float).to_numpy() for k in ("close", "open"))
+        v = [(x["roc3"], .8), (x["m5_sl_ema20"], .3), (x["m15_sl_ema20"], .3), (x["m30_sl_ema20"], .3), (x["z_close20"], 1.5),
+             (c[-1] - o[-1], 0), (c[-1] - c[-16], 0), (c[-1] - c[-61], 0)]
+        return int(sum((float(a) > k) - (float(a) < -k) for a, k in v))
+    except Exception:
+        return None
+
+
+def _stretch_expiry(pair, mkt, direction, raw1, bar_close):
+    """Экспирация для входа против перетянутого рынка; None — обычная."""
+    if STRETCH.get(mkt) != "on" or not STRETCH_HOURS_UTC[0] <= bar_close.hour < STRETCH_HOURS_UTC[1] or not callable(globals().get("ai_center_now")):
+        return None
+    k = _stretch((ai_center_now(pair, bar_close, wait=False) or {}).get("x"), raw1)
+    against = k is not None and abs(k) >= STRETCH_MIN and (k > 0) == (direction == "SELL")
+    return STRETCH_EXPIRY if against and STRETCH_EXPIRY != FORCED_EXPIRY_MIN else None
+
+
+def stretch_report():
+    """print(stretch_report()) — сделки против перетянутого рынка: длинная экспирация и та же сделка на обычной, живая цена."""
+    d, out = _with_outcome(_stats_log()), [f"Против перетянутого рынка: {STRETCH_EXPIRY} мин вместо {FORCED_EXPIRY_MIN}"]
+    if not d.empty:
+        d = d[d["reasons"].astype(str).str.contains("STRETCH_LONG") & d["result"].isin(["WIN", "LOSE"]) & ~d["setup"].astype(str).str.endswith("_OFF")]
+    rows = []
+    for name, m in ((f"{STRETCH_EXPIRY} мин (сигнал)", ["AI_DIR", "FORCED"]), (f"{FORCED_EXPIRY_MIN} мин (для сравнения)", [f"FORCED_{FORCED_EXPIRY_MIN}M"])):
+        r = d["result"][d["setup"].isin(m)] if not d.empty else []
+        if len(r):
+            w, n = int((r == "WIN").sum()), len(r)
+            rows.append([name, f"{w} / {n - w}", f"{w / n * 100:.1f}%", "{:.0f}–{:.0f}%".format(*_ci(w, n))])
+    return "\n".join(out + (_text_table(["Сделка", "WIN / LOSE", "WIN %", "95%"], [rows]) if rows else ["Сделок с итогом ещё нет."]))
+
+
 def _entry_drift_atr(res, direction, live_px):
     """Сдвиг живой цены от закрытия сигнальной свечи в ATR; плюс = в сторону сделки."""
     try:
@@ -1015,10 +1059,14 @@ def analyze_pair_every_candle(pair):
         passes, filt_why = False, cancel
     if passes and ctr_sig:
         passes, filt_why = False, "CENTER_PRIORITY"
+    exp = _c_expiry("FORCED" if tag == "AI_DIR" else tag)
+    long_exp = _stretch_expiry(pair, mkt, direction, raw1, res["bar_close"]) if tag in ("FORCED", "AI_DIR") else None   # 02.01
+    if long_exp:
+        exp, run_mark = long_exp, run_mark + ["STRETCH_LONG"]
     res.update(prob=50.0, points=0, agree=0, grade="C", lean=lean, ai_grade=aw)
     if passes:
         res.update(dir=direction,
-                   expiry=_c_expiry("FORCED" if tag == "AI_DIR" else tag),
+                   expiry=exp,
                    setup=tag, reasons=[why] + run_mark + ms_mark + warns)
     else:
         res.update(dir="NONE", expiry=None, setup=None, reasons=[filt_why])
@@ -1026,7 +1074,7 @@ def analyze_pair_every_candle(pair):
         manual = not (_ac is not None and _ac.get())
         if (ALWAYS_DIRECTION and manual and not cancel and not ctr_sig and direction in ("BUY", "SELL")
                 and tag in ("FORCED", "AI_DIR")):                     # 19.12: по запросу — направление всегда
-            res.update(dir=direction, expiry=_c_expiry("FORCED"), setup=tag, advisory=True, reasons=[filt_why] + ([run_flip] if run_flip else []) + run_mark + ms_mark + warns)
+            res.update(dir=direction, expiry=exp, setup=tag, advisory=True, reasons=[filt_why] + ([run_flip] if run_flip else []) + run_mark + ms_mark + warns)
 
     if LOG_FORCED and direction in ("BUY", "SELL"):
         with _DECISION_LOCK:
@@ -1064,7 +1112,6 @@ def analyze_pair_every_candle(pair):
                     "aw_p": aw["p_dir"] if aw else None,
                     "args": _args_js(pair, res["bar_close"]),             # 24.12: доводы с весами и новые сочетания (тень)
                 }
-                exp = _c_expiry("FORCED" if tag == "AI_DIR" else tag)
                 extra["meta_p"] = _meta_p(pair, direction, exp, tag if passes else tag + "_OFF", raw1, raw5, raw15, p_up)   # 31.12: тень, c11
                 if passes:
                     log_signal(pair, direction, 50.0, exp, res["entry_price"],
@@ -1075,6 +1122,10 @@ def analyze_pair_every_candle(pair):
                             log_signal(pair, direction, 50.0, e, res["entry_price"],
                                        dict(extra, setup=f"FORCED_{e}M"), ts=ts)
                             _track(pair, direction, e, f"FORCED_{e}M", ts, live_px, live_ts)
+                    if long_exp:                                      # 02.01: та же сделка на обычной экспирации — для сравнения
+                        log_signal(pair, direction, 50.0, FORCED_EXPIRY_MIN, res["entry_price"],
+                                   dict(extra, setup=f"FORCED_{FORCED_EXPIRY_MIN}M"), ts=ts)
+                        _track(pair, direction, FORCED_EXPIRY_MIN, f"FORCED_{FORCED_EXPIRY_MIN}M", ts, live_px, live_ts)
                     res["is_new"] = True
                 else:
                     log_signal(pair, direction, 50.0, exp, res["entry_price"],

@@ -161,7 +161,7 @@ def stats_forced_breakdown(min_n=30):
     if df.empty or "result" not in df.columns:
         return "Лог пуст."
     d = df[df["result"].isin(["WIN", "LOSE"]) & df["setup"].isin(["FORCED", "AI_DIR"])
-           & (df["expiry_min"] == FORCED_EXPIRY_MIN)].copy()
+           & df["expiry_min"].isin([FORCED_EXPIRY_MIN, globals().get("STRETCH_EXPIRY", FORCED_EXPIRY_MIN)])].copy()
     if len(d) < min_n:
         return f"Мало данных: оценено {len(d)} C-сигналов (нужно хотя бы {min_n})."
     d["win"] = d["result"] == "WIN"
