@@ -205,7 +205,7 @@ async def _h_signal(request):
         if res.get("entry_logged") is not None:                   # 27.12: цена входа — та же, что «Открытие» в ленте (сделка одна на свечу)
             out["entry_live"] = res["entry_logged"]
         out["entry_time"] = res.get("entry_logged_utc") or ready  # 29.12: от него панель ведёт полосу отсчёта до экспирации
-        out["reasons_ru"] = [_reason_ru(r) for r in res.get("reasons", [])]
+        out["reasons_ru"] = [_reason_ru(r) for r in res.get("reasons", []) if not str(r).endswith("_HELD")]   # 02.01: правило на проверке — только для журнала
         out["advisory"] = bool(res.get("advisory"))               # 19.12: направление по запросу, фильтры против входа
         if out["advisory"]:
             out["reasons_ru"].insert(0, "Фильтры против входа — направление показано по запросу, для справки")
@@ -231,7 +231,7 @@ def _panel_reasons(raw):
         codes = json.loads(raw) if isinstance(raw, str) else list(raw)
     except Exception:
         codes = [str(raw)]
-    return [_reason_ru(c) for c in codes if c]
+    return [_reason_ru(c) for c in codes if c and not str(c).endswith("_HELD")]
 
 
 # ---------------------------- Fable (24.12) ---------------------------
